@@ -19,7 +19,9 @@
 
 	ps: power-stage {
 		compatible = "pmsm,stm32-power-stage";
-		pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10>;
+		/* PA11 = CN10-14: ADC trigger (channel 4) for the scope; R35 is removed. */
+		pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10 &tim1_ch4_pa11
+			     &adc1_in1_pa1 &adc1_in7_pb1 &adc1_in6_pb0 &adc1_in0_pa0>;
 		pinctrl-names = "default";
 		enable-gpios = <&gpiob 13 GPIO_ACTIVE_HIGH>,
 			       <&gpiob 14 GPIO_ACTIVE_HIGH>,
@@ -27,6 +29,15 @@
 		standby-gpios = <&gpioc 1 GPIO_ACTIVE_LOW>;
 		/* STSPIN830: turn-on 450 ns vs turn-off 250 ns propagation delay. */
 		dead-time-ns = <200>;
+		adc = <&adc1>;
+		adc-channels = <1 7 6 0>; /* I_U PA1, I_V PB1, I_W PB0, VBUS PA0 */
+		/* Inputs 6 and 7 default to PA6/PA7 on the C542. */
+		adc-pin-remap = "in6-to-pb0", "in7-to-pb1";
+		/* IHM16M1: 0.33 ohm shunts, gain 1.528, offset 1.558 V, VBUS 1/16. */
+		current-sense-micro-ohms = <330000>;
+		current-amp-gain-permille = <1528>;
+		current-offset-millivolts = <1558>;
+		vbus-gain-permille = <16000>;
 	};
 };
 

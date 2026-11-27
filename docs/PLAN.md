@@ -22,7 +22,7 @@ SVPWM, PI, Luenberger observer + PLL); no code copied from ST MCSDK, TI, or othe
 | Target | nucleo_c542rc (STM32C542RC; C562RE unavailable) + X-NUCLEO-IHM16M1 + DFRobot FIT1036, see `docs/HARDWARE.md`. v1 uses only what the cheapest C5 (C531) also has: TIM1 + ADC1 |
 | Numerics | `float32` (FPU), no fixed-point |
 | PWM | Frequency from DT (default 20 kHz), center-aligned, FOC loop every cycle |
-| Current sensing | 3 low-side shunts, ADC1 only: per cycle sample the 2 phases with longest low-side window + Vbus; 3rd from ia+ib+ic=0. Phase selection lives in the driver |
+| Current sensing | 3 low-side shunts, ADC1 only: per cycle convert all three currents + Vbus (one fixed injected sequence, the C5 has no JSQR queue); the driver keeps the 2 phases with the longest low-side window and rebuilds the 3rd from ia+ib+ic=0 |
 | Phase voltages | Computed from duties: `v_x = (d_x − mean(d)) · Vbus`. Duty→sample delay modelled explicitly (duty history buffer); the observer uses the duty actually applied during the interval preceding the sample. Sim models the same delay; M5 verifies it on a scope |
 | ISR context | FOC in ADC-EOC ISR (`IRQ_DIRECT_CONNECT` in the driver, callback into motor), no kernel calls. ISR owns everything per-cycle: sampling, forced-angle integration, observer + PLL, angle select, current loop, per-cycle fault checks |
 | Thread context | Dedicated motor thread at 1 kHz (not the system work queue): speed PI, reference ramps, state transitions, fault handling/reporting |
@@ -124,11 +124,14 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
 
 ### M5 STM32 power stage
 - [x] M5.1 TIM1 PWM, verify on scope without motor (frequency, center alignment, update at the peak): `pmsm,stm32-power-stage` + `samples/power_stage_pwm`. Dead time is the STSPIN830's (measure on OUTx in M5.2)
-- [ ] M5.2 ADC injected trigger + sampling point + duty→sample delay on scope; offset calibration
+- [x] M5.2 ADC injected trigger + sampling point + duty→sample delay on scope; offset calibration. Sample point from
+  the registers (CCR4 = ARR − 94) plus the M5.1 alignment; duty delay 1 by the preload + update-at-peak design.
+  Open: STSPIN830 dead time on OUTx (needs a 200 ns/div shot), do it before M5.4
 - [ ] M5.3 BRK input
 - [ ] M5.4a Sim, tests and overlays on the measured FIT1036 parameters (one shared parameter set instead of ~12 copies); re-check startup handover and gains
 - [ ] M5.4 Align at low current with current-limited PSU → I/f → closed loop; `samples/motor_basic/boards/nucleo_c542rc.overlay`
-- [ ] M5.5 ISR timing (DWT cycle counter / GPIO) < 50 % of PWM period at 20 kHz
+- [ ] M5.5 ISR timing (DWT cycle counter / GPIO) < 50 % of PWM period at 20 kHz. Baseline: callback entry 3.3 µs
+  after the peak, jitter up to 9.8 µs (other interrupts); move the ADC IRQ to IRQ_DIRECT_CONNECT / zero latency
 
 ### M6 Docs
 - [~] M6.1 README + integration guide (binding, params, bring-up procedure)
@@ -411,3 +414,17 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   PA5 toggle, which lands ≈ 0.9 µs after the centre of the all-low window (counter peak + ISR entry and the GPIO
   call, ≈ 130 cycles at 144 MHz). The M5.2 ADC trigger comes from the timer itself, so this latency only eats into
   the callback budget.
+- 2026-11-27 (M5.2): C5 ADC (N6-type IP): exit deep power-down, regulator (LDORDY), calibrate, enable; channels need
+  PCSEL preselection; f_ADC ≤ 36 MHz = PSIS 144 MHz / 4 (RCC ADCDACPRE, set through the clock-control `configure`
+  of an `ADCDACPRE_SEL` entry); t_CONV = t_S + 13.5 cycles. No injected queue (no JQM), so one fixed sequence
+  ia, ib, ic, vbus triggered by TIM1 TRGO2 = OC4REF (CH4 in PWM mode 2, CCR4 = ARR − 94 ticks = 0.65 µs before
+  the peak, centring the second current conversion on it). The driver drops the current of the phase with the
+  highest duty before or after the peak. First run read 1.40 V / 1.28 V offsets on I_V / I_W: on the C542, ADC
+  inputs 6/7 default to PA6/PA7 and need the SBS_PMCR remap to PB0/PB1 (`adc-pin-remap`). With it: offsets
+  1935 / 1961 / 1940 counts (1.559 / 1.580 / 1.563 V, nominal 1.558 V), zero-current noise ±4 counts (±6 mA),
+  Vbus 12.10 V at a 12 V supply.
+- 2026-11-27 (M5.2 timing): The callback started 11–16 µs after the peak: the sample (without `CONFIG_PMSM_FOC`)
+  had no FPU, so the driver's float conversion in the ADC ISR ran in soft-float. `PMSM_POWER_STAGE_STM32` now
+  selects `FPU` + `FPU_SHARING`: 3.3 µs (trigger −0.65 µs, 4 conversions ≈ 2 µs, ISR entry + conversion ≈ 2 µs),
+  measured in the sample from TIM1 CNT/DIR at callback entry. Bridge enabled without load: OUTx switch 0–12 V
+  with the expected duties.

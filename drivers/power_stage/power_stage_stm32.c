@@ -1,19 +1,24 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * Power stage on an STM32 advanced-control timer (TIM1): centre-aligned
- * three-phase PWM for gate drivers with one PWM input and one enable per
- * half-bridge. See dts/bindings/power-stage/pmsm,stm32-power-stage.yaml.
+ * Power stage on an STM32 advanced-control timer (TIM1) and ADC, for gate
+ * drivers with one PWM input and one enable per half-bridge and three
+ * low-side shunts. See dts/bindings/power-stage/pmsm,stm32-power-stage.yaml.
  *
- * Timing: the counter counts 0 -> ARR -> 0 per PWM period. PWM mode 1 keeps
- * the high side on while CNT < CCR, so the low-side on-time is centred on the
- * peak (CNT = ARR), where low-side shunts are sampled. With RCR = 1 written
- * before the counter starts, the update event (shadow registers -> active)
- * happens at the peak only; the callback runs from that interrupt, and a
- * duty written in it is latched at the next peak: duty_delay = 1.
+ * PWM: the counter counts 0 -> ARR -> 0 per PWM period. PWM mode 1 keeps the
+ * high side on while CNT < CCR, so the low-side on-time is centred on the
+ * peak (CNT = ARR). Loading RCR = 0 with the software update and preloading
+ * RCR = 1 puts every update event (shadow registers -> active) on a peak: a
+ * duty written in the callback is applied one period later (duty_delay 1).
  *
- * Not yet implemented: current and bus-voltage sampling (M5.2, the samples
- * carry zero currents and NaN vbus until then) and the break input (M5.3).
+ * Sampling: channel 4 (PWM mode 2, CCR4 = ARR - lead) raises OC4REF while
+ * counting up, shortly before the peak; TRGO2 = OC4REF starts the injected
+ * sequence ia, ib, ic, vbus. The end-of-sequence interrupt converts the
+ * results and runs the callback. Of the three currents, the one of the phase
+ * with the shortest low-side window (highest duty around this peak) is
+ * replaced by minus the sum of the other two.
+ *
+ * Not yet implemented: the break input (M5.3).
  */
 
 #define DT_DRV_COMPAT pmsm_stm32_power_stage
@@ -29,16 +34,50 @@
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
+#include <stm32_ll_adc.h>
 #include <stm32_ll_tim.h>
+#if defined(CONFIG_SOC_SERIES_STM32C5X)
+#include <stm32_ll_sbs.h>
+#endif
 #include <pmsm/power_stage.h>
 
 LOG_MODULE_REGISTER(pmsm_power_stage_stm32, CONFIG_PMSM_POWER_STAGE_LOG_LEVEL);
 
 #define N_PHASES 3
+#define N_RANKS  4 /* ia, ib, ic, vbus */
 
 /* Smallest auto-reload value accepted: keeps the duty resolution below 1 %. */
 #define ARR_MIN 100U
+
+/* Highest ADC clock, Hz (STM32C542 datasheet, fADC). */
+#define ADC_CLK_MAX 36000000U
+
+#define ADC_FULL_SCALE 4096.0f
+
+/* Samples averaged by power_stage_calibrate_offsets(). */
+#define CAL_SAMPLES 256
+
+/* Largest deviation from the nominal offset calibration accepts, A. */
+#define OFFSET_MAX 1.0f
+
+static const uint32_t adc_channel_ll[] = {
+	LL_ADC_CHANNEL_0,  LL_ADC_CHANNEL_1,  LL_ADC_CHANNEL_2,  LL_ADC_CHANNEL_3,
+	LL_ADC_CHANNEL_4,  LL_ADC_CHANNEL_5,  LL_ADC_CHANNEL_6,  LL_ADC_CHANNEL_7,
+	LL_ADC_CHANNEL_8,  LL_ADC_CHANNEL_9,  LL_ADC_CHANNEL_10, LL_ADC_CHANNEL_11,
+	LL_ADC_CHANNEL_12, LL_ADC_CHANNEL_13,
+};
+
+/* Indexed like the adc-sampling-cycles enum in the binding. */
+static const uint32_t adc_smp_ll[] = {
+	LL_ADC_SAMPLINGTIME_3CYCLES,   LL_ADC_SAMPLINGTIME_5CYCLES,   LL_ADC_SAMPLINGTIME_8CYCLES,
+	LL_ADC_SAMPLINGTIME_13CYCLES,  LL_ADC_SAMPLINGTIME_25CYCLES,  LL_ADC_SAMPLINGTIME_48CYCLES,
+	LL_ADC_SAMPLINGTIME_139CYCLES, LL_ADC_SAMPLINGTIME_289CYCLES,
+};
+
+static const uint32_t adc_rank_ll[N_RANKS] = {LL_ADC_INJ_RANK_1, LL_ADC_INJ_RANK_2,
+					      LL_ADC_INJ_RANK_3, LL_ADC_INJ_RANK_4};
 
 struct ps_stm32_config {
 	TIM_TypeDef *tim;
@@ -48,11 +87,22 @@ struct ps_stm32_config {
 	const struct pinctrl_dev_config *pcfg;
 	struct gpio_dt_spec en[N_PHASES];
 	struct gpio_dt_spec stby;
-	void (*irq_config)(void);
-	unsigned int irq;
 	uint32_t pwm_hz;
 	float max_duty;
 	float dead_time;
+
+	ADC_TypeDef *adc;
+	const struct stm32_pclken *adc_pclken; /* Gate, kernel source. */
+	struct stm32_pclken adc_presc;         /* ADCDACPRE selection. */
+	uint32_t adc_div;
+	void (*adc_irq_config)(void);
+	uint8_t adc_ch[N_RANKS];
+	uint8_t adc_smp;    /* Index into adc_smp_ll. */
+	uint32_t adc_remap; /* LL_SBS_REMAP_ADC_* bits (STM32C53x/C542). */
+	uint32_t lead_ns;
+	float i_scale;     /* A per count (sign: count above offset = current out of the motor). */
+	float vbus_scale;  /* V per count. */
+	float off_nominal; /* Nominal current offset, counts. */
 };
 
 struct ps_stm32_data {
@@ -61,6 +111,13 @@ struct ps_stm32_data {
 	power_stage_cb_t cb;
 	void *user;
 	bool enabled;
+	float off[N_PHASES]; /* Current offsets, counts. */
+	/* Duties written last (latched at the next peak) and the two before. */
+	float d_next[N_PHASES];
+	float d_cur[N_PHASES];
+	float d_old[N_PHASES];
+	atomic_t cal_left;
+	uint32_t cal_sum[N_PHASES];
 };
 
 /* Compare value for duty \p d; \p d is clamped, so the result is in 0..ARR. */
@@ -72,12 +129,20 @@ static inline uint32_t duty_to_ccr(const struct ps_stm32_data *data, float d)
 static void write_duty(const struct device *dev, float da, float db, float dc)
 {
 	const struct ps_stm32_config *cfg = dev->config;
-	const struct ps_stm32_data *data = dev->data;
+	struct ps_stm32_data *data = dev->data;
 	float m = cfg->max_duty;
+	float d[N_PHASES] = {
+		power_stage_clamp_duty(da, m),
+		power_stage_clamp_duty(db, m),
+		power_stage_clamp_duty(dc, m),
+	};
 
-	LL_TIM_OC_SetCompareCH1(cfg->tim, duty_to_ccr(data, power_stage_clamp_duty(da, m)));
-	LL_TIM_OC_SetCompareCH2(cfg->tim, duty_to_ccr(data, power_stage_clamp_duty(db, m)));
-	LL_TIM_OC_SetCompareCH3(cfg->tim, duty_to_ccr(data, power_stage_clamp_duty(dc, m)));
+	LL_TIM_OC_SetCompareCH1(cfg->tim, duty_to_ccr(data, d[0]));
+	LL_TIM_OC_SetCompareCH2(cfg->tim, duty_to_ccr(data, d[1]));
+	LL_TIM_OC_SetCompareCH3(cfg->tim, duty_to_ccr(data, d[2]));
+	for (int k = 0; k < N_PHASES; k++) {
+		data->d_next[k] = d[k];
+	}
 }
 
 static void set_enables(const struct ps_stm32_config *cfg, int value)
@@ -87,35 +152,128 @@ static void set_enables(const struct ps_stm32_config *cfg, int value)
 	}
 }
 
-/* Update event at the counter peak: one call per PWM period. */
-static void ps_stm32_up_isr(const struct device *dev)
+/*
+ * Phase whose low-side window around this peak is the shortest: highest duty
+ * before (d_old) or after (d_cur) the peak.
+ */
+static int shortest_window(const struct ps_stm32_data *data)
+{
+	int worst = 0;
+	float dmax = -1.0f;
+
+	for (int k = 0; k < N_PHASES; k++) {
+		float d = fmaxf(data->d_cur[k], data->d_old[k]);
+
+		if (d > dmax) {
+			dmax = d;
+			worst = k;
+		}
+	}
+	return worst;
+}
+
+/* End of the injected sequence, once per PWM period, shortly after the peak. */
+static void ps_stm32_adc_isr(const struct device *dev)
 {
 	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
+	ADC_TypeDef *adc = cfg->adc;
+	uint16_t raw[N_RANKS];
 
-	if (!LL_TIM_IsActiveFlag_UPDATE(cfg->tim)) {
+	if (!LL_ADC_IsActiveFlag_JEOS(adc)) {
 		return;
 	}
-	LL_TIM_ClearFlag_UPDATE(cfg->tim);
+	LL_ADC_ClearFlag_JEOS(adc);
 
-	/* Placeholder until the ADC sampling lands (M5.2). */
+	for (int r = 0; r < N_RANKS; r++) {
+		raw[r] = LL_ADC_INJ_ReadConversionData12(adc, adc_rank_ll[r]);
+	}
+
+	if (atomic_get(&data->cal_left) > 0) {
+		for (int k = 0; k < N_PHASES; k++) {
+			data->cal_sum[k] += raw[k];
+		}
+		(void)atomic_dec(&data->cal_left);
+	}
+
+	float i[N_PHASES];
+
+	for (int k = 0; k < N_PHASES; k++) {
+		i[k] = (data->off[k] - (float)raw[k]) * cfg->i_scale;
+	}
+
+	int drop = shortest_window(data);
+
+	i[drop] = -(i[(drop + 1) % N_PHASES] + i[(drop + 2) % N_PHASES]);
+
 	struct power_stage_sample s = {
-		.ia = 0.0f,
-		.ib = 0.0f,
-		.ic = 0.0f,
-		.vbus = NAN,
+		.ia = i[0],
+		.ib = i[1],
+		.ic = i[2],
+		.vbus = (float)raw[3] * cfg->vbus_scale,
 		.flags = 0U,
 	};
 
 	if (data->cb != NULL) {
 		data->cb(dev, &s, data->user);
 	}
+
+	/* The duty written now is latched at the next peak. */
+	for (int k = 0; k < N_PHASES; k++) {
+		data->d_old[k] = data->d_cur[k];
+		data->d_cur[k] = data->d_next[k];
+	}
 }
 
 static int ps_stm32_calibrate_offsets(const struct device *dev)
 {
-	ARG_UNUSED(dev);
-	return -ENOTSUP; /* M5.2 */
+	const struct ps_stm32_config *cfg = dev->config;
+	struct ps_stm32_data *data = dev->data;
+
+	if (data->enabled) {
+		return -EBUSY;
+	}
+
+	for (int k = 0; k < N_PHASES; k++) {
+		data->cal_sum[k] = 0U;
+	}
+	atomic_set(&data->cal_left, CAL_SAMPLES);
+
+	/* CAL_SAMPLES PWM periods, with a generous margin. */
+	int64_t deadline =
+		k_uptime_get() + 10 + (int64_t)(4.0f * CAL_SAMPLES * data->info.ts * 1e3f);
+
+	while (atomic_get(&data->cal_left) > 0) {
+		if (k_uptime_get() > deadline) {
+			atomic_set(&data->cal_left, 0);
+			LOG_ERR("%s: no ADC samples", dev->name);
+			return -EIO;
+		}
+		k_msleep(1);
+	}
+
+	float off[N_PHASES];
+	float lim = OFFSET_MAX / cfg->i_scale;
+
+	for (int k = 0; k < N_PHASES; k++) {
+		off[k] = (float)data->cal_sum[k] / (float)CAL_SAMPLES;
+		if (!(fabsf(off[k] - cfg->off_nominal) <= lim)) {
+			LOG_ERR("%s: phase %c offset %d counts, nominal %d", dev->name, 'a' + k,
+				(int)off[k], (int)cfg->off_nominal);
+			return -ERANGE;
+		}
+	}
+
+	unsigned int key = irq_lock();
+
+	for (int k = 0; k < N_PHASES; k++) {
+		data->off[k] = off[k];
+	}
+	irq_unlock(key);
+
+	LOG_INF("%s: offsets %d %d %d counts (nominal %d)", dev->name, (int)off[0], (int)off[1],
+		(int)off[2], (int)cfg->off_nominal);
+	return 0;
 }
 
 static int ps_stm32_enable(const struct device *dev)
@@ -145,7 +303,6 @@ static void ps_stm32_set_duty(const struct device *dev, float da, float db, floa
 
 static int ps_stm32_register_cb(const struct device *dev, power_stage_cb_t cb, void *user)
 {
-	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
 
 	if (data->enabled) {
@@ -153,10 +310,11 @@ static int ps_stm32_register_cb(const struct device *dev, power_stage_cb_t cb, v
 	}
 
 	/* The ISR must never see a new callback with the old user pointer. */
-	irq_disable(cfg->irq);
+	unsigned int key = irq_lock();
+
 	data->cb = cb;
 	data->user = user;
-	irq_enable(cfg->irq);
+	irq_unlock(key);
 	return 0;
 }
 
@@ -213,8 +371,8 @@ static int timer_clock(const struct ps_stm32_config *cfg, uint32_t *rate)
 }
 
 /*
- * Wait for the first update event (interrupt still disabled) and check that it
- * comes at the peak, i.e. with the counter turning down.
+ * Wait for the first update event (interrupt disabled) and check that it comes
+ * at the peak, i.e. with the counter turning down.
  */
 static int check_update_at_peak(const struct ps_stm32_config *cfg, uint32_t period_us)
 {
@@ -230,41 +388,32 @@ static int check_update_at_peak(const struct ps_stm32_config *cfg, uint32_t peri
 	return -ETIMEDOUT;
 }
 
-static int ps_stm32_init(const struct device *dev)
+static int init_timer(const struct device *dev, uint32_t tim_clk)
 {
 	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
 	TIM_TypeDef *tim = cfg->tim;
-	uint32_t tim_clk;
-	int ret;
-
-	/* Bridge off first: the enables also have pull-downs on the IHM16M1. */
-	ret = init_gpios(cfg);
-	if (ret != 0) {
-		LOG_ERR("%s: GPIO setup failed (%d)", dev->name, ret);
-		return ret;
-	}
-
-	ret = timer_clock(cfg, &tim_clk);
-	if (ret != 0) {
-		LOG_ERR("%s: timer clock setup failed (%d)", dev->name, ret);
-		return ret;
-	}
 
 	/* Counter ticks per half period, split into prescaler and auto-reload. */
 	uint32_t half = tim_clk / (2U * cfg->pwm_hz);
 	uint32_t psc = (half - 1U) / 65536U;
 	uint32_t arr = half / (psc + 1U);
+	float tick = (float)(psc + 1U) / (float)tim_clk;
+	uint32_t lead = (uint32_t)((float)cfg->lead_ns * 1e-9f / tick + 0.5f);
 
 	if (arr < ARR_MIN) {
 		LOG_ERR("%s: %u Hz PWM too fast for a %u Hz timer clock", dev->name, cfg->pwm_hz,
 			tim_clk);
 		return -EINVAL;
 	}
+	if (lead < 1U || lead >= arr) {
+		LOG_ERR("%s: adc-trigger-lead-ns out of range", dev->name);
+		return -EINVAL;
+	}
 
 	data->arr = (float)arr;
 	data->info = (struct power_stage_info){
-		.ts = 2.0f * (float)arr * (float)(psc + 1U) / (float)tim_clk,
+		.ts = 2.0f * (float)arr * tick,
 		.dead_time = cfg->dead_time,
 		.max_duty = cfg->max_duty,
 		.duty_delay = 1U,
@@ -272,18 +421,12 @@ static int ps_stm32_init(const struct device *dev)
 
 	(void)reset_line_toggle_dt(&cfg->reset);
 
-	ret = pinctrl_apply_state(cfg->pcfg, PINCTRL_STATE_DEFAULT);
-	if (ret != 0) {
-		LOG_ERR("%s: pinctrl setup failed (%d)", dev->name, ret);
-		return ret;
-	}
-
 	LL_TIM_SetPrescaler(tim, psc);
 	LL_TIM_SetAutoReload(tim, arr);
 	LL_TIM_EnableARRPreload(tim);
 	LL_TIM_SetCounterMode(tim, LL_TIM_COUNTERMODE_CENTER_UP);
 	LL_TIM_SetClockDivision(tim, LL_TIM_CLOCKDIVISION_DIV1);
-	/* The software update below must not raise the interrupt. */
+	/* The software update below must not raise the update flag. */
 	LL_TIM_SetUpdateSource(tim, LL_TIM_UPDATESOURCE_COUNTER);
 	/*
 	 * Repetition counter 0 for the software update below: the first counter
@@ -303,6 +446,13 @@ static int ps_stm32_init(const struct device *dev)
 	}
 	write_duty(dev, 0.5f, 0.5f, 0.5f);
 
+	/* ADC trigger: OC4REF high from lead ticks before the peak to as many after. */
+	LL_TIM_OC_SetMode(tim, LL_TIM_CHANNEL_CH4, LL_TIM_OCMODE_PWM2);
+	LL_TIM_OC_SetPolarity(tim, LL_TIM_CHANNEL_CH4, LL_TIM_OCPOLARITY_HIGH);
+	LL_TIM_OC_EnablePreload(tim, LL_TIM_CHANNEL_CH4);
+	LL_TIM_OC_SetCompareCH4(tim, arr - lead);
+	LL_TIM_SetTriggerOutput2(tim, LL_TIM_TRGO2_OC4);
+
 	/* Load prescaler, auto-reload, compares and repetition counter (0). */
 	LL_TIM_GenerateEvent_UPDATE(tim);
 	LL_TIM_ClearFlag_UPDATE(tim);
@@ -311,21 +461,158 @@ static int ps_stm32_init(const struct device *dev)
 	for (int i = 0; i < N_PHASES; i++) {
 		LL_TIM_CC_EnableChannel(tim, ch[i]);
 	}
+	/* Only drives a pin if pinctrl maps channel 4 (scope view of the trigger). */
+	LL_TIM_CC_EnableChannel(tim, LL_TIM_CHANNEL_CH4);
 	LL_TIM_EnableAllOutputs(tim);
 	LL_TIM_EnableCounter(tim);
 
-	ret = check_update_at_peak(cfg, (uint32_t)(data->info.ts * 1e6f) + 1U);
+	int ret = check_update_at_peak(cfg, (uint32_t)(data->info.ts * 1e6f) + 1U);
+
 	if (ret != 0) {
 		LL_TIM_DisableCounter(tim);
 		LOG_ERR("%s: update event not at the counter peak (%d)", dev->name, ret);
 		return ret;
 	}
 
-	cfg->irq_config();
-	LL_TIM_EnableIT_UPDATE(tim);
-
-	LOG_INF("%s: %u Hz PWM, ARR %u, PSC %u", dev->name, cfg->pwm_hz, arr, psc);
+	LOG_INF("%s: %u Hz PWM, ARR %u, PSC %u, ADC trigger %u ticks before the peak", dev->name,
+		cfg->pwm_hz, arr, psc, lead);
 	return 0;
+}
+
+/* Wait until \p cond holds, up to \p us microseconds. */
+#define POLL_US(cond, us)                                                                          \
+	({                                                                                         \
+		uint32_t t_ = 0U;                                                                  \
+		while (!(cond) && t_ < (us)) {                                                     \
+			k_busy_wait(1);                                                            \
+			t_++;                                                                      \
+		}                                                                                  \
+		(cond);                                                                            \
+	})
+
+static int init_adc(const struct device *dev)
+{
+	const struct ps_stm32_config *cfg = dev->config;
+	struct ps_stm32_data *data = dev->data;
+	const struct device *clk = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
+	ADC_TypeDef *adc = cfg->adc;
+	uint32_t ker;
+	int ret;
+
+	ret = clock_control_on(clk, (clock_control_subsys_t)&cfg->adc_pclken[0]);
+	if (ret == 0) {
+		ret = clock_control_configure(clk, (clock_control_subsys_t)&cfg->adc_pclken[1],
+					      NULL);
+	}
+	if (ret == 0) {
+		ret = clock_control_configure(clk, (clock_control_subsys_t)&cfg->adc_presc, NULL);
+	}
+	if (ret == 0) {
+		ret = clock_control_get_rate(clk, (clock_control_subsys_t)&cfg->adc_pclken[1],
+					     &ker);
+	}
+	if (ret != 0) {
+		LOG_ERR("%s: ADC clock setup failed (%d)", dev->name, ret);
+		return ret;
+	}
+	if (ker / cfg->adc_div > ADC_CLK_MAX) {
+		LOG_ERR("%s: ADC clock %u Hz above %u Hz", dev->name, ker / cfg->adc_div,
+			ADC_CLK_MAX);
+		return -EINVAL;
+	}
+
+	if (cfg->adc_remap != 0U) {
+#if defined(CONFIG_SOC_SERIES_STM32C5X)
+		/* Inputs with two possible pins: select them before converting. */
+		const struct stm32_pclken sbs = {.bus = STM32_CLOCK_BUS_APB3, .enr = BIT(1)};
+
+		ret = clock_control_on(clk, (clock_control_subsys_t)&sbs);
+		if (ret != 0) {
+			return ret;
+		}
+		LL_SBS_EnableADCChannelPinRemap(cfg->adc_remap);
+#else
+		return -ENOTSUP;
+#endif
+	}
+
+	/* RM0522: leave deep power-down, start the regulator, calibrate, enable. */
+	LL_ADC_DisableDeepPowerDown(adc);
+	LL_ADC_EnableInternalRegulator(adc);
+	if (!POLL_US(LL_ADC_IsActiveFlag_LDORDY(adc) != 0U, 1000U)) {
+		LOG_ERR("%s: ADC regulator not ready", dev->name);
+		return -EIO;
+	}
+
+	LL_ADC_StartCalibration(adc, LL_ADC_IN_SINGLE_ENDED);
+	if (!POLL_US(LL_ADC_IsCalibrationOnGoing(adc) == 0U, 100000U)) {
+		LOG_ERR("%s: ADC calibration timeout", dev->name);
+		return -EIO;
+	}
+
+	LL_ADC_SetResolution(adc, LL_ADC_RESOLUTION_12B);
+	for (int r = 0; r < N_RANKS; r++) {
+		uint32_t ch = adc_channel_ll[cfg->adc_ch[r]];
+
+		LL_ADC_SetChannelPreselection(adc, ch);
+		LL_ADC_SetChannelSamplingTime(adc, ch, adc_smp_ll[cfg->adc_smp]);
+		LL_ADC_INJ_SetSequencerRanks(adc, adc_rank_ll[r], ch);
+	}
+	LL_ADC_INJ_SetSequencerLength(adc, LL_ADC_INJ_SEQ_SCAN_ENABLE_4RANKS);
+	LL_ADC_INJ_SetTriggerSource(adc, LL_ADC_INJ_TRIG_TIM1_TRGO2);
+	LL_ADC_INJ_SetTriggerEdge(adc, LL_ADC_INJ_TRIG_RISING);
+
+	LL_ADC_ClearFlag_ADRDY(adc);
+	LL_ADC_Enable(adc);
+	if (!POLL_US(LL_ADC_IsActiveFlag_ADRDY(adc) != 0U, 1000U)) {
+		LOG_ERR("%s: ADC not ready", dev->name);
+		return -EIO;
+	}
+
+	for (int k = 0; k < N_PHASES; k++) {
+		data->off[k] = cfg->off_nominal;
+	}
+
+	LL_ADC_ClearFlag_JEOS(adc);
+	LL_ADC_EnableIT_JEOS(adc);
+	cfg->adc_irq_config();
+	/* Arms the hardware trigger; conversions follow every PWM period. */
+	LL_ADC_INJ_StartConversion(adc);
+
+	LOG_INF("%s: ADC clock %u Hz", dev->name, ker / cfg->adc_div);
+	return 0;
+}
+
+static int ps_stm32_init(const struct device *dev)
+{
+	const struct ps_stm32_config *cfg = dev->config;
+	uint32_t tim_clk;
+	int ret;
+
+	/* Bridge off first: the enables also have pull-downs on the IHM16M1. */
+	ret = init_gpios(cfg);
+	if (ret != 0) {
+		LOG_ERR("%s: GPIO setup failed (%d)", dev->name, ret);
+		return ret;
+	}
+
+	ret = timer_clock(cfg, &tim_clk);
+	if (ret != 0) {
+		LOG_ERR("%s: timer clock setup failed (%d)", dev->name, ret);
+		return ret;
+	}
+
+	ret = pinctrl_apply_state(cfg->pcfg, PINCTRL_STATE_DEFAULT);
+	if (ret != 0) {
+		LOG_ERR("%s: pinctrl setup failed (%d)", dev->name, ret);
+		return ret;
+	}
+
+	ret = init_timer(dev, tim_clk);
+	if (ret != 0) {
+		return ret;
+	}
+	return init_adc(dev);
 }
 
 static DEVICE_API(power_stage, ps_stm32_api) = {
@@ -337,7 +624,33 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 	.get_info = ps_stm32_get_info,
 };
 
-#define TIMER(n) DT_INST_PARENT(n)
+#define TIMER(n)   DT_INST_PARENT(n)
+#define ADC(n)     DT_INST_PHANDLE(n, adc)
+#define ADC_CC(n)  DT_PARENT(ADC(n)) /* Common node: clocks. */
+#define VREF_V(n)  (DT_INST_PROP(n, adc_vref_millivolts) * 1e-3f)
+#define ADC_LSB(n) (VREF_V(n) / ADC_FULL_SCALE)
+
+/* Index of \p cycles in the binding's adc-sampling-cycles enum. */
+#define SMP_INDEX(cycles)                                                                          \
+	((cycles) == 3     ? 0                                                                     \
+	 : (cycles) == 5   ? 1                                                                     \
+	 : (cycles) == 8   ? 2                                                                     \
+	 : (cycles) == 13  ? 3                                                                     \
+	 : (cycles) == 25  ? 4                                                                     \
+	 : (cycles) == 48  ? 5                                                                     \
+	 : (cycles) == 139 ? 6                                                                     \
+			   : 7)
+
+/* adc-pin-remap entry -> LL_SBS_REMAP_ADC_* bit, followed by "|". */
+#define REMAP_BIT(node, prop, idx)                                                                 \
+	CONCAT(LL_SBS_REMAP_ADC_, DT_STRING_UPPER_TOKEN_BY_IDX(node, prop, idx)) |
+
+#define ADC_REMAP(n)                                                                               \
+	(COND_CODE_1(DT_INST_NODE_HAS_PROP(n, adc_pin_remap),                                      \
+		     (DT_INST_FOREACH_PROP_ELEM(n, adc_pin_remap, REMAP_BIT)), ()) 0U)
+
+/* RCC ADCDACPRE field value for a divider of 2^k. */
+#define ADC_PRESC_FIELD(div) LOG2(div)
 
 #define PS_STM32_DEFINE(n)                                                                         \
 	BUILD_ASSERT(DT_NODE_HAS_COMPAT(TIMER(n), st_stm32_timers),                                \
@@ -348,17 +661,22 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 		     "max-duty-permille must be in 501..1000");                                    \
 	BUILD_ASSERT(DT_INST_PROP_LEN(n, enable_gpios) == N_PHASES,                                \
 		     "enable-gpios needs one GPIO per phase");                                     \
+	BUILD_ASSERT(DT_INST_PROP_LEN(n, adc_channels) == N_RANKS,                                 \
+		     "adc-channels needs ia, ib, ic and vbus");                                    \
+	BUILD_ASSERT(DT_INST_PROP(n, current_sense_micro_ohms) > 0 &&                              \
+			     DT_INST_PROP(n, current_amp_gain_permille) > 0,                       \
+		     "current sensing needs a shunt and a gain");                                  \
                                                                                                    \
 	PINCTRL_DT_INST_DEFINE(n);                                                                 \
                                                                                                    \
 	static const struct stm32_pclken ps_stm32_pclken_##n[] = STM32_DT_CLOCKS(TIMER(n));        \
+	static const struct stm32_pclken ps_stm32_adc_pclken_##n[] = STM32_DT_CLOCKS(ADC_CC(n));   \
                                                                                                    \
-	static void ps_stm32_irq_config_##n(void)                                                  \
+	static void ps_stm32_adc_irq_config_##n(void)                                              \
 	{                                                                                          \
-		IRQ_CONNECT(DT_IRQ_BY_NAME(TIMER(n), up, irq),                                     \
-			    DT_IRQ_BY_NAME(TIMER(n), up, priority), ps_stm32_up_isr,               \
+		IRQ_CONNECT(DT_IRQN(ADC(n)), DT_IRQ(ADC(n), priority), ps_stm32_adc_isr,           \
 			    DEVICE_DT_INST_GET(n), 0);                                             \
-		irq_enable(DT_IRQ_BY_NAME(TIMER(n), up, irq));                                     \
+		irq_enable(DT_IRQN(ADC(n)));                                                       \
 	}                                                                                          \
                                                                                                    \
 	static const struct ps_stm32_config ps_stm32_config_##n = {                                \
@@ -374,11 +692,27 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 				GPIO_DT_SPEC_INST_GET_BY_IDX(n, enable_gpios, 2),                  \
 			},                                                                         \
 		.stby = GPIO_DT_SPEC_INST_GET_OR(n, standby_gpios, {0}),                           \
-		.irq_config = ps_stm32_irq_config_##n,                                             \
-		.irq = DT_IRQ_BY_NAME(TIMER(n), up, irq),                                          \
 		.pwm_hz = DT_INST_PROP(n, pwm_frequency_hz),                                       \
 		.max_duty = DT_INST_PROP(n, max_duty_permille) * 1e-3f,                            \
 		.dead_time = DT_INST_PROP(n, dead_time_ns) * 1e-9f,                                \
+		.adc = (ADC_TypeDef *)DT_REG_ADDR(ADC(n)),                                         \
+		.adc_pclken = ps_stm32_adc_pclken_##n,                                             \
+		.adc_presc =                                                                       \
+			{                                                                          \
+				.bus = DT_CLOCKS_CELL_BY_IDX(ADC_CC(n), 1, bus),                   \
+				.enr = ADCDACPRE_SEL(                                              \
+					ADC_PRESC_FIELD(DT_INST_PROP(n, adc_clock_divider))),      \
+			},                                                                         \
+		.adc_div = DT_INST_PROP(n, adc_clock_divider),                                     \
+		.adc_irq_config = ps_stm32_adc_irq_config_##n,                                     \
+		.adc_ch = DT_INST_PROP(n, adc_channels),                                           \
+		.adc_smp = SMP_INDEX(DT_INST_PROP(n, adc_sampling_cycles)),                        \
+		.adc_remap = ADC_REMAP(n),                                                         \
+		.lead_ns = DT_INST_PROP(n, adc_trigger_lead_ns),                                   \
+		.i_scale = ADC_LSB(n) / (DT_INST_PROP(n, current_amp_gain_permille) * 1e-3f *      \
+					 DT_INST_PROP(n, current_sense_micro_ohms) * 1e-6f),       \
+		.vbus_scale = ADC_LSB(n) * DT_INST_PROP(n, vbus_gain_permille) * 1e-3f,            \
+		.off_nominal = DT_INST_PROP(n, current_offset_millivolts) * 1e-3f / ADC_LSB(n),    \
 	};                                                                                         \
 	static struct ps_stm32_data ps_stm32_data_##n;                                             \
                                                                                                    \

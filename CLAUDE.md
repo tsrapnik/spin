@@ -74,10 +74,11 @@ Layers (see the module layout and power-stage API in `docs/PLAN.md`):
    callback per PWM cycle in ISR context, BRK reported in the sample flags. Deliberately not Zephyr's
    `pwm`/`adc` APIs. Done: `pmsm,sim-power-stage` (wraps the plant; extras in
    `include/pmsm/power_stage_sim.h`; `tick-period-us = 0` for deterministic stepping);
-   `pmsm,stm32-power-stage` (`power_stage_stm32.c`, child of the TIM1 node: centre-aligned PWM, callback
-   at the counter peak, GPIO half-bridge enables; sample `samples/power_stage_pwm`). Planned: ADC1
-   injected sampling (M5.2), BRK (M5.3). The header is registered with `zephyr_syscall_header()` so the `__subsystem`
-   API section gets generated (out-of-tree requirement).
+   `pmsm,stm32-power-stage` (`power_stage_stm32.c`, child of the TIM1 node: centre-aligned PWM, TIM1
+   TRGO2 → ADC1 injected sequence ia/ib/ic/vbus before the peak, callback from the JEOS interrupt, GPIO
+   half-bridge enables; C542 ADC pin remap via `adc-pin-remap`; sample `samples/power_stage_pwm`, user
+   button toggles the bridge). Planned: BRK (M5.3). The header is registered with
+   `zephyr_syscall_header()` so the `__subsystem` API section gets generated (out-of-tree requirement).
 
 `zephyr/module.yml` registers the module (cmake, Kconfig, `dts_root`; bindings and
 `dts/bindings/vendor-prefixes.txt` with `pmsm`); `Kconfig` makes

@@ -1,22 +1,22 @@
 .. SPDX-License-Identifier: MIT
 
-Power-stage PWM check
-#####################
+Power-stage check
+#################
 
-Milestone M5.1 (``docs/PLAN.md``): the ``pmsm,stm32-power-stage`` driver
-outputs fixed duties of 25, 50 and 75 % on TIM1 channels 1..3 (PA8, PA9,
-PA10). The per-cycle callback rewrites them and toggles PA5 (CN10-11, LED
-LD1). The bridge enables stay off, so it is safe with or without the
-X-NUCLEO-IHM16M1.
+Milestones M5.1 and M5.2 (``docs/PLAN.md``) on nucleo_c542rc + X-NUCLEO-IHM16M1:
+the ``pmsm,stm32-power-stage`` driver runs TIM1 at 20 kHz and samples the three
+shunt currents and the bus voltage every period.
+
+- Phase a: 25 %, phase c: 75 %. Phase b alternates between 45 and 55 % every
+  period; PA5 (CN10-11) goes high when the callback has just written 55 %.
+- PA11 (CN10-14): ADC trigger, a pulse centred on the counter peak; its rising
+  edge starts the conversions.
+- The console prints currents and bus voltage averaged over 0.5 s, before and
+  after offset calibration.
+- The bridge starts disabled; the user button toggles it. **No motor**: the
+  fixed duties would drive a DC current through the windings.
 
 Build and flash (from ``/workdir``)::
 
-   west build -b nucleo_c542rc spin/samples/power_stage_pwm
-   west flash
-
-What to see on the scope:
-
-- PA8/PA9/PA10 at 20 kHz (50 us), high 12.5/25/37.5 us, all pulses centred
-  on the same instant (centre alignment).
-- PA5 edges every 50 us, half-way between the high pulses: the update event
-  at the counter peak, centre of the low-side on-time.
+   west build -b nucleo_c542rc spin/samples/power_stage_pwm -d <build>
+   pyocd flash -t stm32c542rct6 <build>/zephyr/zephyr.hex

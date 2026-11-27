@@ -197,7 +197,7 @@ flowchart TB
   end
   MOT -->|"set_duty · sample callback"| PSD
   subgraph PM["per MCU"]
-    PSD["power-stage driver<br/>include/pmsm/power_stage.h<br/>sim (plant) · STM32 TIM1 + ADC1 (planned)"]
+    PSD["power-stage driver<br/>include/pmsm/power_stage.h<br/>sim (plant) · STM32 TIM1 + ADC1"]
   end
   PSD --> HW["inverter + shunts"]
 ```

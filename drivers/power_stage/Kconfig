@@ -35,12 +35,19 @@ config PMSM_POWER_STAGE_STM32
 	default y
 	depends on DT_HAS_PMSM_STM32_POWER_STAGE_ENABLED
 	select USE_STM32_LL_TIM
+	select USE_STM32_LL_ADC
+	select FPU if CPU_HAS_FPU
+	select FPU_SHARING if CPU_HAS_FPU
 	select PINCTRL
 	select RESET
 	select GPIO
 	help
-	  Power stage on an STM32 advanced-control timer (TIM1): centre-aligned
-	  three-phase PWM, one callback per period at the counter peak, and
-	  GPIO half-bridge enables.
+	  Power stage on an STM32 advanced-control timer (TIM1) and ADC:
+	  centre-aligned three-phase PWM, three low-side shunt currents and
+	  the bus voltage sampled by the timer at the counter peak, one
+	  callback per period, GPIO half-bridge enables.
+
+	  Enables the FPU: the sample conversion runs in the ADC interrupt in
+	  float32, and soft-float would delay the callback by about 10 us.
 
 endif # PMSM_POWER_STAGE

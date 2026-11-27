@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
 
 description: |
-  Three-phase power stage on an STM32 advanced-control timer (TIM1),
-  for gate drivers with one PWM input plus one enable per half-bridge
-  (e.g. STSPIN830 with MODE low, as on the X-NUCLEO-IHM16M1).
+  Three-phase power stage on an STM32 advanced-control timer (TIM1) and
+  ADC, for gate drivers with one PWM input plus one enable per half-bridge
+  (e.g. STSPIN830 with MODE low, as on the X-NUCLEO-IHM16M1) and three
+  low-side shunts with non-inverting amplifiers.
 
   The timer runs centre-aligned, PWM mode 1 (high side on while the counter
   is below the compare value), so the low-side on-time is centred on the
@@ -11,6 +12,15 @@ description: |
   peak: a duty written in the callback is applied one period later
   (power_stage_info.duty_delay = 1). The timer generates no dead time; the
   gate driver inserts it, dead-time-ns only reports it.
+
+  Channel 4 starts the ADC's injected sequence (ia, ib, ic, vbus) through
+  TRGO2, adc-trigger-lead-ns before the peak; the callback runs from the
+  end-of-sequence interrupt. The current of the phase with the shortest
+  low-side window is rebuilt from the other two. The driver owns the ADC:
+  leave its node disabled.
+
+  Currents: i = (v_offset - v_adc) / (gain * shunt), positive into the
+  motor (the shunt voltage rises when current flows out of the phase).
 
   The PWM runs from init on; power_stage_enable() and _disable() switch the
   half-bridge enables only.
@@ -22,13 +32,21 @@ description: |
       st,prescaler = <0>;  /* required by the timer binding, unused */
       power_stage: power-stage {
         compatible = "pmsm,stm32-power-stage";
-        pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10>;
+        pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10
+                     &adc1_in1_pa1 &adc1_in7_pb1 &adc1_in6_pb0 &adc1_in0_pa0>;
         pinctrl-names = "default";
         enable-gpios = <&gpiob 13 GPIO_ACTIVE_HIGH>,
                        <&gpiob 14 GPIO_ACTIVE_HIGH>,
                        <&gpiob 15 GPIO_ACTIVE_HIGH>;
         standby-gpios = <&gpioc 1 GPIO_ACTIVE_LOW>;
         dead-time-ns = <200>;
+        adc = <&adc1>;
+        adc-channels = <1 7 6 0>;
+        adc-pin-remap = "in6-to-pb0", "in7-to-pb1";
+        current-sense-micro-ohms = <330000>;
+        current-amp-gain-permille = <1528>;
+        current-offset-millivolts = <1558>;
+        vbus-gain-permille = <16000>;
       };
     };
 
@@ -39,7 +57,9 @@ include: pinctrl-device.yaml
 properties:
   pinctrl-0:
     required: true
-    description: Timer channels 1, 2 and 3 (phases a, b, c).
+    description: |
+      Timer channels 1, 2 and 3 (phases a, b, c) and the ADC inputs.
+      Optionally timer channel 4, to see the ADC trigger on a scope.
 
   pinctrl-names:
     required: true
@@ -75,3 +95,72 @@ properties:
     description: |
       Optional gate-driver standby input. Driven inactive (driver awake) at
       init; the enables keep the bridge off.
+
+  adc:
+    type: phandle
+    required: true
+    description: ADC node (disabled; the power stage drives it directly).
+
+  adc-channels:
+    type: array
+    required: true
+    description: ADC input numbers of ia, ib, ic and vbus, in that order.
+
+  adc-pin-remap:
+    type: string-array
+    enum: ["in2-to-pc4", "in5-to-pc5", "in6-to-pb0", "in7-to-pb1"]
+    description: |
+      STM32C53x/C542 only: ADC inputs 2, 5, 6 and 7 each have two possible
+      pins, selected in SBS_PMCR (RM0522); after reset input 6 is on PA6 and
+      input 7 on PA7. List the inputs to move to the named pin, e.g. for
+      I_V on PB1 and I_W on PB0: "in6-to-pb0", "in7-to-pb1".
+
+  adc-clock-divider:
+    type: int
+    default: 4
+    enum: [1, 2, 4, 8, 16, 32, 64, 128]
+    description: |
+      Divider of the ADC kernel clock (RCC ADCDACPRE). The result must not
+      exceed 36 MHz (STM32C5 datasheet).
+
+  adc-sampling-cycles:
+    type: int
+    default: 5
+    enum: [3, 5, 8, 13, 25, 48, 139, 289]
+    description: Sampling time per conversion, ADC clock cycles.
+
+  adc-trigger-lead-ns:
+    type: int
+    default: 650
+    description: |
+      Time from the ADC trigger to the counter peak. The default centres the
+      second of the three current conversions on the peak at 36 MHz with
+      5-cycle sampling.
+
+  adc-vref-millivolts:
+    type: int
+    default: 3300
+    description: ADC reference voltage.
+
+  current-sense-micro-ohms:
+    type: int
+    required: true
+    description: Shunt resistance per phase.
+
+  current-amp-gain-permille:
+    type: int
+    required: true
+    description: Current amplifier gain, V/V times 1000.
+
+  current-offset-millivolts:
+    type: int
+    default: 1650
+    description: |
+      Nominal amplifier output at zero current; used until
+      power_stage_calibrate_offsets() measures the real offsets, and to
+      reject offsets more than 1 A away from it.
+
+  vbus-gain-permille:
+    type: int
+    required: true
+    description: Bus voltage over the ADC input voltage, times 1000.

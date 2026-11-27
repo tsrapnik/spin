@@ -96,6 +96,11 @@ gain 1.528 and offset 3.3 V · 680/2880 · 2 ≈ 1.558 V, so **≈ 0.504 V/A**, 
 The shunt voltage is positive when current flows from the phase into the low-side switch (i.e. out of the motor):
 check the sign convention in M5.2.
 
+**ADC input remap (STM32C53x/C542):** ADC1_IN2/IN5/IN6/IN7 each have two possible pins, selected in `SBS_PMCR`
+(RM0522 §12.5.4). After reset IN6 is on PA6 and IN7 on PA7, so I_W (PB0) and I_V (PB1) need
+`adc-pin-remap = "in6-to-pb0", "in7-to-pb1"`; without it the ADC reads the floating PA6/PA7 pads. The same applies
+to PC4 (NTC, IN2) and PC5 (BEMF W, IN5) if they are ever used.
+
 Only ADC1 is available, so the two phase currents per cycle are sampled sequentially, with about 1 µs skew. This matches the
 "ADC1 only" decision in `PLAN.md`.
 
