@@ -1,0 +1,15 @@
+sample:
+  name: Power-stage PWM check
+  description: Fixed duties on the power-stage outputs, for a scope (M5.1)
+common:
+  tags:
+    - pmsm
+    - power_stage
+tests:
+  pmsm.sample.power_stage_pwm:
+    # Hardware only; twister builds it.
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc

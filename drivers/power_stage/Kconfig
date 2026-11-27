@@ -30,4 +30,17 @@ config PMSM_POWER_STAGE_SIM
 	  a kernel timer, in batches per timer period, or are stepped by the
 	  application with power_stage_sim_run().
 
+config PMSM_POWER_STAGE_STM32
+	bool "STM32 timer power stage"
+	default y
+	depends on DT_HAS_PMSM_STM32_POWER_STAGE_ENABLED
+	select USE_STM32_LL_TIM
+	select PINCTRL
+	select RESET
+	select GPIO
+	help
+	  Power stage on an STM32 advanced-control timer (TIM1): centre-aligned
+	  three-phase PWM, one callback per period at the counter peak, and
+	  GPIO half-bridge enables.
+
 endif # PMSM_POWER_STAGE

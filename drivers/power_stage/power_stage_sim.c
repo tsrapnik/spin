@@ -55,17 +55,6 @@ struct ps_sim_data {
 
 #define ZERO_DUTY ((struct foc_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f})
 
-/* Clamp to [1 - max_duty, max_duty]; NaN -> 0.5. */
-static float clamp_duty(float x, float max_duty)
-{
-	float lo = 1.0f - max_duty;
-
-	if (x >= lo) {
-		return (x <= max_duty) ? x : max_duty;
-	}
-	return (x < lo) ? lo : 0.5f;
-}
-
 /* One PWM period. Called with data->lock held. */
 static void run_cycle(const struct device *dev, struct ps_sim_data *data)
 {
@@ -181,9 +170,9 @@ static void ps_sim_set_duty(const struct device *dev, float da, float db, float 
 	float m = cfg->info.max_duty;
 
 	data->duty = (struct foc_abc){
-		.a = clamp_duty(da, m),
-		.b = clamp_duty(db, m),
-		.c = clamp_duty(dc, m),
+		.a = power_stage_clamp_duty(da, m),
+		.b = power_stage_clamp_duty(db, m),
+		.c = power_stage_clamp_duty(dc, m),
 	};
 }
 

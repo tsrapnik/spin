@@ -159,6 +159,21 @@ static inline const struct power_stage_info *power_stage_get_info(const struct d
 	return DEVICE_API_GET(power_stage, dev)->get_info(dev);
 }
 
+/**
+ * \brief Clamp a duty as power_stage_set_duty() promises, for drivers.
+ *
+ * \return \p x limited to [1 - \p max_duty, \p max_duty]; 0.5 for NaN.
+ */
+static inline float power_stage_clamp_duty(float x, float max_duty)
+{
+	float lo = 1.0f - max_duty;
+
+	if (x >= lo) {
+		return (x <= max_duty) ? x : max_duty;
+	}
+	return (x < lo) ? lo : 0.5f;
+}
+
 /** \} */
 
 #ifdef __cplusplus

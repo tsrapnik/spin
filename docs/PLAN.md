@@ -56,14 +56,15 @@ lib/plant/                      # plant.c: pure-C PMSM + ideal inverter, double 
 lib/foc/                        # transforms.c (sincos, circle limit) svpwm.c pi.c gains.c foc.c (current loop) observer.c (+ duty history) pll.c
                                 # cycle.c (per-cycle ISR part: faults, forced angle, angle select) seq.c (1 kHz startup/speed sequencer)
 subsys/motor/                   # motor.c (device, ISR glue, thread, faults), motor_shell.c
-drivers/power_stage/            # power_stage_sim.c, power_stage_stm32_tim.c
+drivers/power_stage/            # power_stage_sim.c, power_stage_stm32.c
 dts/bindings/                   # vendor-prefixes.txt (pmsm); power-stage/pmsm,sim-power-stage.yaml,
-                                # st,stm32-tim-power-stage.yaml; motor/pmsm,motor.yaml
+                                # pmsm,stm32-power-stage.yaml (child of the TIM node); motor/pmsm,motor.yaml
 tests/lib/foc/                  # unit tests
 tests/sim/                      # closed-loop scenarios on the plant (no devices)
 tests/power_stage/              # sim power-stage driver: API contract + closed loop through the API
 tests/motor/                    # device layer on sim power stage
 samples/motor_basic/            # shell sample; boards/nucleo_c542rc.overlay
+samples/power_stage_pwm/        # M5.1 scope check: fixed duties, debug pin per cycle (nucleo_c542rc)
 docs/PLAN.md  docs/FEATURES.md  docs/HARDWARE.md
 ```
 
@@ -78,8 +79,11 @@ docs/PLAN.md  docs/FEATURES.md  docs/HARDWARE.md
   The callback runs every PWM period, outputs on or off; enable/disable switch the bridge only
 - `power_stage_get_info(dev)` — `ts`, `dead_time`, `max_duty` (sampling window), `duty_delay`
 
-STM32 impl: TIM1 center-aligned complementary + dead-time, preload, TRGO2/OC4 → ADC injected
-sequence (2 currents per sector + Vbus), BRK input, JEOC IRQ.
+STM32 impl: TIM1 centre-aligned, CH1–3 PWM mode 1 with preload, RCR = 1 so the update (and the
+callback) falls on the counter peak = centre of the low-side window, duty_delay 1. No complementary
+outputs or timer dead time: the STSPIN830 (MODE low) takes INx + ENx and inserts its own dead time;
+ENx are GPIOs. Planned: OC4 → ADC injected sequence (2 currents per sector + Vbus) with JEOC IRQ
+(M5.2), BRK input (M5.3).
 
 ### Core algorithm per cycle (ISR)
 
@@ -119,9 +123,10 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
 - [x] M4.4 `samples/motor_basic` on native_sim; extend `tests/motor` (shell)
 
 ### M5 STM32 power stage
-- [ ] M5.1 TIM1 PWM, verify on scope without motor (frequency, dead-time, center alignment)
+- [x] M5.1 TIM1 PWM, verify on scope without motor (frequency, center alignment, update at the peak): `pmsm,stm32-power-stage` + `samples/power_stage_pwm`. Dead time is the STSPIN830's (measure on OUTx in M5.2)
 - [ ] M5.2 ADC injected trigger + sampling point + duty→sample delay on scope; offset calibration
 - [ ] M5.3 BRK input
+- [ ] M5.4a Sim, tests and overlays on the measured FIT1036 parameters (one shared parameter set instead of ~12 copies); re-check startup handover and gains
 - [ ] M5.4 Align at low current with current-limited PSU → I/f → closed loop; `samples/motor_basic/boards/nucleo_c542rc.overlay`
 - [ ] M5.5 ISR timing (DWT cycle counter / GPIO) < 50 % of PWM period at 20 kHz
 
@@ -390,3 +395,19 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   (`docs/ref/`, gitignored: vendor copyright). Default C542RC solder bridges route every v1 pin; only R34 and R35 come
   off the IHM16M1. CN10-1 (SB9 DNF) and CN10-24 (no-connect) are free, so R42 is optional; all three (R34, R35, R42) were removed anyway. VBUS divider 1/16; current
   sense ≈ 0.504 V/A around 1.558 V. BEMF dividers were listed in reverse order (U = CN7-38/PC0).
+- 2026-11-27 (M5.1): STSPIN830 datasheet: with MODE low there is no programmable dead time; turn-on propagation
+  450 ns vs turn-off 250 ns gives ≈ 200 ns break-before-make, so TIM1 generates none and `dead-time-ns = 200` is
+  reported only. Internal over-current 3–3.5 A pulls EN/FAULT low (bridge off in hardware, seen on BKIN).
+  `pmsm,stm32-power-stage` is a child of the timer node (clocks, reset, IRQ from the parent, which also needs
+  `st,prescaler`). Update at the peak: loading RCR = 1 with the software update put the updates on the valleys
+  (the first overflow only decrements the repetition counter; seen on the C542, the init check caught it). Fix:
+  load RCR = 0 with UG, then preload RCR = 1: the first overflow updates and reloads 1, so every update is a peak.
+  Init still polls the first update and checks DIR. Verified on hardware via pyOCD: ARR 3600, CCR 900/1800/2700. The nucleo_c542rc board enables usart1 on PB14/PB15 (ENV/ENW) and
+  spi1 on PA5–PA7: overlays must disable both.
+- Motor (FIT1036) measured: Rs ≈ 1.93 Ω, Ls ≈ 0.63 mH, ψ ≈ 9.6 mWb (Kt ≈ 0.16 Nm/A); see HARDWARE.md. The tests,
+  sim and sample overlays still use the old estimates (3.6 Ω, 1.5 mH, 11 mWb), scattered over ~12 files; switching
+  them is its own step before M5.4 (milestone list).
+- 2026-11-27 (M5.1 scope): 50 µs period; PA8/PA9/PA10 high 12.5/25/37.5 µs; every pulse centred 25 µs from the
+  PA5 toggle, which lands ≈ 0.9 µs after the centre of the all-low window (counter peak + ISR entry and the GPIO
+  call, ≈ 130 cycles at 144 MHz). The M5.2 ADC trigger comes from the timer itself, so this latency only eats into
+  the callback budget.

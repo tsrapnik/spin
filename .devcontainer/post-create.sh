@@ -11,3 +11,7 @@ fi
 
 west update --narrow --fetch-opt=--depth=1
 west zephyr-export
+
+# STM32C5 target support for pyOCD (flashing; the board's default runner,
+# STM32CubeProgrammer, is not in the image). Needs network; skip on failure.
+pyocd pack install stm32c542rct6 || echo "pyocd pack install failed; flashing needs it"

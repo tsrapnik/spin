@@ -36,9 +36,15 @@ west twister -T spin/tests/lib/foc -p native_sim -s pmsm.lib.foc
 west build -p -b native_sim spin/tests/lib/foc -d <builddir>
 <builddir>/zephyr/zephyr.exe -test="foc_pi::test_anti_windup"   # suite::test, '*' wildcards ok
 
-# target build
-west build -b nucleo_c542rc <app>
+# target build and flash (pyOCD; the C5 pack is installed by post-create.sh)
+west build -b nucleo_c542rc <app> -d <builddir>
+pyocd flash -t stm32c542rct6 <builddir>/zephyr/zephyr.hex
+# console: /dev/ttyACM0, 115200 baud. Live registers: pyocd commander -t stm32c542rct6 -M attach
+# -c halt -c "read32 <addr> <bytes>" -c go (reads return 0 while the core sleeps in idle)
 ```
+
+USB access from the devcontainer needs a host udev rule for the ST-LINK (vendor 0483), see
+`docs/HARDWARE.md`.
 
 Keep build/twister output out of the repo (use a scratch dir). Zephyr compiles with
 `-Wdouble-promotion -Werror`: use `f` suffixes, cast explicitly to `double` in test references.
@@ -67,8 +73,10 @@ Layers (see the module layout and power-stage API in `docs/PLAN.md`):
    `CONFIG_PMSM_POWER_STAGE`) — the only per-MCU part: synchronised PWM + current/Vbus sampling, one
    callback per PWM cycle in ISR context, BRK reported in the sample flags. Deliberately not Zephyr's
    `pwm`/`adc` APIs. Done: `pmsm,sim-power-stage` (wraps the plant; extras in
-   `include/pmsm/power_stage_sim.h`; `tick-period-us = 0` for deterministic stepping). Planned: STM32
-   TIM1 + ADC1 injected. The header is registered with `zephyr_syscall_header()` so the `__subsystem`
+   `include/pmsm/power_stage_sim.h`; `tick-period-us = 0` for deterministic stepping);
+   `pmsm,stm32-power-stage` (`power_stage_stm32.c`, child of the TIM1 node: centre-aligned PWM, callback
+   at the counter peak, GPIO half-bridge enables; sample `samples/power_stage_pwm`). Planned: ADC1
+   injected sampling (M5.2), BRK (M5.3). The header is registered with `zephyr_syscall_header()` so the `__subsystem`
    API section gets generated (out-of-tree requirement).
 
 `zephyr/module.yml` registers the module (cmake, Kconfig, `dts_root`; bindings and

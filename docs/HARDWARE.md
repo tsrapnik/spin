@@ -26,10 +26,10 @@ Alternative control board: NUCLEO-C5A3ZG (Nucleo-144) connected with jumper wire
 | Speed | 1100 rpm @ 24 V | DFRobot |
 | Max torque | 3500 g·cm ≈ 0.34 Nm (≈ 15 N at the 22.5 mm rim) | DFRobot |
 | Pole pairs | 11 (24 slots, 22 poles) | DFRobot wiki |
-| Resistance | Wiki gives "winding 4.8 Ω" and "phase 7.2 Ω". **⚠ Ambiguous**: measure line-to-line and halve it for `resistance-micro-ohms` | DFRobot wiki |
-| Inductance | **⚠ Unknown**: measure (LCR meter at ~1 kHz, line-to-line / 2) | — |
-| Flux linkage | **⚠ Estimate ≈ 11 mWb** (assuming 1100 rpm is no-load at 24 V with SVPWM): ψ ≈ (24/√3) / (1100·2π/60·11). Measure the back-EMF on a scope by spinning the motor by hand | estimate |
-| Kt | **⚠ Estimate ≈ 0.18–0.2 Nm/A** (1.5·p·ψ) | estimate |
+| Resistance | **Rs ≈ 1.93 Ω** per phase: 3.8 / 3.9 / 3.9 Ω line-to-line, halved (the wiki's 4.8 / 7.2 Ω match neither) | measured 2026-11-27, room temperature |
+| Inductance | **Ls ≈ 0.63 mH** per phase: 30 mV pp at 1 kHz line-to-line drives 1.2 mA rms, so \|Z\| = 10.6 mV / 1.2 mA = 8.84 Ω, X = √(8.84² − 3.87²) = 7.95 Ω, L_ll = X / (2π·1 kHz) = 1.27 mH, halved. Small-signal, one rotor position (Ld ≈ Lq assumed for a surface-magnet gimbal motor). Electrical time constant Ls/Rs ≈ 0.33 ms | measured 2026-11-27 |
+| Flux linkage | **ψ ≈ 9.6 mWb**: back-EMF line-to-line 16 V pp at a 13 ms electrical period (hand-turned), so E_ph,peak = 8/√3 = 4.62 V at ωe = 2π/13 ms = 483 rad/s. Predicts ≈ 1260 rpm no-load at 24 V with SVPWM (DFRobot: 1100 rpm) | measured 2026-11-27 |
+| Kt | **≈ 0.16 Nm/A** (1.5·p·ψ, peak phase current) | from ψ |
 | Rotor inertia | **⚠ Estimate ≈ 6e-6 kg·m²** (≈ 30 g rotor ring at r ≈ 14 mm). Needed for the speed-PI gains (`inertia-nano-kg-m2`). Measure from a speed step at known iq: J = Kt·iq / (dω/dt) | estimate |
 | Encoder | AS5600, 12-bit absolute, I²C (optional; v1 is sensorless) | DFRobot |
 
@@ -120,6 +120,23 @@ The IHM16M1 routes some signals to two morpho positions. On MB2213 the second po
 | PC7 | Hall 1 (CN10-4 / SB21, R81) |
 | PC6 | Hall 2 (CN10-19, R85) |
 | PC8 | Hall 3 (CN10-2 / SB19, R87) |
+
+## Flashing from the devcontainer
+
+The container sees the host's `/dev`, but the ST-LINK nodes need host permissions. On the host (once), then
+replug the board:
+
+```sh
+sudo tee /etc/udev/rules.d/49-stlink.rules <<'RULES'
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="37[45]?", MODE="0666"
+KERNEL=="ttyACM*", ATTRS{idVendor}=="0483", MODE="0666"
+RULES
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+Flash with pyOCD (`pyocd flash -t stm32c542rct6 <build>/zephyr/zephyr.hex`); the board's default runner,
+STM32CubeProgrammer, is not in the image. The ST-LINK-V3EC on MB2213 (USB ID 0483:3754) has no mass-storage
+drive.
 
 ## Bring-up checklist
 

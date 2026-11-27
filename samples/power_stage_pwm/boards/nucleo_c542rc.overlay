@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * X-NUCLEO-IHM16M1 pins (docs/HARDWARE.md). The board enables usart1 on
+ * PB14/PB15 (ENV/ENW) and spi1 on PA5..PA7; both must be off.
+ */
+&usart1 {
+	status = "disabled";
+};
+
+&spi1 {
+	status = "disabled";
+};
+
+&timers1 {
+	status = "okay";
+	/* Required by the timer binding; the power stage sets its own prescaler. */
+	st,prescaler = <0>;
+
+	ps: power-stage {
+		compatible = "pmsm,stm32-power-stage";
+		pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10>;
+		pinctrl-names = "default";
+		enable-gpios = <&gpiob 13 GPIO_ACTIVE_HIGH>,
+			       <&gpiob 14 GPIO_ACTIVE_HIGH>,
+			       <&gpiob 15 GPIO_ACTIVE_HIGH>;
+		standby-gpios = <&gpioc 1 GPIO_ACTIVE_LOW>;
+		/* STSPIN830: turn-on 450 ns vs turn-off 250 ns propagation delay. */
+		dead-time-ns = <200>;
+	};
+};
+
+/ {
+	zephyr,user {
+		/* PA5 = CN10-11 (also LED LD1): toggled in the per-cycle callback. */
+		debug-gpios = <&gpioa 5 GPIO_ACTIVE_HIGH>;
+	};
+};
