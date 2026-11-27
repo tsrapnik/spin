@@ -386,3 +386,7 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   EMF 10.7 V + Rs·iq 1.75 V), below max-speed-rpm = 950; nothing reports it (FEATURES). The speed PI does not wind up:
   950 → 600 rpm settles without undershoot.
 
+- 2026-11-27 (M5 prep): Pinning checked against the MB2213 B-02 schematic, UM3615 and the IHM16M1 schematic
+  (`docs/ref/`, gitignored: vendor copyright). Default C542RC solder bridges route every v1 pin; only R34 and R35 come
+  off the IHM16M1. CN10-1 (SB9 DNF) and CN10-24 (no-connect) are free, so R42 is optional; all three (R34, R35, R42) were removed anyway. VBUS divider 1/16; current
+  sense ≈ 0.504 V/A around 1.558 V. BEMF dividers were listed in reverse order (U = CN7-38/PC0).

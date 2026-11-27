@@ -1,2 +1,4 @@
 build/
 twister-out*/
+# Vendor datasheets/schematics: copyrighted, kept local only
+docs/ref/*.pdf

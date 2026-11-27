@@ -1,9 +1,10 @@
 # Hardware setup (v1 bring-up)
 
 Reference hardware for v1 bring-up: which parts to use, the board modifications they need, the jumper settings and the pin map.
-Pin facts below were checked against the X-NUCLEO-IHM16M1 user manual (UM2415) and the Zephyr
-board / `hal_stm32` pinctrl files for `nucleo_c542rc`. Items marked **⚠ unverified** still need a
-check on the real hardware.
+Pin facts below were checked (2026-11-27) against the X-NUCLEO-IHM16M1 schematic (DB3613), the MB2213 schematic
+(rev B-02, C542RC variant, incl. its default solder bridges), UM3615 tables 16–18 and the `hal_stm32` pinctrl for
+the C542RC. Local copies are in `docs/ref/` (gitignored). Items marked **⚠ unverified** still need a check on the
+real hardware.
 
 ## Bill of materials
 
@@ -55,19 +56,25 @@ it behaves as a PMSM. A non-ideal back-EMF only adds torque ripple under FOC.
 | J2 | **2-3** | STSPIN830 PWM current limiter disabled (SNS to GND) |
 | J3 | 1-2 (fixed 0.497 V) or 2-3 (MCU REF via PB4 PWM) | Only relevant if J2 = 1-2 |
 
-### Resistor modifications (needed for NUCLEO-C542RC)
+### Resistor modifications (NUCLEO-C542RC)
+
+**Status (2026-11-27): R34, R35 and R42 are removed on our board.** All three are 0 Ω links, so a solder blob restores
+them. Locations on the top side (`docs/ref/ihm16m1-assy-top-rev4.pdf`): R35 top left under CN10/CN5, left of R37;
+R34 left of centre, between R74 and R80; R42 top centre, right of R41 (row R77/R41/R42 next to J5).
+
+The 0 Ω links exist because the board serves several Nucleo-64 families, where one morpho position maps to different MCU
+pins. Leaving them fitted can work if firmware never touches the duplicate pins, but removing them is the robust choice.
 
 | Resistor | Action | Reason |
 |---|---|---|
-| **R34** | **Remove** | It routes phase W to CN10-15 = PA7. On the C542, PA7 and PB1 (phase V) are both ADC1_IN7, so they would couple. Phase W still reaches PB0 through R36 |
-| **R35** | **Remove** | It routes EN/FAULT to CN10-14 = PA11, which is also the user USB-C D−. EN/FAULT still reaches PB12 (TIM1_BKIN) through R37 |
-| R42 | Remove **if** CN10-24 is not a free pin (see below) | It routes phase V to CN10-24. Phase V also reaches PB1 through R41 on CN10-18 |
+| **R34** | **Removed** | It routes phase W to CN10-15 = PA7. On the C542, PA7 and PB1 (phase V) are both ADC1_IN7, so they would couple. Phase W still reaches PB0 through R36 |
+| **R35** | **Removed** | It routes EN/FAULT to CN10-14 = PA11 (SB23 ON by default), which is also the user USB-C D−. EN/FAULT still reaches PB12 (TIM1_BKIN) through R37 |
+| R42 | Removed (optional, done anyway) | It routes phase V to CN10-24, which is not connected on MB2213 (no-connect in the schematic). Phase V reaches PB1 through R41 on CN10-18 (SB29 ON) |
 
-**⚠ Unverified:** the Zephyr morpho map for MB2213 does not define **CN10-1** and **CN10-24**, and UM3615
-could not be retrieved. Before stacking the boards, use a multimeter to check that neither pin has continuity to GND, 3V3
-or 5V on the bare Nucleo.
-- CN10-24: the phase V op-amp output drives it. If the pin is not free, remove R42.
-- CN10-1: the BEMF-divider GPIO (directly connected, no resistor). If the pin is not free, do not stack the boards: cut or lift the pin, or wire the boards instead.
+CN10-1 (BEMF-divider GPIO, directly connected) is free too: on MB2213 it only reaches PC9 through SB9, which is not
+fitted (DNF). A quick continuity check of CN10-1 and CN10-24 against GND/3V3/5V on the bare Nucleo costs nothing.
+
+No Nucleo solder-bridge changes are needed: the C542RC defaults route every pin in the map below.
 
 ## Pin map: NUCLEO-C542RC + IHM16M1 (stacked)
 
@@ -82,7 +89,12 @@ or 5V on the bare Nucleo.
 | I_U | CN7-30 | PA1 | ADC1_IN1 | 1.56 V offset, gain 1.53 |
 | I_V | CN10-18 | PB1 | ADC1_IN7 | Through R41 |
 | I_W | CN7-34 | PB0 | ADC1_IN6 | Through R36 |
-| VBUS | CN7-28 | PA0 | ADC1_IN0 | Divider on the IHM16M1 (**⚠ ratio to read from the UM2415 schematic**) |
+| VBUS | CN7-28 | PA0 | ADC1_IN0 | Divider R14 180 kΩ / R19 12 kΩ (1 %) = 1/16: 24 V → 1.5 V, full scale 52.8 V |
+
+Current sense (UM2415 / DB3613 sheet 5): 0.33 Ω low-side shunts (R57/R63/R70), non-inverting TSV994 stage with
+gain 1.528 and offset 3.3 V · 680/2880 · 2 ≈ 1.558 V, so **≈ 0.504 V/A**, ±3.1 A linear range around the offset.
+The shunt voltage is positive when current flows from the phase into the low-side switch (i.e. out of the motor):
+check the sign convention in M5.2.
 
 Only ADC1 is available, so the two phase currents per cycle are sampled sequentially, with about 1 µs skew. This matches the
 "ADC1 only" decision in `PLAN.md`.
@@ -94,8 +106,8 @@ Only ADC1 is available, so the two phase currents per cycle are sampled sequenti
 | Speed trimmer R17 | CN7-35 | PC2 | ADC1_IN10 |
 | PCB NTC | CN10-34 | PC4 | ADC1_IN2. Shared with user-USB VBUS detection |
 | Current-limit REF (PWM) | CN10-27 | PB4 | TIM15_CH1 / LPTIM1_CH2 |
-| BEMF U/V/W dividers | CN7-36 / 37 / 38 | PC5 / PC3 / PC0 | ADC (6-step only). PC3 = ADC1_IN11 |
-| Hall / encoder J1 (H1/H2/H3) | CN7-17 / CN10-31 / CN10-25 | PA15 / PB3 / PB10 | TIM2_CH1/2/3. PA15/PB3 are shared with SWD (SB14/SB16/SB18). FIT1036 has no Halls |
+| BEMF U/V/W dividers | CN7-38 / 37 / 36 | PC0 / PC3 / PC5 | ADC (6-step only): ADC1_IN8 / IN11 / IN5. CN7-36 = PC5 via SB27 |
+| Hall / encoder J1 (H1/H2/H3) | CN7-17 / CN10-31 / CN10-25 | PA15 / PB3 / PB10 | TIM2_CH1/2/3. PA15/PB3 are shared with SWD/SWO (SB18/SB20 ON). FIT1036 has no Halls |
 | AS5600 encoder (not via IHM16M1) | — | PB6 SCL / PB7 SDA | I2C1 (Arduino D15/D14, morpho CN10-3/5, unused by IHM16M1). Power from 3V3 |
 
 ### Duplicated nets: configure as input / analog, never output
@@ -104,14 +116,14 @@ The IHM16M1 routes some signals to two morpho positions. On MB2213 the second po
 
 | MCU pin | Net |
 |---|---|
-| PB5 | VBUS (via CN10-6, R31). No ADC on PB5 |
-| PC7 | Hall 1 (CN10-4, R81) |
+| PB5 | VBUS (via CN10-6 / SB22, R31). No ADC on PB5 |
+| PC7 | Hall 1 (CN10-4 / SB21, R81) |
 | PC6 | Hall 2 (CN10-19, R85) |
-| PC8 | Hall 3 (CN10-2, R87) |
+| PC8 | Hall 3 (CN10-2 / SB19, R87) |
 
 ## Bring-up checklist
 
-1. Fit the IHM16M1 resistor mods (R34, R35, and R42 if needed). Measure CN10-1 and CN10-24 on the bare Nucleo.
+1. ~~Remove R34 and R35 on the IHM16M1~~ (done, R42 too). Optionally check CN10-1 and CN10-24 for continuity on the bare Nucleo.
 2. Check the jumpers against the FOC 3-shunt table.
 3. With no motor and the PSU off, flash the firmware and scope PA8–PA10: frequency, centre alignment, dead-time (PLAN M5.1).
 4. With the PSU at 12 V / 0.3 A and no motor, check that the ADC offsets read ≈ 1.56 V and that the VBUS reading is plausible.
@@ -139,8 +151,9 @@ therefore work, but it is **⚠ mechanically unverified** (alignment, clearance 
 
 ## References
 
-- UM2415, X-NUCLEO-IHM16M1 user manual (incl. schematic)
-- UM3615, STM32C5 Nucleo-64 (MB2213) user manual
+- UM2415, X-NUCLEO-IHM16M1 user manual; DB3613 data brief with the full schematic (`docs/ref/`); top assembly /
+  silkscreen GU rev4 (`docs/ref/ihm16m1-assy-top-rev4.pdf`)
+- UM3615, STM32C5 Nucleo-64 (MB2213) user manual (`docs/ref/`); MB2213 B-02 C542RC schematic (`docs/ref/`)
 - UM3616, STM32C5 Nucleo-144 (MB2310) user manual
 - Zephyr `boards/st/nucleo_c542rc`, `nucleo_c5a3zg`; `hal_stm32` `dts/st/c5/*-pinctrl.dtsi`
 - DFRobot FIT1036 wiki: https://wiki.dfrobot.com/fit1036/
