@@ -78,7 +78,8 @@ Layers (see the module layout and power-stage API in `docs/PLAN.md`):
    TRGO2 → ADC1 injected sequence ia/ib/ic/vbus before the peak, callback from the JEOS interrupt, GPIO
    half-bridge enables; C542 ADC pin remap via `adc-pin-remap`; sample `samples/power_stage_pwm`, user
    button toggles the bridge; optional `break-input`: TIM1 BKIN clears MOE in hardware, the ADC ISR polls
-   BIF and reports `POWER_STAGE_FLAG_BREAK` once). The header is registered with
+   BIF and reports `POWER_STAGE_FLAG_BREAK` once; `CONFIG_PMSM_POWER_STAGE_STM32_TIMING` measures the ADC
+   interrupt, `power_stage_stm32_timing()` / shell `ps timing` in motor_basic). The header is registered with
    `zephyr_syscall_header()` so the `__subsystem` API section gets generated (out-of-tree requirement).
 
 `zephyr/module.yml` registers the module (cmake, Kconfig, `dts_root`; bindings and

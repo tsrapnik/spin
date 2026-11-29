@@ -47,6 +47,10 @@
 #include <stm32_ll_sbs.h>
 #endif
 #include <pmsm/power_stage.h>
+#include <pmsm/power_stage_stm32.h>
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+#include <cmsis_core.h>
+#endif
 
 LOG_MODULE_REGISTER(pmsm_power_stage_stm32, CONFIG_PMSM_POWER_STAGE_LOG_LEVEL);
 
@@ -128,6 +132,17 @@ struct ps_stm32_data {
 	float d_old[N_PHASES];
 	atomic_t cal_left;
 	uint32_t cal_sum[N_PHASES];
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+	float tick;     /* Timer tick, s. */
+	float cpu_tick; /* CPU cycle, s. */
+	struct {
+		uint32_t n;
+		uint32_t entry_min, entry_max; /* Timer ticks after the peak. */
+		uint64_t run_sum;              /* CPU cycles. */
+		uint32_t run_max;
+		float end_max; /* s */
+	} tm;
+#endif
 };
 
 /* Compare value for duty \p d; \p d is clamped, so the result is in 0..ARR. */
@@ -211,6 +226,52 @@ static int shortest_window(const struct ps_stm32_data *data)
 	return worst;
 }
 
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+/* Timer ticks since the counter peak (the counter runs down after it). */
+static inline uint32_t ticks_after_peak(TIM_TypeDef *tim)
+{
+	uint32_t cnt = LL_TIM_GetCounter(tim);
+	uint32_t arr = LL_TIM_GetAutoReload(tim);
+
+	return LL_TIM_GetDirection(tim) == LL_TIM_COUNTERDIRECTION_DOWN ? arr - cnt : arr + cnt;
+}
+
+/*
+ * Start the DWT cycle counter. A debugger may switch it off again when it
+ * detaches (seen with pyOCD after flashing: run times read 0), so
+ * power_stage_stm32_timing() calls this again.
+ */
+static void cyccnt_on(void)
+{
+	if ((DCB->DEMCR & DCB_DEMCR_TRCENA_Msk) == 0U ||
+	    (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U) {
+		DCB->DEMCR |= DCB_DEMCR_TRCENA_Msk;
+		DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+	}
+}
+
+static void timing_record(struct ps_stm32_data *data, uint32_t entry, uint32_t c0)
+{
+	uint32_t run = DWT->CYCCNT - c0;
+	float end = (float)entry * data->tick + (float)run * data->cpu_tick;
+
+	if (data->tm.n == 0U || entry < data->tm.entry_min) {
+		data->tm.entry_min = entry;
+	}
+	if (data->tm.n == 0U || entry > data->tm.entry_max) {
+		data->tm.entry_max = entry;
+	}
+	if (data->tm.n == 0U || run > data->tm.run_max) {
+		data->tm.run_max = run;
+	}
+	if (data->tm.n == 0U || end > data->tm.end_max) {
+		data->tm.end_max = end;
+	}
+	data->tm.run_sum += run;
+	data->tm.n++;
+}
+#endif
+
 /* End of the injected sequence, once per PWM period, shortly after the peak. */
 static void ps_stm32_adc_isr(const struct device *dev)
 {
@@ -218,6 +279,10 @@ static void ps_stm32_adc_isr(const struct device *dev)
 	struct ps_stm32_data *data = dev->data;
 	ADC_TypeDef *adc = cfg->adc;
 	uint16_t raw[N_RANKS];
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+	uint32_t c0 = DWT->CYCCNT;
+	uint32_t entry = ticks_after_peak(cfg->tim);
+#endif
 
 	if (!LL_ADC_IsActiveFlag_JEOS(adc)) {
 		return;
@@ -262,6 +327,53 @@ static void ps_stm32_adc_isr(const struct device *dev)
 		data->d_old[k] = data->d_cur[k];
 		data->d_cur[k] = data->d_next[k];
 	}
+
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+	timing_record(data, entry, c0);
+#endif
+}
+
+int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_timing *t,
+			     bool reset)
+{
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+	struct ps_stm32_data *data = dev->data;
+	bool was_off = (DCB->DEMCR & DCB_DEMCR_TRCENA_Msk) == 0U ||
+		       (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U;
+
+	cyccnt_on();
+
+	unsigned int key = irq_lock();
+	__typeof__(data->tm) tm = data->tm;
+
+	if (reset) {
+		data->tm.n = 0U;
+		data->tm.run_sum = 0U;
+	}
+	irq_unlock(key);
+
+	if (tm.n == 0U) {
+		return -ENODATA;
+	}
+	if (was_off) {
+		/* Run times of this window are 0: measure again. */
+		LOG_WRN("%s: cycle counter was off, run times invalid", dev->name);
+	}
+	*t = (struct power_stage_stm32_timing){
+		.n = tm.n,
+		.entry_min = (float)tm.entry_min * data->tick,
+		.entry_max = (float)tm.entry_max * data->tick,
+		.run_mean = (float)tm.run_sum / (float)tm.n * data->cpu_tick,
+		.run_max = (float)tm.run_max * data->cpu_tick,
+		.end_max = tm.end_max,
+	};
+	return 0;
+#else
+	ARG_UNUSED(dev);
+	ARG_UNUSED(t);
+	ARG_UNUSED(reset);
+	return -ENOTSUP;
+#endif
 }
 
 static int ps_stm32_calibrate_offsets(const struct device *dev)
@@ -486,6 +598,11 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 	}
 
 	data->arr = (float)arr;
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+	data->tick = tick;
+	data->cpu_tick = 1.0f / (float)sys_clock_hw_cycles_per_sec();
+	cyccnt_on();
+#endif
 	data->info = (struct power_stage_info){
 		.ts = 2.0f * (float)arr * tick,
 		.dead_time = cfg->dead_time,

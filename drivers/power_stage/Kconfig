@@ -50,4 +50,15 @@ config PMSM_POWER_STAGE_STM32
 	  Enables the FPU: the sample conversion runs in the ADC interrupt in
 	  float32, and soft-float would delay the callback by about 10 us.
 
+config PMSM_POWER_STAGE_STM32_TIMING
+	bool "Measure the interrupt timing"
+	depends on PMSM_POWER_STAGE_STM32
+	depends on CPU_CORTEX_M_HAS_DWT
+	help
+	  Record, per PWM period, when the ADC interrupt starts after the
+	  counter peak (timer counter) and how long it runs including the
+	  callback (DWT cycle counter). Read with power_stage_stm32_timing()
+	  from pmsm/power_stage_stm32.h. Costs a few register reads and float
+	  operations per period.
+
 endif # PMSM_POWER_STAGE

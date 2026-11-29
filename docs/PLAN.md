@@ -131,8 +131,9 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
 - [x] M5.3 BRK input: TIM1 BKIN on the STSPIN830 EN/FAULT (`break-input`), checked by pulling EN/FAULT to GND in `samples/power_stage_pwm`
 - [x] M5.4a Sim, tests and overlays on the measured FIT1036 parameters: one set in `include/pmsm/motors/fit1036.h` (C) + `dts/common/pmsm/fit1036.dtsi` (DT); startup handover and gains re-checked
 - [x] M5.4 Align at low current with current-limited PSU → I/f → closed loop; `samples/motor_basic/boards/nucleo_c542rc.overlay` (12 V, 0.5 A start, 400 rpm both directions)
-- [ ] M5.5 ISR timing (DWT cycle counter / GPIO) < 50 % of PWM period at 20 kHz. Baseline: callback entry 3.3 µs
-  after the peak, jitter up to 9.8 µs (other interrupts); move the ADC IRQ to IRQ_DIRECT_CONNECT / zero latency
+- [x] M5.5 ISR timing < 50 % of PWM period at 20 kHz: `CONFIG_PMSM_POWER_STAGE_STM32_TIMING` (DWT + TIM1 CNT),
+  `ps timing` in motor_basic. Running at 400 rpm: run max 18–20 µs (37–40 %), end ≤ 29 µs after the peak.
+  Zero-latency IRQ moved to FEATURES
 
 ### M6 Docs
 - [~] M6.1 README + integration guide (binding, params, bring-up procedure)
@@ -467,3 +468,12 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   dropped while stopped) `enable` set MOE and read it back at once: still 0 (the write needs a few timer clocks;
   BDTR showed MOE = 1 shortly after), so `enable` returned −EIO and the motor reported a break fault. MOE is now
   polled up to 64 reads. Found with temporary counters read over SWD (pyOCD), removed again.
+- 2026-11-29 (M5.5): ADC-interrupt timing in the STM32 driver (`CONFIG_PMSM_POWER_STAGE_STM32_TIMING`): entry from
+  TIM1 CNT/DIR (ticks after the peak), run time from the DWT cycle counter (callback included), latest end;
+  `power_stage_stm32_timing()` in `pmsm/power_stage_stm32.h`, shell `ps timing` in motor_basic (nucleo conf).
+  C542 + IHM16M1, 12 V: stopped: entry 1.9–11.2 µs, run ≤ 7.6 µs (15 %); running at 400 rpm: entry 1.9–13.5 µs,
+  run mean 14.1 µs (28 % CPU), max 18.3–20.0 µs (37–40 %), end ≤ 29 µs after the peak, i.e. > 20 µs before the next
+  peak latches the duty. Budget met without the zero-latency IRQ; entry jitter (≈ 11 µs, other interrupts and
+  `irq_lock` sections incl. shell output) is the larger share of the end time (FEATURES). The motor thread missed
+  11 more 1 ms periods (`late` 12 → 23) while the shell printed. First readout gave run = 0: pyOCD switches the
+  DWT counter off again when it detaches after flashing (DEMCR.TRCENA), so the readout re-enables it and warns.
