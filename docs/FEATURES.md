@@ -20,10 +20,11 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - Multi-motor validation (two instances on one MCU, ISR budget)
 
 ## Control & estimation
-- Speed feedback noise: at 400 rpm `motor status` snapshots of the PLL speed spread 355–462 rpm while the EMF
-  magnitude stays within 4.5–4.7 V (≈ 410–430 rpm). Log speed, i_q and |ê| at 1 kHz to tell estimator noise from
-  real (cogging) ripple; then low-pass the speed-PI feedback (≈ 2–3 × the speed bandwidth) or lower the PLL
-  bandwidth, and/or measure the inertia (HARDWARE.md) and retune the speed loop
+- Angle wobble from back-EMF harmonics (≈ 1.35° at 6·f_e, PLAN insights speed noise): the speed feedback is
+  averaged, but the current loop still runs in the wobbling frame (≈ 22 mA of 6·f_e in i_q). Harmonic-aware observer
+  (EMF model with 5th/7th terms) or angle correction from a measured EMF shape
+- Residual speed-estimate ripple near 2·f_e (≈ 9 rpm at 400 rpm): check per-phase current gain / offset mismatch
+- Measure the rotor inertia (HARDWARE.md) and retune the speed loop
 - ADC interrupt as zero-latency / `IRQ_DIRECT_CONNECT`: entry jitter 1.9–13.5 µs after the peak (kernel
   `irq_lock` sections and other interrupts), worst end 29 µs of 50 µs (M5.5). Needed before running two motors or a
   higher PWM frequency; the motor callback makes no kernel calls already

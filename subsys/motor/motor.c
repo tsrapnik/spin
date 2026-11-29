@@ -400,6 +400,8 @@ static int motor_init(const struct device *dev)
 				.bw_obs_hz = DT_INST_PROP(n, observer_bandwidth_hz),               \
 				.bw_pll_hz = DT_INST_PROP(n, pll_bandwidth_hz),                    \
 				.bw_omega_hz = DT_INST_PROP(n, speed_filter_hz),                   \
+				.omega_avg_angle = DT_INST_PROP(n, speed_average_degrees) *        \
+						   (FOC_PI_F / 180.0f),                            \
 				.w_max = W_MAX_ELEC(n),                                            \
 				.e_min = DT_INST_PROP(n, emf_min_millivolts) * 1e-3f,              \
 				.i_trip = DT_INST_PROP(n, trip_current_milliamps) * 1e-3f,         \

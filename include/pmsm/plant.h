@@ -54,9 +54,17 @@ extern "C" {
 
 /** \brief Plant and inverter parameters. */
 struct plant_params {
-	float rs;                /**< Phase resistance, ohm. */
-	float ls;                /**< Phase inductance (Ld = Lq), henry. */
-	float psi;               /**< PM flux linkage (peak, per phase), Wb. */
+	float rs;  /**< Phase resistance, ohm. */
+	float ls;  /**< Phase inductance (Ld = Lq), henry. */
+	float psi; /**< PM flux linkage (peak, per phase), Wb. */
+	/**
+	 * 5th and 7th harmonic of the PM flux linkage per phase, Wb (0 for a
+	 * sinusoidal back-EMF). In the rotor frame they add
+	 * (psi5 + psi7) cos(6 theta) to the d flux and (psi7 - psi5) sin(6 theta)
+	 * to the q flux: back-EMF and torque ripple at six times the electrical
+	 * frequency, as from concentrated windings.
+	 */
+	float psi5, psi7;
 	unsigned int pole_pairs; /**< Number of pole pairs. */
 	float j;                 /**< Rotor plus load inertia, kg*m^2. */
 	float b;                 /**< Viscous friction, Nm*s/rad. */
@@ -73,6 +81,7 @@ struct plant_params {
 struct plant {
 	/* Parameters, converted once by plant_init(). */
 	double rs, ls, psi, j, b, ts;
+	double psi5, psi7;
 	double pp;
 	unsigned int duty_delay;
 	unsigned int substeps;

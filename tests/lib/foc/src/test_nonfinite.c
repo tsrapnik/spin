@@ -623,6 +623,7 @@ static const struct foc_cycle_cfg cyc_cfg = {
 	.bw_obs_hz = 2000.0f,
 	.bw_pll_hz = 150.0f,
 	.bw_omega_hz = 300.0f,
+	.omega_avg_angle = FOC_PI_F / 3.0f,
 	.w_max = 3000.0f,
 	.e_min = 0.1f,
 	.i_trip = 3.0f,
@@ -632,13 +633,21 @@ static const struct foc_cycle_cfg cyc_cfg = {
 
 /* Float fields of foc_cycle_cfg, by offset. */
 static const size_t cyc_fields[] = {
-	offsetof(struct foc_cycle_cfg, ts),        offsetof(struct foc_cycle_cfg, rs),
-	offsetof(struct foc_cycle_cfg, ls),        offsetof(struct foc_cycle_cfg, max_duty),
-	offsetof(struct foc_cycle_cfg, t_adv),     offsetof(struct foc_cycle_cfg, bw_current_hz),
-	offsetof(struct foc_cycle_cfg, bw_obs_hz), offsetof(struct foc_cycle_cfg, bw_pll_hz),
-	offsetof(struct foc_cycle_cfg, w_max),     offsetof(struct foc_cycle_cfg, e_min),
-	offsetof(struct foc_cycle_cfg, i_trip),    offsetof(struct foc_cycle_cfg, vbus_min),
-	offsetof(struct foc_cycle_cfg, vbus_max),  offsetof(struct foc_cycle_cfg, bw_omega_hz),
+	offsetof(struct foc_cycle_cfg, ts),
+	offsetof(struct foc_cycle_cfg, rs),
+	offsetof(struct foc_cycle_cfg, ls),
+	offsetof(struct foc_cycle_cfg, max_duty),
+	offsetof(struct foc_cycle_cfg, t_adv),
+	offsetof(struct foc_cycle_cfg, bw_current_hz),
+	offsetof(struct foc_cycle_cfg, bw_obs_hz),
+	offsetof(struct foc_cycle_cfg, bw_pll_hz),
+	offsetof(struct foc_cycle_cfg, w_max),
+	offsetof(struct foc_cycle_cfg, e_min),
+	offsetof(struct foc_cycle_cfg, i_trip),
+	offsetof(struct foc_cycle_cfg, vbus_min),
+	offsetof(struct foc_cycle_cfg, vbus_max),
+	offsetof(struct foc_cycle_cfg, bw_omega_hz),
+	offsetof(struct foc_cycle_cfg, omega_avg_angle),
 };
 
 static void set_field(void *cfg, size_t off, float x)

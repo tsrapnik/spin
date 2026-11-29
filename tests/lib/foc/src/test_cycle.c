@@ -20,6 +20,7 @@ static const struct foc_cycle_cfg cfg = {
 	.bw_obs_hz = 2000.0f,
 	.bw_pll_hz = 150.0f,
 	.bw_omega_hz = 300.0f,
+	.omega_avg_angle = FOC_PI_F / 3.0f,
 	.w_max = 3000.0f,
 	.e_min = 0.1f,
 	.i_trip = 3.0f,

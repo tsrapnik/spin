@@ -5,7 +5,9 @@
  * snapshots of the PLL speed spread by about +-10 % at 400 rpm while the EMF
  * stayed steady). The PLL output carries Kp times the angle-error noise every
  * cycle; the 1 kHz speed loop samples one cycle in twenty and aliases it into
- * its current reference. foc_status.omega_f low-passes it per cycle.
+ * its current reference. foc_status.omega_f averages it per cycle over 60
+ * degrees electrical, which also cancels the 6 x f_e ripple from back-EMF
+ * harmonics (the larger part on hardware, see test_emf_harmonics).
  */
 
 #include <math.h>
@@ -30,7 +32,8 @@ static double sd(double sum, double sum2, unsigned int n)
 	return sqrt(fmax(sum2 / n - m * m, 0.0));
 }
 
-static struct spread run(float bw_omega_hz)
+static struct spread run_on(const struct plant_params *prm, float bw_omega_hz, float avg_angle,
+			    float i_noise)
 {
 	struct foc_cycle_cfg cc = drive_cycle_cfg;
 	struct drive d;
@@ -38,8 +41,9 @@ static struct spread run(float bw_omega_hz)
 	unsigned int n = 0;
 
 	cc.bw_omega_hz = bw_omega_hz;
-	drive_init(&d, &sim_motor, &cc, &drive_seq_cfg);
-	d.i_noise = I_NOISE;
+	cc.omega_avg_angle = avg_angle;
+	drive_init(&d, prm, &cc, &drive_seq_cfg);
+	d.i_noise = i_noise;
 	foc_seq_start(&d.s, W_RUN);
 	zassert_true(drive_until(&d, FOC_STATE_RUN, 1.0f) > 0.0);
 	drive_run(&d, T_SET);
@@ -68,19 +72,50 @@ static struct spread run(float bw_omega_hz)
 
 ZTEST(sim_speed_noise, test_filtered_feedback)
 {
-	struct spread raw = run(0.0f);
-	struct spread filt = run(drive_cycle_cfg.bw_omega_hz);
+	struct spread raw = run_on(&sim_motor, 0.0f, 0.0f, I_NOISE);
+	struct spread filt = run_on(&sim_motor, drive_cycle_cfg.bw_omega_hz,
+				    drive_cycle_cfg.omega_avg_angle, I_NOISE);
 
 	TC_PRINT("sd at 400 rpm, %d mA noise: pll / filtered / true rad/s, iq ref A\n",
 		 (int)(I_NOISE * 1000.0f));
 	TC_PRINT("  no filter: %.3f / %.3f / %.3f, %.4f\n", raw.pll, raw.filt, raw.true_w, raw.iq);
-	TC_PRINT("  %d Hz:    %.3f / %.3f / %.3f, %.4f\n", (int)drive_cycle_cfg.bw_omega_hz,
-		 filt.pll, filt.filt, filt.true_w, filt.iq);
+	TC_PRINT("  default:   %.3f / %.3f / %.3f, %.4f\n", filt.pll, filt.filt, filt.true_w,
+		 filt.iq);
 
-	/* At 300 Hz: 1.55 -> 0.29 rad/s fed back, 0.64 -> 0.12 rad/s true, 19 -> 3.7 mA. */
+	/* Default (60 deg average): 1.55 -> 0.14 rad/s fed back, 0.64 -> 0.08 true, 19 -> 1.7 mA.
+	 */
 	zassert_true(filt.filt < 0.25 * raw.pll, "feedback %f vs %f", filt.filt, raw.pll);
 	zassert_true(filt.true_w < 0.3 * raw.true_w, "speed %f vs %f", filt.true_w, raw.true_w);
 	zassert_true(filt.iq < 0.3 * raw.iq, "iq %f vs %f", filt.iq, raw.iq);
+}
+
+/*
+ * Back-EMF 5th/7th harmonics, sized like the FIT1036 on hardware (M5.4
+ * trace: PLL speed ripple at 6 x f_e of about 65 rpm amplitude at 400 rpm,
+ * EMF magnitude ripple about 2 %). The observer assumes a sinusoidal EMF, so
+ * the estimated angle wobbles at 6 x f_e; a 60 degree average cancels it.
+ */
+ZTEST(sim_speed_noise, test_emf_harmonics)
+{
+	struct plant_params m = sim_motor;
+
+	m.psi5 = 0.002f * sim_motor.psi;
+	m.psi7 = 0.003f * sim_motor.psi;
+
+	struct spread lp = run_on(&m, 300.0f, 0.0f, 0.0f);
+	struct spread avg =
+		run_on(&m, drive_cycle_cfg.bw_omega_hz, drive_cycle_cfg.omega_avg_angle, 0.0f);
+
+	TC_PRINT("sd at 400 rpm with EMF harmonics: pll / fed back / true rad/s, iq ref A\n");
+	TC_PRINT("  300 Hz low-pass: %.3f / %.3f / %.3f, %.4f\n", lp.pll, lp.filt, lp.true_w,
+		 lp.iq);
+	TC_PRINT("  default:         %.3f / %.3f / %.3f, %.4f\n", avg.pll, avg.filt, avg.true_w,
+		 avg.iq);
+
+	/* Measured: 2.8 -> 0.002 rad/s fed back, 0.21 -> 0.08 true, 34 -> 0 mA. */
+	zassert_true(avg.filt < 0.01 * lp.filt, "fed back %f vs %f", avg.filt, lp.filt);
+	zassert_true(avg.true_w < 0.5 * lp.true_w, "speed %f vs %f", avg.true_w, lp.true_w);
+	zassert_true(avg.iq < 0.01 * lp.iq, "iq %f vs %f", avg.iq, lp.iq);
 }
 
 ZTEST_SUITE(sim_speed_noise, NULL, NULL, NULL, NULL, NULL);

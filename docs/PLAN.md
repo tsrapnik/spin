@@ -28,7 +28,7 @@ SVPWM, PI, Luenberger observer + PLL); no code copied from ST MCSDK, TI, or othe
 | Thread context | Dedicated motor thread at 1 kHz (not the system work queue): speed PI, reference ramps, state transitions, fault handling/reporting |
 | ISR ↔ thread data | Two structs, each single-writer: `cmd` (thread → ISR: state, id/iq refs, forced-angle speed) and `status` (ISR → thread). Exchanged via double buffer + atomic index; no locks in ISR |
 | Startup | Align (d current ramp at 0, then the vector turns 90° in the start direction: no 180° dead point) → I/f ramp (current loop closed, current on the forced d axis; PLL slaved to the forced angle below ½ handover, then free on the observer) → hard switch to observer at fixed handover speed: current-PI integrators rotated into the PLL frame, speed-PI integrator preloaded with the torque part i_start·sin(δ) of the I/f current → closed loop. Handover speed ≥ the speed where ω·ψ clearly exceeds R·i_start (Rs errors read as EMF in I/f, see insights M3.2). Direction fixed at start, minimum speed = handover speed |
-| Observer | Luenberger on αβ current model; back-EMF states with rotating model (de/dt = ω·J·e, ω from PLL). Angle + speed from a normalised PLL with a frequency aid (see insights M3.1) |
+| Observer | Luenberger on αβ current model; back-EMF states with rotating model (de/dt = ω·J·e, ω from PLL). Angle + speed from a normalised PLL with a frequency aid (see insights M3.1). Speed feedback for the 1 kHz loop = PLL speed averaged over 60° electrical in the ISR (cancels the 6·f_e wobble from back-EMF harmonics, insights speed noise) |
 | Gains | Computed from motor params at init: PI by pole cancellation (Kp = L·ωc, Ki = R·ωc), observer poles and PLL bandwidth as multiples. Bandwidths in DT |
 | Faults v1 | HW break (TIM1 BRK, raised via `foc_cycle_trip`) → PWM off. SW per cycle while the PWM is on: over-current (any phase, NaN trips), over/under-voltage (NaN trips both) → zero voltage in the same cycle, state = FAULT, PWM off. Latched in ISR and thread; cleared only via `stop`. The ISR clamps the current reference to the trip level |
 | API | Zephyr device per motor (`compatible = "pmsm,motor"`) referencing a power-stage node. API: `start`, `stop`, `set_speed`, `get_status` |
@@ -477,3 +477,17 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   `irq_lock` sections incl. shell output) is the larger share of the end time (FEATURES). The motor thread missed
   11 more 1 ms periods (`late` 12 → 23) while the shell printed. First readout gave run = 0: pyOCD switches the
   DWT counter off again when it detaches after flashing (DEMCR.TRCENA), so the readout re-enables it and warns.
+- 2026-11-29 (speed noise): `motor status` speed spread ±10 % at 400 rpm. A per-cycle trace
+  (`CONFIG_PMSM_MOTOR_TRACE`, `motor trace <n>`, buffer read over SWD with pyOCD `savemem`, spectrum with numpy)
+  showed the PLL speed ripple at 6·f_e: 42 / 65 / 72 rpm amplitude at 300 / 400 / 500 rpm (330 / 440 / 550 Hz),
+  i.e. a constant ≈ 1.35° wobble of the estimated angle → 5th/7th back-EMF harmonics of the FIT1036 (a dead-time
+  voltage error would shrink with speed). The EMF magnitude moves only ≈ 2 % and the real speed ≈ 3 rpm (inertia):
+  an estimator artefact, passed by the speed PI into i_q (≈ 30 mA at 6·f_e). A 300 Hz low-pass on the PLL speed
+  (first fix, against white noise) halved it only. Now `foc_cycle` averages the PLL speed over 60° electrical:
+  wrap(θ[k] − θ[k−x]) / (x·ts) from a ring of 130 PLL angles, x fractional (interpolated) from the averaged speed,
+  1…128 cycles; exact cancellation of 6·f_e and its multiples at any speed, O(1) per cycle. The plant got
+  `psi5`/`psi7` (λd += (ψ5+ψ7)·cos6θ, λq += (ψ7−ψ5)·sin6θ) to reproduce it: sim fed-back ripple 2.8 → 0.002 rad/s,
+  white-noise case 1.55 → 0.14 rad/s. Average plus the 300 Hz low-pass made the load step too slow (angle 0.054),
+  so the low-pass defaults to off (`speed-filter-hz` 0) and the load-step angle bound is 0.06 (0.051 now).
+  Hardware at 400 rpm: fed-back speed sd 29 → 9.2 rpm (381–420), 6·f_e gone; left ≈ 9 rpm near 2·f_e (146–161 Hz)
+  and 22 mA of 6·f_e in i_q (the current loop follows the wobbling angle). ISR mean 14.1 → 16.3 µs, max 20.6 µs (41 %).

@@ -673,8 +673,9 @@ struct foc_status {
 	float theta;          /**< PLL angle, rad electrical, wrapped. */
 	float omega;          /**< PLL speed, rad/s electrical (per cycle, noisy). */
 	/**
-	 * PLL speed low-passed at foc_cycle_cfg.bw_omega_hz, rad/s electrical:
-	 * the speed feedback for loops sampled slower than the PWM.
+	 * PLL speed averaged over foc_cycle_cfg.omega_avg_angle, then low-passed
+	 * at foc_cycle_cfg.bw_omega_hz, rad/s electrical: the speed feedback for
+	 * loops sampled slower than the PWM.
 	 */
 	float omega_f;
 	/** Forced angle minus PLL angle, wrapped: the rotor lag in I/f; 0 in RUN. */
@@ -706,6 +707,14 @@ struct foc_cycle_cfg {
 	 * aliases that noise into its current reference. 0: no filter.
 	 */
 	float bw_omega_hz;
+	/**
+	 * Window of the sliding speed average, rad electrical, at most
+	 * #FOC_OMEGA_AVG_ANGLE_MAX. Back-EMF harmonics (5th/7th) wobble the
+	 * estimated angle at six times the electrical frequency; averaging over
+	 * pi/3 cancels that ripple at any speed. The window is at most
+	 * #FOC_OMEGA_AVG_MAX cycles (longer at low speed is cut). 0: off.
+	 */
+	float omega_avg_angle;
 	float w_max;    /**< PLL and forced speed limit, rad/s electrical. */
 	float e_min;    /**< PLL gain fall-off below this EMF, V. */
 	float i_trip;   /**< Over-current trip level, A (peak phase). */
@@ -731,6 +740,11 @@ struct foc_cycle_cfg {
  * The observer runs in ALIGN, IF and RUN on the applied duty, the PLL
  * follows the forced angle while foc_cmd.pll_hold is set in ALIGN and IF.
  */
+/** \brief Longest speed-average window, PWM cycles. */
+#define FOC_OMEGA_AVG_MAX       128U
+/** \brief Largest foc_cycle_cfg.omega_avg_angle, rad (the angle difference must stay below pi). */
+#define FOC_OMEGA_AVG_ANGLE_MAX 3.0f
+
 struct foc_cycle {
 	struct foc_current cur;
 	struct foc_obs obs;
@@ -739,9 +753,13 @@ struct foc_cycle {
 	float ts;
 	float w_max;
 	float i_trip, vbus_min, vbus_max;
-	float theta_f;           /**< Forced angle, rad electrical, wrapped. */
-	float omega_f;           /**< Low-passed PLL speed, rad/s electrical. */
-	float k_omega;           /**< Its filter coefficient per cycle, 0..1. */
+	float theta_f;   /**< Forced angle, rad electrical, wrapped. */
+	float omega_f;   /**< Averaged, low-passed PLL speed, rad/s electrical. */
+	float k_omega;   /**< Low-pass coefficient per cycle, 0..1. */
+	float avg_angle; /**< Speed-average window, rad electrical; 0: off. */
+	/** PLL angles of the last cycles, newest at th_k. */
+	float th_hist[FOC_OMEGA_AVG_MAX + 2U];
+	unsigned int th_k;
 	enum foc_state state;    /**< Current state. */
 	unsigned int faults;     /**< Latched fault bits. */
 	unsigned int ext;        /**< Pending bits from foc_cycle_trip(). */

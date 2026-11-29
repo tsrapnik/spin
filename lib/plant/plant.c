@@ -17,8 +17,8 @@ struct plant_dx {
 int plant_init(struct plant *p, const struct plant_params *prm)
 {
 	if (!(prm->rs > 0.0f && prm->ls > 0.0f && prm->j > 0.0f && prm->ts > 0.0f &&
-	      prm->psi >= 0.0f && prm->b >= 0.0f && prm->pole_pairs > 0U &&
-	      prm->duty_delay <= PLANT_DUTY_DELAY_MAX)) {
+	      prm->psi >= 0.0f && isfinite(prm->psi5) && isfinite(prm->psi7) && prm->b >= 0.0f &&
+	      prm->pole_pairs > 0U && prm->duty_delay <= PLANT_DUTY_DELAY_MAX)) {
 		return -1;
 	}
 
@@ -26,6 +26,8 @@ int plant_init(struct plant *p, const struct plant_params *prm)
 		.rs = (double)prm->rs,
 		.ls = (double)prm->ls,
 		.psi = (double)prm->psi,
+		.psi5 = (double)prm->psi5,
+		.psi7 = (double)prm->psi7,
 		.j = (double)prm->j,
 		.b = (double)prm->b,
 		.ts = (double)prm->ts,
@@ -42,9 +44,31 @@ int plant_init(struct plant *p, const struct plant_params *prm)
 	return 0;
 }
 
+/*
+ * Back-EMF over the electrical speed in the rotor frame (d, q), from the PM
+ * flux with 5th and 7th harmonics: e = d(lambda)/dt + we J lambda.
+ */
+static void emf_per_w(const struct plant *p, double th, double *kd, double *kq)
+{
+	double s6 = sin(6.0 * th);
+	double c6 = cos(6.0 * th);
+
+	*kd = -(5.0 * p->psi5 + 7.0 * p->psi7) * s6;
+	*kq = p->psi + (7.0 * p->psi7 - 5.0 * p->psi5) * c6;
+}
+
+/* Electromagnetic torque: power e . i over the mechanical speed. */
+static double torque(const struct plant *p, double id, double iq, double th)
+{
+	double kd, kq;
+
+	emf_per_w(p, th, &kd, &kq);
+	return 1.5 * p->pp * (kd * id + kq * iq);
+}
+
 double plant_torque(const struct plant *p)
 {
-	return 1.5 * p->pp * p->psi * p->iq;
+	return torque(p, p->id, p->iq, p->theta_e);
 }
 
 struct plant_sample plant_sample(const struct plant *p)
@@ -85,11 +109,13 @@ static struct plant_dx deriv(const struct plant *p, double id, double iq, double
 	double vd = valpha * c + vbeta * s;
 	double vq = vbeta * c - valpha * s;
 	double we = p->pp * wm;
-	double te = 1.5 * p->pp * p->psi * iq;
+	double te = torque(p, id, iq, th);
+	double kd, kq;
 
+	emf_per_w(p, th, &kd, &kq);
 	return (struct plant_dx){
-		.id = (vd - p->rs * id + we * p->ls * iq) / p->ls,
-		.iq = (vq - p->rs * iq - we * (p->ls * id + p->psi)) / p->ls,
+		.id = (vd - p->rs * id + we * p->ls * iq - we * kd) / p->ls,
+		.iq = (vq - p->rs * iq - we * p->ls * id - we * kq) / p->ls,
 		.wm = (te - load(p, wm)) / p->j,
 		.theta_e = we,
 	};

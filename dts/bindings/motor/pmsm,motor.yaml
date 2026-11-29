@@ -130,15 +130,23 @@ properties:
     default: 150
     description: PLL natural frequency.
 
+  speed-average-degrees:
+    type: int
+    default: 60
+    description: |
+      The speed fed to the speed loop is the PLL speed averaged over this
+      much electrical rotation (then low-passed at speed-filter-hz).
+      Back-EMF harmonics (5th/7th, concentrated windings) wobble the
+      estimated angle six times per electrical period; 60 degrees cancels
+      that ripple at any speed. 0 disables the average; at most 171.
+
   speed-filter-hz:
     type: int
-    default: 300
+    default: 0
     description: |
-      Low-pass corner of the PLL speed fed to the speed loop and reported
-      in the status. The PLL output moves with the angle-error noise every
-      PWM cycle; unfiltered, the 1 kHz speed loop samples that noise.
-      Keep it well above speed-bandwidth-hz (its lag slows the speed
-      loop); 0 disables the filter.
+      Optional first-order low-pass after the speed average, for noise the
+      average leaves. Keep it well above speed-bandwidth-hz (its lag slows
+      the speed loop); 0 disables it.
 
   speed-bandwidth-hz:
     type: int

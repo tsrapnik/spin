@@ -38,6 +38,7 @@ void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 	float bw = pos_or_zero(cfg->bw_omega_hz);
 
 	c->k_omega = (bw > 0.0f) ? foc_clampf(1.0f - expf(-FOC_2PI_F * bw * ts), 0.0f, 1.0f) : 1.0f;
+	c->avg_angle = fminf(pos_or_zero(cfg->omega_avg_angle), FOC_OMEGA_AVG_ANGLE_MAX);
 	foc_duty_hist_init(&c->hist, cfg->delay);
 	c->state = FOC_STATE_STOP;
 }
@@ -67,6 +68,38 @@ static void reset(struct foc_cycle *c)
 	foc_duty_hist_init(&c->hist, c->hist.delay);
 	c->theta_f = 0.0f;
 	c->omega_f = 0.0f;
+	for (unsigned int k = 0; k < FOC_OMEGA_AVG_MAX + 2U; k++) {
+		c->th_hist[k] = 0.0f;
+	}
+	c->th_k = 0U;
+}
+
+#define TH_N (FOC_OMEGA_AVG_MAX + 2U)
+
+/*
+ * Mean PLL speed over the last avg_angle of rotation: the PLL angle advances
+ * by omega * ts per cycle, so the mean over x cycles is the angle difference
+ * over x * ts. x is fractional (interpolated) and from the filtered speed;
+ * periodic angle wobble with period x * ts cancels exactly.
+ */
+static float omega_avg(struct foc_cycle *c)
+{
+	c->th_k = (c->th_k + 1U) % TH_N;
+	c->th_hist[c->th_k] = c->pll.theta;
+	if (c->avg_angle <= 0.0f) {
+		return c->pll.omega;
+	}
+
+	/* Cycles per window; |omega_f| * ts == 0 gives +Inf, clamped. */
+	float x = foc_clampf(c->avg_angle / (fabsf(c->omega_f) * c->ts), 1.0f,
+			     (float)FOC_OMEGA_AVG_MAX);
+	unsigned int n = (unsigned int)x;
+	float frac = x - (float)n;
+	float a = c->th_hist[(c->th_k + TH_N - n) % TH_N];
+	float b = c->th_hist[(c->th_k + TH_N - n - 1U) % TH_N];
+	float th_old = a + frac * foc_wrap_pi(b - a);
+
+	return foc_sanitizef(foc_wrap_pi(c->pll.theta - th_old) / (x * c->ts), c->w_max);
 }
 
 /* Rotate a PI integrator pair by the angle with sine/cosine sc. */
@@ -161,8 +194,8 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	} else {
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
-	/* pll.omega is finite and clamped, so omega_f stays within +-w_max. */
-	c->omega_f += c->k_omega * (c->pll.omega - c->omega_f);
+	/* omega_avg() is finite and clamped, so omega_f stays within +-w_max. */
+	c->omega_f += c->k_omega * (omega_avg(c) - c->omega_f);
 
 	bool run = (c->state == FOC_STATE_RUN);
 
