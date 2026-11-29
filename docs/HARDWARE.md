@@ -145,12 +145,14 @@ drive.
 
 ## Bring-up checklist
 
+All done on this board (2026-11-29); the full method with measurements is in [BRINGUP.md](BRINGUP.md).
+
 1. ~~Remove R34 and R35 on the IHM16M1~~ (done, R42 too). Optionally check CN10-1 and CN10-24 for continuity on the bare Nucleo.
 2. Check the jumpers against the FOC 3-shunt table.
-3. With no motor and the PSU off, flash the firmware and scope PA8–PA10: frequency, centre alignment, dead-time (PLAN M5.1).
-4. With the PSU at 12 V / 0.3 A and no motor, check that the ADC offsets read ≈ 1.56 V and that the VBUS reading is plausible.
-5. Connect the motor to CN1 pins 3-4-5 and set the PSU to 12 V / 1 A. Run align at low current, then I/f, then closed loop (M5.4).
-6. Go to 24 V / 1.5 A only after the current loop and the OC fault are verified.
+3. With no motor and the PSU off, flash `samples/power_stage_pwm` and scope PA8–PA10: frequency, centre alignment (BRINGUP stage 2).
+4. With the PSU at 12 V / 0.3 A and no motor, check that the ADC offsets read ≈ 1.56 V and that the VBUS reading is plausible (stage 3).
+5. With the motor on CN1 pins 3-4-5 and 12 V / 1.5 A: dead time and bridge resistance with a small DC current (stage 5), break input (stage 6).
+6. Align at low current, then I/f, then closed loop with `samples/motor_basic` (stage 8). 24 V is fine afterwards (raise `vbus-min`).
 
 ## Appendix: NUCLEO-C5A3ZG (Nucleo-144) with jumper wires
 

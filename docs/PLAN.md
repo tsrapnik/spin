@@ -136,7 +136,7 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   Zero-latency IRQ moved to FEATURES
 
 ### M6 Docs
-- [~] M6.1 README + integration guide (binding, params, bring-up procedure)
+- [x] M6.1 README + integration guide (binding, params, API, Kconfig) and `docs/BRINGUP.md` (bring-up method and measurements); `scripts/motor_trace.py`
 
 ## Verification
 

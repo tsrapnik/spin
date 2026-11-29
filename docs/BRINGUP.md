@@ -1,0 +1,349 @@
+# Bring-up: from simulation to a tuned sensorless drive
+
+How this project went from an empty repository to a sensorless FOC drive spinning a real motor, written as a
+method to repeat on the next board, motor or MCU. Each stage below has the setup, what to measure, the
+go/no-go criteria and what actually happened here (NUCLEO-C542RC + X-NUCLEO-IHM16M1 + DFRobot FIT1036, 12 V).
+Details and raw numbers are in the insights log of [PLAN.md](PLAN.md); the pin map and board mods are in
+[HARDWARE.md](HARDWARE.md).
+
+## Principles
+
+1. **Simulate first, with the same timing as the hardware.** Every algorithm ran closed loop on a motor model,
+   with the real duty→sample delay, before any power was applied. Most control bugs were found there, cheaply.
+2. **Add one risk per stage.** No motor before the PWM is verified; no motor before the sampling is verified;
+   no spinning before the bridge is characterised and the hardware trip works. Each stage removes one unknown.
+3. **Energy last, and limited.** Supply off for the PWM check, current-limited supply for everything else,
+   low currents in the firmware, motor clamped down.
+4. **Measure what the model assumes.** The controller is only as good as R, L, ψ, the delay and the bridge
+   behaviour it believes in. Measure each, feed the numbers back into one parameter set, rerun the sim.
+5. **Build the instruments into the firmware.** A debug pin, a timing counter, a trace buffer and a status
+   command cost little and replace guessing. Every one of them found a bug here.
+6. **Write down every finding** (the PLAN insights log): numbers, the cause, the fix. Half of this document is
+   that log, reordered.
+
+## Equipment
+
+| Item | Used for |
+|---|---|
+| Lab supply with adjustable current limit | Everything with power. Set 12 V / 1.5 A here; the limit is the last line of defence |
+| Oscilloscope, 2 channels, ≥ 50 MHz (a handheld 70 MHz unit was enough) | PWM alignment, ADC trigger, dead time, BEMF |
+| Multimeter | Winding resistance, line voltages with a DC current, supply checks |
+| Signal generator (or the scope's AWG), a few hundred mV at 1 kHz | Inductance without an LCR meter |
+| Debug probe with SWD (on-board ST-LINK) + pyOCD | Flash, read registers and RAM while running |
+| A clamp or vice for the motor | The rotor jumps during align and when tuning goes wrong |
+
+---
+
+## Stage 0: simulation and tests (no hardware)
+
+**Goal:** a drive that works on a model with the hardware's timing, so the hardware stages only have to find
+hardware problems.
+
+- **Math core in plain C** (`lib/foc/`, no RTOS includes): transforms, SVPWM, PI with anti-windup, gains from
+  motor parameters, observer, PLL, per-cycle controller and startup sequencer. Unit-testable on the host.
+- **Plant model** (`lib/plant/`): surface PMSM in dq, double precision, RK4 sub-steps, inverter voltage
+  held constant in the stationary frame over a period, and the **duty→sample delay as a FIFO** (the duty
+  written now acts one period later, as with preload + update at the counter peak).
+- **Drive harness** (`tests/sim/src/drive.c`): the per-cycle part every PWM period, the sequencer every
+  20 periods, exchanging the same command/status structs the firmware uses. Deterministic: no threads.
+- **Scenarios in CI**: current steps, speed and load steps, start from any rotor angle in both directions,
+  parameter errors (Rs, Ls ±30 %), faults (over-current via injected offsets, NaN, under-voltage), noise.
+- **Non-finite policy**: every function that keeps state or produces duties gets NaN, ±Inf, ±FLT_MAX and
+  subnormals on every argument. A NaN speed once made the inverse Park use angle 0.
+- **Simulated power stage** behind the real driver API, so the device layer, shell and sample run on the host
+  before the STM32 driver exists.
+
+**What the sim found here** (each would have been a confusing hardware session):
+
+| Finding | Fix |
+|---|---|
+| PLL locked into a period-2 limit cycle when the sign came from its own output | Sign from the integrator |
+| PLL pulled in slowly from a wrong-sign speed | Frequency aid (EMF rotation per step in the PLL frame) |
+| A one-step align leaves a rotor 180° off where it is; I/f then ran with the PLL 180° off | Two-step align (turn the vector 90° in the third quarter) |
+| In I/f an Rs error reads as EMF (ΔR·i_d); with Rs +30 % and handover at 15 rad/s the motor ran backwards | Handover where ω·ψ clearly exceeds R·i_start (30 rad/s here) |
+| A wrong duty delay is invisible in the observer residual at constant speed | Verify the delay on the scope (stage 2), not via the observer |
+
+**Go/no-go:** all scenarios pass, including under ASan/UBSan (`scripts/lint.sh`).
+
+## Stage 1: board preparation (no power)
+
+**Goal:** every signal reaches exactly one MCU pin, configured the way the firmware expects.
+
+1. Map every power-board signal to the MCU pin **through both schematics** (power board and MCU board),
+   including solder bridges and 0 Ω links. Expansion boards serve several MCU families, so one connector
+   position often lands on two pins.
+2. Remove links that put a signal on a second, conflicting pin. Here: R34 (phase W onto PA7, the same ADC
+   input as phase V), R35 (EN/FAULT onto the USB D− pin), R42 (optional).
+3. Check the board's default devicetree for peripherals on your pins: the Nucleo enabled USART1 on two bridge
+   enables and SPI1 on the debug pin; the overlay disables both.
+4. Check MCU-specific pin muxing: on the C542, ADC inputs 6 and 7 come up on PA6/PA7 and need a remap to
+   PB0/PB1 (`adc-pin-remap`). This one was only found in stage 3, from wrong offsets.
+5. Set the power board's jumpers for the topology (3 shunts, op-amp gain/offset, internal current limiter off).
+
+**Go/no-go:** a pin table in HARDWARE.md with source references, every duplicated net listed and handled.
+
+## Stage 2: PWM without motor, supply off (M5.1)
+
+**Setup:** power board stacked, **no motor, supply off**. Firmware: `samples/power_stage_pwm`, which sets fixed
+duties (25 % / 45↔55 % / 75 %), toggles a debug pin in the per-cycle callback and keeps the bridge disabled.
+
+| Measure | How | Expected (20 kHz) | Here |
+|---|---|---|---|
+| Frequency | Any PWM pin | 50 µs period | 50 µs |
+| Duties | PA8/PA9/PA10 high time | 12.5 / 25 / 37.5 µs | as expected |
+| Centre alignment | All pulses on one screen | All centred on the same instant | centred |
+| Update at the counter peak | Timer registers (CNT, DIR) via the debugger at the first update, debug pin vs pulse centre | Update on the peak, callback just after it | **valley** at first (bug) |
+| Duty delay | Debug pin high = the wider duty was written; see which period gets it | Exactly one period later | one period |
+
+**Found here:** loading the repetition counter with 1 put every update on the **valley**, not the peak (the
+first overflow only decrements it). Fix: load 0 with the software update, then preload 1. The driver now checks
+the first update's direction at init and refuses to start otherwise: put such checks in the driver, so a wrong
+register sequence fails loudly instead of halving your timing margin.
+
+**Go/no-go:** frequency, duties, alignment and update instant as designed; init check passes.
+
+## Stage 3: sampling and offsets, supply on, no motor (M5.2)
+
+**Setup:** still **no motor**; supply 12 V with a low current limit (0.3 A). The timer triggers the ADC
+(channel 4 compare → TRGO2 → injected sequence ia, ib, ic, vbus) shortly before the peak.
+
+| Measure | How | Expected | Here |
+|---|---|---|---|
+| Trigger instant | Route channel 4 to a pin, scope it with the PWM | Conversions centred on the peak, inside the low-side window | 0.65 µs before the peak, centred |
+| Current offsets | Average the raw ADC counts with the bridge off | Amplifier mid-point (1.558 V here) on all phases | 1.40 / 1.28 V on two phases first, then 1.559 / 1.580 / 1.563 V |
+| Offset noise | Min/max over 0.5 s | A few counts | ±4 counts (±6 mA) |
+| Bus voltage | Against the supply | Within the divider tolerance | 12.10 V at 12 V |
+| Callback latency | Timer counter at callback entry (ticks after the peak) | A few µs | 11–16 µs first, then 3.3 µs |
+| Bridge on, no load | Scope OUTx | 0 ↔ V_bus with the set duties | as expected |
+
+**Found here:**
+- Two phases read nonsense offsets: the ADC inputs were still on their default pins (stage 1, item 4).
+  Wrong offsets on some phases, right on others, point at pin muxing, not at the amplifier.
+- The callback started 11–16 µs after the peak because the sample had no FPU enabled, so the driver's float
+  conversion ran in soft-float. The driver now selects the FPU itself.
+
+**Go/no-go:** all offsets within a few % of nominal; calibration accepts them; the bus voltage is right.
+
+## Stage 4: measure the motor (passive)
+
+Without the controller. These numbers decide the gains, the observer and the startup.
+
+| Parameter | Method | FIT1036 |
+|---|---|---|
+| Rs | DMM line-to-line on all three pairs, halve. Equal pairs also confirm the windings | 3.8 / 3.9 / 3.9 Ω → 1.93 Ω |
+| Ls | Small sine (30 mV pp at 1 kHz) line-to-line, measure the current: \|Z\| = V/I, X = √(Z² − R²), L = X/(2πf), halve | 1.27 mH → 0.63 mH |
+| ψ | Turn the rotor by hand, scope one line-to-line voltage: E_ph,peak = V_pp/(2√3), ψ = E/ω_e with ω_e = 2π/period | 16 V pp at 13 ms → 9.6 mWb |
+| Shape of the EMF | Same shot: a clean sine means PMSM behaviour; visible flattening means harmonics (see stage 9) | looked sinusoidal; 5th/7th found later |
+| Inertia | Estimate from the rotor geometry; measure later from a speed step at known i_q | 6e-6 kg·m² (estimate) |
+
+The datasheet values were off by up to 2× (wiki: 4.8 / 7.2 Ω). Cross-check: predicted no-load speed at the
+rated voltage (1260 rpm at 24 V vs DFRobot's 1100).
+
+## Stage 5: the bridge with a small DC current (M5.2)
+
+**Goal:** the bridge's dead time and resistance as the controller sees them, with a current small enough to be
+harmless.
+
+**Setup:** motor connected, supply 12 V, current limit set. Fixed duties 50 / 47 / 53 % (one phase at the
+mean, two ±3 % around it): 0.72 V across two windings, about 0.2 A. `CONFIG_SAMPLE_DC_CURRENT` in
+`samples/power_stage_pwm`.
+
+| Measure | How | Here |
+|---|---|---|
+| Edge delays without load | Scope PWM input vs bridge output, 200 ns/div, both edges | ↑ 540 ns, ↓ 290 ns: every pulse 250 ns short (same on all legs, cancels between phases) |
+| Edge delays with current | Same, with current flowing into the leg | ↑ 370 ns, ↓ 280 ns: the current clamps the node during break-before-make, pulse 160 ns longer |
+| Line voltages | DMM between phases, with and without the motor | 0.360 / 0.723 V without (ideal 0.363 / 0.726), 0.244 / 0.495 V with |
+| Current | Console | 0.13 A, so 0.495 V / 0.13 A = 3.8 Ω = 2·Rs ✓ |
+
+**Result:** each loaded leg loses ≈ 0.115 V against the ideal: ≈ 40 mV dead time + ≈ 75 mV resistive. So
+**≈ 0.6 Ω per leg** (switch on-resistance + shunt) sits in series with the winding. The controller computes
+voltages from duties, so it sees **Rs + 0.6 Ω = 2.53 Ω**, not 1.93 Ω. This matters most at low speed, where
+R·i competes with the EMF (startup).
+
+## Stage 6: hardware protection (M5.3)
+
+**Goal:** an over-current or over-temperature in the gate driver switches the PWM off in hardware, and the
+firmware notices.
+
+The STSPIN830's open-drain EN/FAULT goes to the timer's break input (BKIN): the break clears the outputs within
+nanoseconds without software; the ADC interrupt polls the break flag every period and reports it once; enable
+refuses while the input is active.
+
+**Test, without a motor** (the default duties would drive a large current through it):
+
+1. Enable the bridge → enabled.
+2. Touch EN/FAULT to GND briefly (it is open-drain with a pull-up, so this is safe) → one "hardware break"
+   report, PWM pins low, the driver's fault LED blinks.
+3. Hold it low, try to enable → refused (−EIO).
+4. Release, enable → works again.
+
+Also read back the break configuration registers once (polarity, filter, output idle state, pin mux): a
+break input enabled without the pin muxed sees a constant level and latches forever.
+
+## Stage 7: one parameter set, back to the sim (M5.4a)
+
+Put the measured values in **one** place (`include/pmsm/motors/fit1036.h` for C,
+`dts/common/pmsm/fit1036.dtsi` for the devicetree) and make every test, sim and overlay use it. Here ~12 copies
+of the old estimates were replaced. Then rerun everything and recheck the decisions that depend on them:
+
+| Check | Formula | Here |
+|---|---|---|
+| Current PI | Kp = L·ω_c, Ki = R·ω_c; bandwidth ≤ f_PWM/20 | 500 Hz: Kp 1.98 V/A, Ki 7.9 kV/(A·s), τ = 0.25 ms |
+| Handover margin | p·ψ·ω_handover vs R·i_start | 3.17 V vs 2.53 V at 1 A (1.25×; 2.5× at 0.5 A) |
+| Voltage limit | ω_max = v_max/(p·ψ), v_max = (2·d_max − 1)·V_bus/√3 | 118 rad/s at 24 V, ≈ 560 rpm at 12 V |
+| Kt | 1.5·p·ψ | 0.158 Nm/A |
+
+Tests that encoded the old voltage limit failed and were moved; that is the point of rerunning them.
+
+## Stage 8: first spin on a current-limited supply (M5.4)
+
+**Setup:** motor **clamped**, supply 12 V with a 1.5 A limit. Firmware limits deliberately low
+(`samples/motor_basic/boards/nucleo_c542rc.overlay`):
+
+| Setting | Value | Why |
+|---|---|---|
+| start-current (align, I/f) | 0.5 A | Enough torque unloaded; handover margin 2.5× |
+| max-current | 0.8 A | Well below the supply limit |
+| trip-current | 2 A | Below the gate driver's own 3 A trip |
+| vbus-min | 9 V | 12 V supply |
+| max-speed | 500 rpm | Below the 12 V voltage limit (≈ 560 rpm) |
+
+**Sequence:**
+1. `motor status` with the supply off → STOP, bus ≈ 0 V. Supply on → bus ≈ 12 V.
+2. `motor start 400`: offset calibration, 0.1 s align (rotor jumps to position), I/f ramp to 290 rpm,
+   handover, closed loop. Watch the supply current (it stays at a few tens of mA unloaded).
+3. `motor status` a few times: speed near the reference, EMF ≈ p·ψ·ω, i_q small and positive.
+4. `motor stop`, `motor start -400` (other direction).
+5. **Repeat from a cold boot with the supply off first**, then on, then start.
+
+**Found here:** step 5 failed with a "break" fault. Booting with the supply off holds EN/FAULT low (driver
+under-voltage), so the break latched and the outputs stayed off. On start, enable set the main output bit and
+read it back immediately, but the bit takes a few timer clocks to set; the read said "off", enable returned an
+error and the motor reported it as a break. Booting with the supply on hid it (the bit was already set).
+Found with temporary counters read over SWD, fixed with a bounded poll. **Test both power-up orders.**
+
+Result: smooth closed loop at 400 rpm in both directions, 0.03 A from the supply, EMF 4.5–4.7 V (≈ 410 rpm by ψ:
+the measured ψ fits).
+
+## Stage 9: interrupt timing (M5.5)
+
+**Goal:** the per-cycle work fits with margin. Budget here: < 50 % of the 50 µs period.
+
+Two numbers per interrupt, built into the driver (`CONFIG_PMSM_POWER_STAGE_STM32_TIMING`, shell `ps timing`):
+- **entry**: timer ticks after the counter peak at interrupt entry (latency + jitter);
+- **run**: CPU cycle counter (DWT) from entry to exit, callback included.
+
+| | Entry after the peak | Run | Latest end |
+|---|---|---|---|
+| Stopped | 1.9–11.2 µs | ≤ 7.6 µs (15 %) | 17 µs |
+| Running 400 rpm | 1.9–13.5 µs | mean 14 µs, max 18–20 µs (37–40 %) | 29 µs |
+| With the 60° speed average (stage 10) | 1.9–13.5 µs | mean 16 µs, max 20.6 µs (41 %) | 32 µs |
+
+The next duty is only latched at the next peak, so ending by 32 µs still leaves 18 µs. The entry jitter (other
+interrupts, kernel critical sections) is the larger share; a zero-latency interrupt would remove it.
+
+**Found here:** the run time read 0 at first: pyOCD switches the cycle counter off again when it detaches after
+flashing. The readout now re-enables it and warns that that window is invalid.
+
+## Stage 10: signal quality — trace, spectrum, cause, fix
+
+**Symptom:** `motor status` at 400 rpm showed the speed anywhere from 355 to 462 rpm, while the EMF magnitude
+stayed within ±2 %. Snapshots cannot tell noise from oscillation; a trace can.
+
+### The instrument
+
+`CONFIG_PMSM_MOTOR_TRACE`: the motor interrupt stores PLL speed, fed-back speed, EMF magnitude, i_d and i_q
+every n-th cycle into a RAM buffer (1024 samples, 20 KB). `motor trace <n>` arms it and prints the address.
+With the motor **stopped** (reading halts the core briefly), pyOCD's `savemem` copies the buffer, and numpy
+gives the spectrum. [scripts/motor_trace.py](../scripts/motor_trace.py) does both:
+
+```sh
+scripts/motor_trace.py capture --rpm 400 --div 10 -o t400.bin   # serial port must be free
+scripts/motor_trace.py analyse t400.bin t300.bin t500.bin --div 10 --psi 0.0096
+```
+
+`--div 4` (5 kHz, 0.2 s) resolves up to 2.5 kHz; `--div 10` (2 kHz, 0.5 s) gives 2 Hz resolution for lines
+close together. The analysis reports the amplitude at exact multiples of the electrical frequency f_e and the
+mechanical frequency f_m, not just FFT bins.
+
+### Reading a spectrum: frequency says where, scaling with speed says what
+
+Take traces at **three speeds** and convert each line to an angle wobble (Δθ ≈ speed ripple / (k·ω_e) for a
+line at k·f_e) or to a relative EMF ripple:
+
+| Line | Typical cause | How it scales |
+|---|---|---|
+| f_e | Current-sense offset (DC in αβ), unequal DC voltage per leg | Offset: with current; voltage: constant V, so falling relative to the EMF |
+| 2·f_e | Phase imbalance: unequal current-sense gains, unequal back-EMF per phase, saliency | Sensor gain: with current. Motor imbalance: constant relative EMF ripple |
+| 6·f_e (and 12·f_e) | 5th/7th harmonics: **back-EMF shape** or **dead time** | Back-EMF: constant angle wobble at any speed. Dead time: constant volts, so the wobble falls as 1/speed |
+| slots·f_m | Stator slotting (here 24 slots: 24·f_m = 2·f_e + 2·f_m) | Constant relative EMF ripple; no mirror line at 2·f_e − 2·f_m |
+| f_m, 2·f_m | Rotor eccentricity, mechanical load per revolution | Mechanical |
+| Low frequency, not locked to speed | Speed-loop hunting (inertia/gains) | Changes with the speed bandwidth, not the speed |
+
+Then check whether the motion is **real**: a torque ripple ΔT at frequency f moves the rotor by
+ΔT/(J·2πf). Here 5 mNm at 440 Hz on 6e-6 kg·m² is ≈ 3 rpm, against 65 rpm in the estimate, and the EMF
+magnitude barely moved: an estimator artefact, not a speed oscillation.
+
+### What it found here
+
+| Line (at 300 / 400 / 500 rpm) | PLL speed ripple | Diagnosis |
+|---|---|---|
+| 6·f_e (330 / 440 / 550 Hz) | 42 / 65 / 72 rpm, i.e. a constant ≈ 1.35° angle wobble | 5th/7th harmonics of the FIT1036's back-EMF (concentrated windings). Dead time would fall with speed |
+| 24·f_m (120 / 160 / 200 Hz) | 9–13 rpm, EMF ripple 2.0–2.2 % constant | The 24 stator slots |
+| exactly 2·f_e (110 / 147 / 183 Hz) | 14 / 11 / 10 rpm, EMF 3.0 / 1.4 / 0.8 % | Open (falls with speed; per-phase current-gain mismatch is the main suspect) |
+| f_e, f_m, 2·f_m | < 1 rpm | No offset, eccentricity or load problem |
+
+### The fixes, and how they were validated
+
+1. **The cause of the visible spread:** the speed loop (1 kHz) used the PLL output of a single cycle out of
+   every twenty. The PLL output contains Kp × the angle error of that cycle, so whatever wobbles the angle
+   lands in the speed feedback, aliased.
+2. **First fix, against white noise:** a first-order low-pass on the PLL speed in the interrupt. Reproduced in
+   the sim by adding current-sense noise; 5× less feedback noise. On hardware it only halved the spread,
+   because the dominant line (6·f_e) was above its corner. The trace showed why.
+3. **Second fix, against the harmonic:** average the PLL speed over exactly **60° electrical**, a window
+   synchronous to the angle, which cancels 6·f_e and its multiples at any speed: speed = (θ[k] − θ[k−x])/(x·T_s)
+   from a ring of PLL angles, x fractional and derived from the speed (`speed-average-degrees`). To validate it,
+   the **plant got 5th/7th flux harmonics** (`psi5`, `psi7`), sized to match the hardware trace; in the sim the
+   fed-back ripple dropped 2.8 → 0.002 rad/s. The low-pass on top added too much delay for the load-step test
+   and is now off by default.
+4. **Hardware result at 400 rpm:** fed-back speed standard deviation 29 → 9 rpm, the 6·f_e line gone. The
+   remaining ≈ 2 % is the slot line and the open 2·f_e line, which no short window can cancel. Left for v1,
+   with follow-ups in [FEATURES.md](FEATURES.md).
+
+General lesson: **reproduce a hardware effect in the plant before fixing it**. The sim then proves the fix,
+keeps it from regressing, and shows its cost (here: the load-step test caught the extra delay).
+
+## Checklist for the next project
+
+| # | Stage | Power | Go/no-go |
+|---|---|---|---|
+| 0 | Sim + tests with the real delay | — | All scenarios, sanitizers, non-finite cases pass |
+| 1 | Pin audit, board mods, jumpers | — | Every net on one pin; duplicates handled; MCU pin muxing checked |
+| 2 | PWM, debug pin | Supply off, no motor | Frequency, duties, centre alignment, update instant, one-period delay |
+| 3 | ADC trigger, offsets, bus voltage, callback latency | Low limit, no motor | Offsets ≈ nominal on all phases; latency a few µs |
+| 4 | Rs, Ls, ψ, EMF shape | Passive | Three equal line pairs; predicted speed vs datasheet |
+| 5 | Dead time and bridge resistance (small DC current) | Current limit | Edge delays with/without load; R_effective = Rs + R_leg |
+| 6 | Hardware trip | Supply on, no motor | Trip, refuse while held, re-enable after release; registers read back |
+| 7 | One parameter set; rerun sim | — | Handover margin, voltage limit, gains rechecked |
+| 8 | First spin, low limits, clamped | 12 V, 1.5 A limit | Both directions; both power-up orders; EMF matches ψ |
+| 9 | Interrupt timing | Running | Max run time < 50 % of the period; end before the next latch |
+| 10 | Trace + spectrum at three speeds | Running | Every line explained (where, how it scales, real or estimated) |
+
+Firmware instruments worth having from day one: a debug pin per cycle, the per-cycle timing counters, a trace
+buffer readable over SWD, a status command showing both raw and filtered estimates, and a built-in check of
+every timer configuration assumption at init.
+
+## Pitfalls collected along the way
+
+- A serial monitor (e.g. a VS Code extension) holding the console port silently swallows shell commands; after it
+  lets go, the shell may need a reset.
+- Reading RAM with the core halted is fine with the motor stopped, but never while it runs: the PWM keeps the
+  last duty.
+- Register writes that take effect a few clocks later (main output enable, break polarity) read back stale
+  immediately: poll with a bound.
+- A debugger detaching may switch debug features (cycle counter) off again.
+- Twister merges `common: platform_allow` into every scenario; keep it per scenario.
+- Out of tree, a driver-class header must be registered with `zephyr_syscall_header()` or the API section is
+  not generated.
+- Comparing a saturated PI output with `==` passed only by luck: p + (hi − p) need not round to hi.

@@ -4,7 +4,8 @@ Sensorless field-oriented control (FOC) for PMSMs, as an out-of-tree Zephyr modu
 Textbook algorithms, float32, MCU-agnostic except for one power-stage driver.
 
 Status, decisions and milestones: [docs/PLAN.md](docs/PLAN.md) · hardware: [docs/HARDWARE.md](docs/HARDWARE.md)
-· backlog: [docs/FEATURES.md](docs/FEATURES.md). Parts marked *(planned)* are not implemented yet.
+· bring-up method and measurements: [docs/BRINGUP.md](docs/BRINGUP.md) · backlog: [docs/FEATURES.md](docs/FEATURES.md).
+Runs on a NUCLEO-C542RC + X-NUCLEO-IHM16M1 + DFRobot FIT1036, and on `native_sim` against a motor model.
 
 API reference: Doxygen in the headers: the math core [include/pmsm/foc.h](include/pmsm/foc.h)
 (including the ISR/thread split of the drive: `foc_cycle`, `foc_seq`), the motor device
@@ -60,7 +61,7 @@ faults, PLL angle and speed, δ). Both live in the math core; the default timing
   and the handover speed is the minimum speed (reversal = stop + start).
 
 Why 30 rad/s: in I/f the observer reads an Rs error as EMF along d (ΔR·i_d), and for this motor R·i at 1 A
-(3.6 V) is twice the true EMF at 15 rad/s. Above the handover speed the true EMF dominates.
+(2.5 V, winding plus bridge) exceeds the true EMF below ≈ 24 rad/s. Above the handover speed the true EMF dominates.
 
 **Faults**, checked every cycle while the PWM is on, NaN-aware: any phase current beyond i_trip (OC), V_bus
 above or below its limits (OV/UV), or an external trip (`foc_cycle_trip`, the hardware break input). The ISR
@@ -187,6 +188,12 @@ lock and falls off as |ê|² below e_min. With it, acquisition from any preload 
 ≈ 100 rad/s electrical. At very low EMF (≲ 0.3 V) a wrong-sign preload may not lock; the startup preloads
 the PLL from the forced angle.
 
+**Speed feedback.** The PLL output carries Kp × the angle error of every cycle, and the speed loop samples it
+once per millisecond. The ISR therefore averages the PLL speed over the last 60° of electrical rotation
+(`speed-average-degrees`): (θ̂[k] − θ̂[k−x])/(x·T_s), x from the speed. That cancels the angle wobble at 6·f_e
+from 5th/7th back-EMF harmonics at any speed (on the FIT1036: speed-feedback spread 29 → 9 rpm sd at 400 rpm,
+see docs/BRINGUP.md, stage 10).
+
 ## Layers
 
 ```mermaid
@@ -202,6 +209,84 @@ flowchart TB
   PSD --> HW["inverter + shunts"]
 ```
 
+## Integration guide
+
+**1. Add the module.** In your west manifest (or use this repo as the manifest, see `west.yml`):
+
+```yaml
+- name: spin
+  url: <this repository>
+  path: modules/spin
+```
+
+It registers itself via `zephyr/module.yml` (Kconfig, CMake, devicetree bindings and `dts/common`).
+
+**2. Describe the power stage and the motor in the devicetree.** The power stage is the only MCU-specific
+part: `pmsm,stm32-power-stage` (child of an advanced timer) on STM32, `pmsm,sim-power-stage` on native_sim, or
+your own driver for the API in `include/pmsm/power_stage.h`. A complete STM32 example is
+[samples/motor_basic/boards/nucleo_c542rc.overlay](samples/motor_basic/boards/nucleo_c542rc.overlay). The motor:
+
+```dts
+#include <pmsm/fit1036.dtsi>          /* or write the five motor properties yourself */
+
+/ {
+	motor0: motor {
+		compatible = "pmsm,motor";
+		power-stage = <&ps>;
+		FIT1036_DT_MOTOR;             /* resistance, inductance, flux linkage, pole pairs, inertia */
+		max-current-milliamps = <800>;
+		start-current-milliamps = <500>;
+		trip-current-milliamps = <2000>;
+		vbus-min-millivolts = <9000>;
+		vbus-max-millivolts = <30000>;
+		max-speed-rpm = <500>;
+	};
+};
+```
+
+Parameters are integers with unit suffixes (micro-ohms, nano-henries, micro-webers, nano-kg·m²), converted
+once at init. **Resistance is what the controller sees**: winding plus the bridge in series (measure it as in
+docs/BRINGUP.md, stage 5). All gains follow from these values and the bandwidth properties (defaults in
+[dts/bindings/motor/pmsm,motor.yaml](dts/bindings/motor/pmsm,motor.yaml)).
+
+| Property | Default | Change when |
+|---|---|---|
+| `current-bandwidth-hz` | 500 | ≤ f_PWM/20 |
+| `speed-bandwidth-hz` | 50 | Inertia measured; slower for noisy loads |
+| `observer-bandwidth-hz`, `pll-bandwidth-hz` | 2000, 150 | Rarely |
+| `handover-speed-rpm` | 290 | p·ψ·ω_handover must clearly exceed R·i_start |
+| `align-time-ms`, `start-acceleration-rpm-per-s` | 100, 3000 | Heavy loads / high inertia |
+| `speed-average-degrees` | 60 | 0 if the back-EMF is a clean sine |
+| `speed-filter-hz` | 0 (off) | Extra low-pass if noise remains |
+
+**3. Kconfig.** `CONFIG_PMSM_MOTOR` follows from the devicetree; useful extras:
+
+| Option | Purpose |
+|---|---|
+| `CONFIG_SHELL` | `motor start/stop/speed/status` commands |
+| `CONFIG_PMSM_MOTOR_TRACE` | Per-cycle trace buffer, `motor trace <n>` ([scripts/motor_trace.py](scripts/motor_trace.py)) |
+| `CONFIG_PMSM_POWER_STAGE_STM32_TIMING` | Interrupt timing, `power_stage_stm32_timing()` (shell `ps timing` in motor_basic) |
+| `CONFIG_PMSM_MOTOR_PERIOD_US` | Speed-loop period (whole kernel ticks) |
+
+**4. Use the API** ([include/pmsm/motor.h](include/pmsm/motor.h)); speeds in mechanical rad/s, the sign is the
+direction:
+
+```c
+#include <pmsm/motor.h>
+
+static const struct device *const motor = DEVICE_DT_GET(DT_NODELABEL(motor0));
+
+int ret = motor_start(motor, 40.0f);   /* calibrates the current offsets, then align, I/f, closed loop */
+motor_set_speed(motor, 50.0f);
+
+struct motor_status st;
+motor_get_status(motor, &st);          /* state, faults, speed, currents, voltages, EMF */
+motor_stop(motor);                     /* coast; also clears a latched fault */
+```
+
+**5. Bring it up** stage by stage, with the motor only after the PWM, sampling, bridge and trip are verified:
+[docs/BRINGUP.md](docs/BRINGUP.md).
+
 ## Build and test
 
 ```sh
@@ -212,6 +297,6 @@ LINT_OUT=<outdir> spin/scripts/lint.sh     # format, checkpatch, GCC analyzer, t
 
 With `CONFIG_SHELL=y` the motor device adds `motor start <rpm>`, `motor speed <rpm>`, `motor stop` and
 `motor status` (optional device name last; speeds in mechanical rpm, the sign is the direction). Try it in
-`samples/motor_basic` on native_sim.
+`samples/motor_basic` on native_sim, or on the NUCLEO-C542RC + IHM16M1 (see its README).
 
 License: MIT.

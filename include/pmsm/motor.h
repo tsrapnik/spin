@@ -44,7 +44,7 @@ struct motor_status {
 	 */
 	enum foc_state state;
 	unsigned int faults; /**< FOC_FAULT_* bits that caused FAULT, else 0. */
-	/** Estimated speed (PLL, low-passed at speed-filter-hz), rad/s; 0 in STOP and FAULT. */
+	/** Estimated speed (PLL averaged over speed-average-degrees), rad/s; 0 when off. */
 	float speed;
 	/** Unfiltered PLL speed at the last motor-thread step, rad/s (diagnostics). */
 	float speed_pll;
