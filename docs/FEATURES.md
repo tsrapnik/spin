@@ -23,7 +23,10 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - Angle wobble from back-EMF harmonics (≈ 1.35° at 6·f_e, PLAN insights speed noise): the speed feedback is
   averaged, but the current loop still runs in the wobbling frame (≈ 22 mA of 6·f_e in i_q). Harmonic-aware observer
   (EMF model with 5th/7th terms) or angle correction from a measured EMF shape
-- Residual speed-estimate ripple near 2·f_e (≈ 9 rpm at 400 rpm): check per-phase current gain / offset mismatch
+- Residual speed-estimate ripple (≈ 9 rpm sd at 400 rpm, PLAN insights 2·f_e ripple): the 24-slot line at
+  24·f_m (≈ 2 % EMF ripple, constant with speed) needs a slot-harmonic term in the observer or a slower speed loop;
+  the exact-2·f_e line (falls with speed, cause open) needs a per-phase current-gain calibration and a d-current
+  step at constant speed to tell sensing from motor asymmetry
 - Measure the rotor inertia (HARDWARE.md) and retune the speed loop
 - ADC interrupt as zero-latency / `IRQ_DIRECT_CONNECT`: entry jitter 1.9–13.5 µs after the peak (kernel
   `irq_lock` sections and other interrupts), worst end 29 µs of 50 µs (M5.5). Needed before running two motors or a

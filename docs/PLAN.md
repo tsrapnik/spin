@@ -491,3 +491,13 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   so the low-pass defaults to off (`speed-filter-hz` 0) and the load-step angle bound is 0.06 (0.051 now).
   Hardware at 400 rpm: fed-back speed sd 29 → 9.2 rpm (381–420), 6·f_e gone; left ≈ 9 rpm near 2·f_e (146–161 Hz)
   and 22 mA of 6·f_e in i_q (the current loop follows the wobbling angle). ISR mean 14.1 → 16.3 µs, max 20.6 µs (41 %).
+- 2026-11-29 (2·f_e ripple): 0.5 s traces at 2 kHz (`motor trace 10`), single-frequency DFT at 300/400/500 rpm.
+  The "2·f_e" ripple left after the 60° average is two lines: (1) 24·f_m = 2·f_e + 2·f_m (120/160/200 Hz): PLL
+  speed 8.7/10.7/12.8 rpm, EMF magnitude 2.2/2.0/2.1 %, i_q 15/21/27 mA. Constant relative EMF ripple and no mirror
+  line at 2·f_e − 2·f_m → the 24 stator slots (slot-passing frequency of 24 slots / 22 poles), a motor property
+  like the 5th/7th harmonics. (2) exactly 2·f_e (110/147/183 Hz): 13.9/11.1/10.2 rpm, EMF 3.0/1.4/0.8 % — falls
+  with speed faster than a constant voltage error would; cause open (per-phase current-gain mismatch through the
+  observer is the main suspect). f_e, f_m, 2·f_m lines < 1 rpm (no offset or eccentricity problem). Neither can be
+  averaged out without a 165–180° window (6–7 ms at 400 rpm, too slow for the 50 Hz speed loop). Left for v1: fed-
+  back speed sd ≈ 9 rpm (2 %) at 400 rpm, smooth running. Traces need the serial port free (a VS Code serial
+  monitor holding /dev/ttyACM0 swallows the shell; after it lets go, a reset may be needed).
