@@ -501,3 +501,11 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   averaged out without a 165–180° window (6–7 ms at 400 rpm, too slow for the 50 Hz speed loop). Left for v1: fed-
   back speed sd ≈ 9 rpm (2 %) at 400 rpm, smooth running. Traces need the serial port free (a VS Code serial
   monitor holding /dev/ttyACM0 swallows the shell; after it lets go, a reset may be needed).
+- 2026-11-29 (24 V): `motor_basic` NUCLEO overlay moved to a 24 V supply: max-speed-rpm 500 → 1000, vbus-min 9 → 20 V.
+  No-load voltage limit at 24 V = 0.9·24/√3 / (p·ψ) = 118 rad/s (1127 rpm); at 1000 rpm the EMF is 11.1 V of the
+  12.5 V circle, leaving 1.4 V (≈ 0.55 A of R·i_q) for load and acceleration. PLL/forced limit follows (2 × max speed);
+  top electrical frequency 183 Hz, far below the 2 kHz observer. At 20 V the limit is ≈ 940 rpm: a sagging bus
+  saturates (speed settles low) before it trips. Hardware, 24.1 V, unloaded, `motor start 1000`: fed-back speed
+  991–1020 rpm, PLL snapshots 920–1094, EMF 10.8–11.8 V (≈ 0.3 V above p·ψ·ω), v_q 11.3–12.0 V (up to 96 % of the
+  circle, so ≈ 0.5 V headroom, not 1.4 V), i_q −0.03…0.21 A, i_d ±0.18 A (larger than at 400 rpm; not traced).
+  Under load 1000 rpm will sit near the voltage limit; 950 is the safer limit.

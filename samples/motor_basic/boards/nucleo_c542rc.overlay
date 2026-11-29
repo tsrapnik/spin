@@ -2,7 +2,8 @@
 
 /*
  * NUCLEO-C542RC + X-NUCLEO-IHM16M1 + DFRobot FIT1036 (docs/HARDWARE.md).
- * First-run settings: 12 V supply with a current limit of about 1.5 A.
+ * 24 V supply with a current limit of about 1.5 A (first runs were at 12 V,
+ * docs/BRINGUP.md stage 8).
  */
 
 #include <pmsm/fit1036.dtsi>
@@ -59,10 +60,13 @@
 		start-current-milliamps = <500>;
 		/* Below the STSPIN830's own 3 A limit. */
 		trip-current-milliamps = <2000>;
-		/* 12 V supply; raise vbus-min for 24 V. */
-		vbus-min-millivolts = <9000>;
+		/* 24 V supply. At 20 V the voltage limit is still about 940 rpm. */
+		vbus-min-millivolts = <20000>;
 		vbus-max-millivolts = <30000>;
-		/* No-load voltage limit at 12 V is about 560 rpm. */
-		max-speed-rpm = <500>;
+		/*
+		 * No-load voltage limit at 24 V is about 1130 rpm (EMF 12.5 V).
+		 * 1000 rpm (EMF 11.1 V) leaves 1.4 V for R * i_q and acceleration.
+		 */
+		max-speed-rpm = <1000>;
 	};
 };

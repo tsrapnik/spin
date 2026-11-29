@@ -152,7 +152,7 @@ All done on this board (2026-11-29); the full method with measurements is in [BR
 3. With no motor and the PSU off, flash `samples/power_stage_pwm` and scope PA8–PA10: frequency, centre alignment (BRINGUP stage 2).
 4. With the PSU at 12 V / 0.3 A and no motor, check that the ADC offsets read ≈ 1.56 V and that the VBUS reading is plausible (stage 3).
 5. With the motor on CN1 pins 3-4-5 and 12 V / 1.5 A: dead time and bridge resistance with a small DC current (stage 5), break input (stage 6).
-6. Align at low current, then I/f, then closed loop with `samples/motor_basic` (stage 8). 24 V is fine afterwards (raise `vbus-min`).
+6. Align at low current, then I/f, then closed loop with `samples/motor_basic` (stage 8). 24 V is fine afterwards; the overlay now targets 24 V (vbus-min 20 V, max-speed 1000 rpm).
 
 ## Appendix: NUCLEO-C5A3ZG (Nucleo-144) with jumper wires
 
