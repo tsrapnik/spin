@@ -130,7 +130,7 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   STSPIN830 dead time on OUTV measured with `CONFIG_SAMPLE_DC_CURRENT` (insights M5.2 dead time)
 - [x] M5.3 BRK input: TIM1 BKIN on the STSPIN830 EN/FAULT (`break-input`), checked by pulling EN/FAULT to GND in `samples/power_stage_pwm`
 - [x] M5.4a Sim, tests and overlays on the measured FIT1036 parameters: one set in `include/pmsm/motors/fit1036.h` (C) + `dts/common/pmsm/fit1036.dtsi` (DT); startup handover and gains re-checked
-- [ ] M5.4 Align at low current with current-limited PSU → I/f → closed loop; `samples/motor_basic/boards/nucleo_c542rc.overlay`
+- [x] M5.4 Align at low current with current-limited PSU → I/f → closed loop; `samples/motor_basic/boards/nucleo_c542rc.overlay` (12 V, 0.5 A start, 400 rpm both directions)
 - [ ] M5.5 ISR timing (DWT cycle counter / GPIO) < 50 % of PWM period at 20 kHz. Baseline: callback entry 3.3 µs
   after the peak, jitter up to 9.8 µs (other interrupts); move the ADC IRQ to IRQ_DIRECT_CONNECT / zero latency
 
@@ -458,3 +458,12 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   the two voltage-limit tests moved to 100 rad/s (current) and 150 rad/s (speed). With the sample's 1 mNm·s/rad
   friction the limit is ≈ 102 rad/s (≈ 980 rpm, computed), so max-speed-rpm 950 is now reachable. The speed-limit
   test compared the saturated PI output with `==`; p + (hi − p) need not round to hi, now within 1e-6.
+- 2026-11-29 (M5.4): First spin, `samples/motor_basic` on the C542 + IHM16M1 at 12 V (PSU limit 1.5 A), 0.5 A align
+  and I/f, handover at 290 rpm: `motor start 400` runs smoothly in closed loop in both directions, supply 0.03 A.
+  Status at 400 rpm: emf 4.5–4.7 V (≈ 410 rpm by ψ, so ψ = 9.6 mWb fits), v_q 4.4–4.8 V, i_q −0.05…0.14 A, PLL
+  speed snapshots 355–392 rpm: estimator noise or a slow speed-loop swing, not resolved by 4 snapshots (inertia is
+  still the estimate). `late` 11 = motor-thread periods missed, all during offset calibration.
+  Bug found: after a boot with the PSU off (EN/FAULT low through UVLO → BIF set, MOE stays 0, two break reports
+  dropped while stopped) `enable` set MOE and read it back at once: still 0 (the write needs a few timer clocks;
+  BDTR showed MOE = 1 shortly after), so `enable` returned −EIO and the motor reported a break fault. MOE is now
+  polled up to 64 reads. Found with temporary counters read over SWD (pyOCD), removed again.

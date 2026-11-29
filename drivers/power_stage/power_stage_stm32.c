@@ -315,6 +315,19 @@ static int ps_stm32_calibrate_offsets(const struct device *dev)
 	return 0;
 }
 
+/* MOE reads back set within MOE_POLLS reads (a few timer clocks are enough). */
+#define MOE_POLLS 64
+
+static bool moe_set(TIM_TypeDef *tim)
+{
+	for (int k = 0; k < MOE_POLLS; k++) {
+		if (LL_TIM_IsEnabledAllOutputs(tim)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static int ps_stm32_enable(const struct device *dev)
 {
 	const struct ps_stm32_config *cfg = dev->config;
@@ -329,9 +342,13 @@ static int ps_stm32_enable(const struct device *dev)
 			ret = -EIO;
 			goto out;
 		}
-		/* MOE cannot be set while the break input is active. */
+		/*
+		 * MOE cannot be set while the break input is active. The write
+		 * takes a few timer clocks: an immediate read-back still shows 0
+		 * (seen on the C542 after a break), so poll a bounded number of times.
+		 */
 		LL_TIM_EnableAllOutputs(cfg->tim);
-		if (!LL_TIM_IsEnabledAllOutputs(cfg->tim)) {
+		if (!moe_set(cfg->tim)) {
 			ret = -EIO;
 			goto out;
 		}

@@ -16,3 +16,9 @@ tests:
       type: one_line
       regex:
         - "motor ready: try 'motor start 500'"
+  pmsm.sample.motor_basic.nucleo:
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc

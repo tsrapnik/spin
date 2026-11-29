@@ -5,8 +5,8 @@ Motor basic
 
 A ``pmsm,motor`` device on a power stage, commanded from the shell. On
 ``native_sim`` the power stage is ``pmsm,sim-power-stage`` (the plant model
-of a DFRobot FIT1036, see ``docs/HARDWARE.md``); the nucleo_c542rc overlay
-follows with the STM32 power stage (M5).
+of a DFRobot FIT1036, see ``docs/HARDWARE.md``); on ``nucleo_c542rc`` it is
+the X-NUCLEO-IHM16M1 with a real FIT1036 (``pmsm,stm32-power-stage``).
 
 Build and run (from the west topdir):
 
@@ -44,5 +44,18 @@ friction from the overlay):
    uart:~$ sim friction 20    # Coulomb friction, mNm
    uart:~$ sim vbus 8000      # bus to 8 V: under-voltage fault ("motor stop" clears it)
 
-At 24 V the bridge runs out of voltage at about 840 rpm with this friction:
+At 24 V the bridge runs out of voltage at about 980 rpm with this friction:
 higher targets settle there (``v_dq`` at about 12.5 V).
+
+On the NUCLEO-C542RC + IHM16M1 the overlay is set up for first runs on a
+12 V supply with a current limit of about 1.5 A: 0.5 A align and I/f,
+0.8 A maximum, 2 A trip, 500 rpm maximum (the 12 V voltage limit is about
+560 rpm). Secure the motor (the rotor jumps during align), then::
+
+   west build -b nucleo_c542rc spin/samples/motor_basic -d <build>
+   pyocd flash -t stm32c542rct6 <build>/zephyr/zephyr.hex
+
+and on the console (``/dev/ttyACM0``, 115200 baud): ``motor status`` (vbus
+should read the supply), ``motor start 400``, ``motor status``,
+``motor stop``. EN/FAULT going low (STSPIN830 over-current or
+over-temperature) stops the motor with a ``break`` fault.
