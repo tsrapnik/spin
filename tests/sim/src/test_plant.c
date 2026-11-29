@@ -6,11 +6,12 @@
 #include <zephyr/ztest.h>
 #include <pmsm/foc.h>
 #include <pmsm/plant.h>
+#include <pmsm/motors/fit1036.h>
 
-#define RS      3.6f
-#define LS      1.5e-3f
-#define PSI     0.011f
-#define PP      11U
+#define RS      FIT1036_RS
+#define LS      FIT1036_LS
+#define PSI     FIT1036_PSI
+#define PP      FIT1036_PP
 #define VBUS    24.0f
 #define TS      50e-6f
 /* Large enough that the speed stays constant: a "locked" or "driven" rotor. */
@@ -21,7 +22,7 @@ static const struct plant_params base = {
 	.ls = LS,
 	.psi = PSI,
 	.pole_pairs = PP,
-	.j = 6e-6f,
+	.j = FIT1036_J,
 	.b = 0.0f,
 	.vbus = VBUS,
 	.ts = TS,

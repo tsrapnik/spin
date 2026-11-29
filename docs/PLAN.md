@@ -129,7 +129,7 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   the registers (CCR4 = ARR − 94) plus the M5.1 alignment; duty delay 1 by the preload + update-at-peak design.
   STSPIN830 dead time on OUTV measured with `CONFIG_SAMPLE_DC_CURRENT` (insights M5.2 dead time)
 - [x] M5.3 BRK input: TIM1 BKIN on the STSPIN830 EN/FAULT (`break-input`), checked by pulling EN/FAULT to GND in `samples/power_stage_pwm`
-- [ ] M5.4a Sim, tests and overlays on the measured FIT1036 parameters (one shared parameter set instead of ~12 copies); re-check startup handover and gains
+- [x] M5.4a Sim, tests and overlays on the measured FIT1036 parameters: one set in `include/pmsm/motors/fit1036.h` (C) + `dts/common/pmsm/fit1036.dtsi` (DT); startup handover and gains re-checked
 - [ ] M5.4 Align at low current with current-limited PSU → I/f → closed loop; `samples/motor_basic/boards/nucleo_c542rc.overlay`
 - [ ] M5.5 ISR timing (DWT cycle counter / GPIO) < 50 % of PWM period at 20 kHz. Baseline: callback entry 3.3 µs
   after the peak, jitter up to 9.8 µs (other interrupts); move the ADC IRQ to IRQ_DIRECT_CONNECT / zero latency
@@ -446,3 +446,15 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   break is unreported, and checks that MOE really came back. Read back: BDTR 0x00039400, AF1.BKINE = 1. Hardware:
   EN/FAULT briefly to GND → one break report, PWM low; held low → `enable` −EIO; released → `enable` works again.
   `break-input` is opt-in: without BKIN in pinctrl the timer would see a constant level.
+- 2026-11-29 (M5.4a): One FIT1036 parameter set: integers in DT units in `include/pmsm/motors/fit1036.h` (C helpers
+  `FIT1036_RS` … as floats), `FIT1036_DT_MOTOR` in `dts/common/pmsm/fit1036.dtsi` (DT syntax trips clang-format
+  and checkpatch in a .h; the module's dts_root puts both `include/` and `dts/common/` on the DTS include path).
+  Used by tests/sim, tests/power_stage, tests/motor and the motor_basic native_sim overlay; `tests/lib/foc` keeps
+  its own numbers (math vectors, not a motor). Rs = 2.53 Ω = 1.93 winding + 0.6 bridge (M5.2): the plant lumps
+  the bridge into the winding, so plant and controller agree. Re-check: current PI Kp = L·ωc = 1.98 V/A, Ki = R·ωc
+  = 7.9 kV/(A·s) at 500 Hz (τ = L/R = 0.25 ms; fs/20 = 1 kHz rule holds); Kt 0.18 → 0.158 Nm/A. Handover at
+  30 rad/s: EMF p·ψ·ω = 3.17 V against R·i_start = 2.53 V (ratio 1.25, was 1.01), so the margin grew; startup,
+  load, fault and observer scenarios pass unchanged. No-load voltage limit at 24 V: 118 rad/s (1127 rpm, was 103);
+  the two voltage-limit tests moved to 100 rad/s (current) and 150 rad/s (speed). With the sample's 1 mNm·s/rad
+  friction the limit is ≈ 102 rad/s (≈ 980 rpm, computed), so max-speed-rpm 950 is now reachable. The speed-limit
+  test compared the saturated PI output with `==`; p + (hi − p) need not round to hi, now within 1e-6.

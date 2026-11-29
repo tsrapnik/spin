@@ -1,0 +1,15 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * DFRobot FIT1036 on the X-NUCLEO-IHM16M1 (values in pmsm/motors/fit1036.h).
+ * Expand FIT1036_DT_MOTOR in a pmsm,motor or pmsm,sim-power-stage node.
+ */
+
+#include <pmsm/motors/fit1036.h>
+
+#define FIT1036_DT_MOTOR                                                                           \
+	resistance-micro-ohms = <FIT1036_RESISTANCE_MICRO_OHMS>;                                   \
+	inductance-nano-henries = <FIT1036_INDUCTANCE_NANO_HENRIES>;                               \
+	flux-linkage-micro-webers = <FIT1036_FLUX_LINKAGE_MICRO_WEBERS>;                           \
+	pole-pairs = <FIT1036_POLE_PAIRS>;                                                         \
+	inertia-nano-kg-m2 = <FIT1036_INERTIA_NANO_KG_M2>

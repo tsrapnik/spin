@@ -1,26 +1,20 @@
 /* SPDX-License-Identifier: MIT */
 
+#include <pmsm/fit1036.dtsi>
+
 / {
-	/* Simulated FIT1036 (estimates, docs/HARDWARE.md) on a 24 V, 20 kHz bridge. */
+	/* Simulated FIT1036 on the IHM16M1 (pmsm/motors/fit1036.h) on a 24 V, 20 kHz bridge. */
 	ps: power-stage {
 		compatible = "pmsm,sim-power-stage";
-		resistance-micro-ohms = <3600000>;
-		inductance-nano-henries = <1500000>;
-		flux-linkage-micro-webers = <11000>;
-		pole-pairs = <11>;
-		inertia-nano-kg-m2 = <6000>;
-		/* 1 mNm per rad/s: about 0.3 A at 500 rpm, 0.55 A at 950 rpm. */
+		FIT1036_DT_MOTOR;
+		/* 1 mNm per rad/s: about 0.33 A at 500 rpm, 0.63 A at 950 rpm. */
 		viscous-friction-nano-nm-s = <1000000>;
 	};
 
 	motor0: motor {
 		compatible = "pmsm,motor";
 		power-stage = <&ps>;
-		resistance-micro-ohms = <3600000>;
-		inductance-nano-henries = <1500000>;
-		flux-linkage-micro-webers = <11000>;
-		pole-pairs = <11>;
-		inertia-nano-kg-m2 = <6000>;
+		FIT1036_DT_MOTOR;
 		max-current-milliamps = <1400>;
 		start-current-milliamps = <1000>;
 		trip-current-milliamps = <3000>;

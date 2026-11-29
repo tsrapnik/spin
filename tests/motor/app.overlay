@@ -1,25 +1,19 @@
 /* SPDX-License-Identifier: MIT */
 
+#include <pmsm/fit1036.dtsi>
+
 / {
-	/* FIT1036 estimates (docs/HARDWARE.md), 24 V, 20 kHz, on its kernel timer. */
+	/* FIT1036 on the IHM16M1 (pmsm/motors/fit1036.h), 24 V, 20 kHz, on its kernel timer. */
 	ps: power-stage {
 		compatible = "pmsm,sim-power-stage";
-		resistance-micro-ohms = <3600000>;
-		inductance-nano-henries = <1500000>;
-		flux-linkage-micro-webers = <11000>;
-		pole-pairs = <11>;
-		inertia-nano-kg-m2 = <6000>;
+		FIT1036_DT_MOTOR;
 	};
 
 	/* Controller model = the simulated motor; settings as tests/sim. */
 	motor0: motor {
 		compatible = "pmsm,motor";
 		power-stage = <&ps>;
-		resistance-micro-ohms = <3600000>;
-		inductance-nano-henries = <1500000>;
-		flux-linkage-micro-webers = <11000>;
-		pole-pairs = <11>;
-		inertia-nano-kg-m2 = <6000>;
+		FIT1036_DT_MOTOR;
 		max-current-milliamps = <1400>;
 		start-current-milliamps = <1000>;
 		trip-current-milliamps = <3000>;

@@ -4,13 +4,14 @@
 
 #include <math.h>
 #include <zephyr/ztest.h>
+#include <pmsm/motors/fit1036.h>
 
 #include "drive.h"
 
 const struct foc_cycle_cfg drive_cycle_cfg = {
 	.ts = 50e-6f,
-	.rs = 3.6f,
-	.ls = 1.5e-3f,
+	.rs = FIT1036_RS,
+	.ls = FIT1036_LS,
 	.max_duty = 0.95f,
 	.t_adv = FOC_ADVANCE_PERIODS * 50e-6f,
 	.delay = 1U,
@@ -26,9 +27,9 @@ const struct foc_cycle_cfg drive_cycle_cfg = {
 
 const struct foc_seq_cfg drive_seq_cfg = {
 	.ts = 1e-3f,
-	.pole_pairs = 11U,
-	.j = 6e-6f,
-	.psi = 0.011f,
+	.pole_pairs = FIT1036_PP,
+	.j = FIT1036_J,
+	.psi = FIT1036_PSI,
 	.bw_speed_hz = 50.0f,
 	.i_max = 1.4f,
 	.i_start = 1.0f,

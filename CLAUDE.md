@@ -101,6 +101,8 @@ soft-float).
   sincos range, subnormals), each argument alone and all at once.
 - Gains are derived from motor parameters (`foc_gains_*`); DT parameters are integers with unit
   suffixes, converted to float once at init.
+- The FIT1036 + IHM16M1 parameters live once: `include/pmsm/motors/fit1036.h` (`FIT1036_RS`… in C) and
+  `FIT1036_DT_MOTOR` from `dts/common/pmsm/fit1036.dtsi` (overlays). Use them, never copy the numbers.
 
 ## Rules
 

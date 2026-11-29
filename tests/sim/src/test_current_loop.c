@@ -118,9 +118,9 @@ ZTEST(sim_current, test_bandwidth_rule)
 }
 
 /*
- * Voltage limit at about 760 rpm (back-EMF 9.7 V of 12.5 V available): 1 A
- * is out of reach. The voltage sits on the circle, the integrators do not
- * wind up, and a reachable reference is tracked again within a few tau.
+ * Voltage limit at about 950 rpm (back-EMF 10.6 V of 12.5 V available, plus
+ * 2.5 V across Rs at 1 A): 1 A is out of reach. The voltage sits on the circle, the integrators do
+ * not wind up, and a reachable reference is tracked again within a few tau.
  */
 ZTEST(sim_current, test_voltage_limit_recovery)
 {
@@ -130,7 +130,7 @@ ZTEST(sim_current, test_voltage_limit_recovery)
 
 	m.j = J_STIFF;
 	sim_init(&s, &m, &sim_default_cfg);
-	s.p.wm = 80.0;
+	s.p.wm = 100.0;
 	s.i_ref.q = 1.0f;
 	sim_run(&s, sim_cycles(&s, 0.05f));
 

@@ -106,7 +106,7 @@ ZTEST(sim_speed, test_load_step)
 }
 
 /*
- * 120 rad/s is above what 24 V can reach: the speed stops where the
+ * 150 rad/s is above what 24 V can reach (about 118 rad/s with no load): the speed stops where the
  * back-EMF uses the whole voltage circle, the speed PI saturates at i_max
  * without winding up, and a reachable reference is tracked again without
  * undershoot.
@@ -119,10 +119,10 @@ ZTEST(sim_speed, test_voltage_limited_speed)
 	struct speed_result r;
 
 	start(&s);
-	s.w_ref = 120.0f;
+	s.w_ref = 150.0f;
 	(void)run(&s, 0.3f);
 	zassert_within(s.p.wm, w_lim, 0.02 * w_lim, "wm %f limit %f", s.p.wm, w_lim);
-	zassert_equal(s.i_ref.q, sim_default_cfg.i_max);
+	zassert_within(s.i_ref.q, sim_default_cfg.i_max, 1e-6f, "iq ref %f", (double)s.i_ref.q);
 	zassert_true(fabsf(s.speed.integ) <= sim_default_cfg.i_max);
 
 	s.w_ref = 50.0f;

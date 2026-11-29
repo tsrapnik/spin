@@ -48,7 +48,7 @@ struct sim {
 	double theta_smp;    /**< True angle at the latest sample. */
 };
 
-/** \brief FIT1036 estimates from docs/HARDWARE.md, 24 V, 20 kHz, delay 1. */
+/** \brief FIT1036 on the IHM16M1 (pmsm/motors/fit1036.h), 24 V, 20 kHz, delay 1. */
 extern const struct plant_params sim_motor;
 /**
  * \brief Default controller: 500 Hz current, 50 Hz speed, 1.4 A, 0.95, 1 kHz;

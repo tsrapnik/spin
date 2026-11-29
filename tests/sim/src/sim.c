@@ -4,15 +4,16 @@
 
 #include <math.h>
 #include <zephyr/ztest.h>
+#include <pmsm/motors/fit1036.h>
 
 #include "sim.h"
 
 const struct plant_params sim_motor = {
-	.rs = 3.6f,
-	.ls = 1.5e-3f,
-	.psi = 0.011f,
-	.pole_pairs = 11U,
-	.j = 6e-6f,
+	.rs = FIT1036_RS,
+	.ls = FIT1036_LS,
+	.psi = FIT1036_PSI,
+	.pole_pairs = FIT1036_PP,
+	.j = FIT1036_J,
 	.b = 1e-6f,
 	.vbus = 24.0f,
 	.ts = 50e-6f,

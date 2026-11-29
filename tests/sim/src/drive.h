@@ -26,7 +26,7 @@ struct drive {
 	struct foc_abc i_add; /**< Added to the sampled currents (fault injection). */
 };
 
-/** \brief Controller settings for the FIT1036 estimates (see sim_motor). */
+/** \brief Controller settings for the FIT1036 (see sim_motor). */
 extern const struct foc_cycle_cfg drive_cycle_cfg;
 extern const struct foc_seq_cfg drive_seq_cfg;
 

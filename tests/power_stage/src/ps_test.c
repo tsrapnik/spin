@@ -5,6 +5,7 @@
 #include <zephyr/ztest.h>
 #include <pmsm/power_stage.h>
 #include <pmsm/power_stage_sim.h>
+#include <pmsm/motors/fit1036.h>
 
 #include "ps_test.h"
 
@@ -12,11 +13,11 @@ const struct device *const ps_manual = DEVICE_DT_GET(DT_NODELABEL(ps_manual));
 const struct device *const ps_timer = DEVICE_DT_GET(DT_NODELABEL(ps_timer));
 
 const struct plant_params ps_test_plant = {
-	.rs = 3.6f,
-	.ls = 1.5e-3f,
-	.psi = 0.011f,
-	.pole_pairs = 11U,
-	.j = 6e-6f,
+	.rs = FIT1036_RS,
+	.ls = FIT1036_LS,
+	.psi = FIT1036_PSI,
+	.pole_pairs = FIT1036_PP,
+	.j = FIT1036_J,
 	.b = 0.0f,
 	.vbus = 24.0f,
 	.ts = 50e-6f,

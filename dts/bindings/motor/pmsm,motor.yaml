@@ -7,14 +7,15 @@ description: |
   are computed from them at build time. Speeds are mechanical rpm, currents
   are peak phase values.
 
-  Example (FIT1036 estimates, 24 V):
+  Example (FIT1036 on the IHM16M1, 24 V; dts/common/pmsm/fit1036.dtsi has
+  these motor values as FIT1036_DT_MOTOR):
 
     motor0: motor {
       compatible = "pmsm,motor";
       power-stage = <&power_stage>;
-      resistance-micro-ohms = <3600000>;
-      inductance-nano-henries = <1500000>;
-      flux-linkage-micro-webers = <11000>;
+      resistance-micro-ohms = <2530000>;
+      inductance-nano-henries = <630000>;
+      flux-linkage-micro-webers = <9600>;
       pole-pairs = <11>;
       inertia-nano-kg-m2 = <6000>;
       max-current-milliamps = <1400>;

@@ -8,13 +8,14 @@ description: |
   controller's model of it, so a motor node can be given deliberately wrong
   parameters for robustness tests.
 
-  Example (FIT1036 estimates, 24 V, 20 kHz):
+  Example (FIT1036 on the IHM16M1, 24 V, 20 kHz; or FIT1036_DT_MOTOR from
+  dts/common/pmsm/fit1036.dtsi):
 
     power_stage: power-stage {
       compatible = "pmsm,sim-power-stage";
-      resistance-micro-ohms = <3600000>;
-      inductance-nano-henries = <1500000>;
-      flux-linkage-micro-webers = <11000>;
+      resistance-micro-ohms = <2530000>;
+      inductance-nano-henries = <630000>;
+      flux-linkage-micro-webers = <9600>;
       pole-pairs = <11>;
       inertia-nano-kg-m2 = <6000>;
     };
