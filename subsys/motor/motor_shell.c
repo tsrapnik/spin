@@ -7,6 +7,7 @@
  *   motor stop [device]
  *   motor speed <rpm> [device]
  *   motor status [device]
+ *   motor trace <div>|dump [device]   (CONFIG_PMSM_MOTOR_TRACE)
  *
  * Speeds are mechanical rpm, the sign is the direction. Without a device
  * name the commands act on the first pmsm,motor instance.
@@ -17,8 +18,10 @@
 #include <errno.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <zephyr/device.h>
+#include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/util.h>
 #include <pmsm/foc.h>
@@ -187,7 +190,7 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 {
 	const struct device *dev = get_motor(sh, argc > 1 ? argv[1] : NULL);
 	struct motor_status st;
-	char b[3][32];
+	char b[4][32];
 
 	if (dev == NULL) {
 		return -EINVAL;
@@ -202,10 +205,11 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 			    (st.faults & FOC_FAULT_UV) ? " under-voltage" : "",
 			    (st.faults & FOC_FAULT_EXT) ? " break" : "");
 	}
-	shell_print(sh, "  speed   %s rpm (ref %s, target %s)",
+	shell_print(sh, "  speed   %s rpm (ref %s, target %s), pll %s",
 		    fmt(b[0], sizeof(b[0]), st.speed / RPM, 1),
 		    fmt(b[1], sizeof(b[1]), st.speed_ref / RPM, 1),
-		    fmt(b[2], sizeof(b[2]), st.speed_target / RPM, 1));
+		    fmt(b[2], sizeof(b[2]), st.speed_target / RPM, 1),
+		    fmt(b[3], sizeof(b[3]), st.speed_pll / RPM, 1));
 	shell_print(sh, "  i_dq    %s %s A", fmt(b[0], sizeof(b[0]), st.i.d, 3),
 		    fmt(b[1], sizeof(b[1]), st.i.q, 3));
 	shell_print(sh, "  v_dq    %s %s V", fmt(b[0], sizeof(b[0]), st.v.d, 2),
@@ -215,6 +219,63 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "  late    %u", st.late);
 	return 0;
 }
+
+#if defined(CONFIG_PMSM_MOTOR_TRACE)
+/* trace <div>: record and wait; trace dump: CSV of the last trace. */
+static int cmd_trace(const struct shell *sh, size_t argc, char **argv)
+{
+	const struct device *dev = get_motor(sh, argc > 2 ? argv[2] : NULL);
+	const struct motor_trace_sample *s;
+	size_t n;
+	int ret;
+
+	if (dev == NULL) {
+		return -ENODEV;
+	}
+	if (strcmp(argv[1], "dump") == 0) {
+		ret = motor_trace_read(dev, &s, &n);
+		if (ret != 0) {
+			shell_error(sh, "%s: no complete trace (%d)", dev->name, ret);
+			return ret;
+		}
+		shell_print(sh, "omega,omega_f,e_mag,id,iq");
+		for (size_t k = 0; k < n; k++) {
+			char b[5][32];
+
+			shell_print(sh, "%s,%s,%s,%s,%s", fmt(b[0], sizeof(b[0]), s[k].omega, 2),
+				    fmt(b[1], sizeof(b[1]), s[k].omega_f, 2),
+				    fmt(b[2], sizeof(b[2]), s[k].e_mag, 3),
+				    fmt(b[3], sizeof(b[3]), s[k].id, 4),
+				    fmt(b[4], sizeof(b[4]), s[k].iq, 4));
+		}
+		return 0;
+	}
+
+	char *end;
+	long div = strtol(argv[1], &end, 10);
+
+	if (*end != '\0' || div < 1 || div > 1000) {
+		shell_error(sh, "%s: not a divider 1..1000 (or dump)", argv[1]);
+		return -EINVAL;
+	}
+	ret = motor_trace_start(dev, (unsigned int)div);
+	for (int t = 0; ret == 0 && t < 10000; t++) {
+		k_msleep(1);
+		ret = motor_trace_read(dev, &s, &n);
+		if (ret == -EBUSY) {
+			ret = 0;
+			continue;
+		}
+		if (ret == 0) {
+			shell_print(sh, "%s: %zu samples every %ld cycles at %p (%zu bytes each)",
+				    dev->name, n, div, (const void *)s, sizeof(*s));
+			return 0;
+		}
+	}
+	shell_error(sh, "%s: trace failed (%d)", dev->name, ret == 0 ? -ETIMEDOUT : ret);
+	return ret == 0 ? -ETIMEDOUT : ret;
+}
+#endif
 
 /* Device names for completion; only motors. */
 static void motor_name_get(size_t idx, struct shell_static_entry *entry)
@@ -237,6 +298,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_motor,
 		      "Change the target speed: speed <rpm> [device]", cmd_speed, 2, 1),
 	SHELL_CMD_ARG(status, &dsub_motor_name,
 		      "Show state, speed, currents: status [device]", cmd_status, 1, 1),
+	IF_ENABLED(CONFIG_PMSM_MOTOR_TRACE, (
+	SHELL_CMD_ARG(trace, NULL,
+		      "Record every n-th cycle, or print it: trace <n>|dump [device]",
+		      cmd_trace, 2, 1),))
 	SHELL_SUBCMD_SET_END);
 /* clang-format on */
 

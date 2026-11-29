@@ -52,4 +52,20 @@ config PMSM_MOTOR_SHELL
 	  "motor start <rpm>|stop|speed <rpm>|status [device]"; without a
 	  device name they act on the first pmsm,motor instance.
 
+config PMSM_MOTOR_TRACE
+	bool "Per-cycle trace buffer"
+	help
+	  The motor interrupt records PLL speed, filtered speed, back-EMF and
+	  i_dq into a RAM buffer every n-th PWM cycle after
+	  motor_trace_start(); shell "motor trace <n>" arms it and prints the
+	  buffer address (for reading it over the debugger) or dumps CSV.
+
+config PMSM_MOTOR_TRACE_SAMPLES
+	int "Trace samples per motor"
+	default 1024
+	range 16 8192
+	depends on PMSM_MOTOR_TRACE
+	help
+	  Each sample is 20 bytes of RAM.
+
 endif # PMSM_MOTOR

@@ -622,6 +622,7 @@ static const struct foc_cycle_cfg cyc_cfg = {
 	.bw_current_hz = 500.0f,
 	.bw_obs_hz = 2000.0f,
 	.bw_pll_hz = 150.0f,
+	.bw_omega_hz = 300.0f,
 	.w_max = 3000.0f,
 	.e_min = 0.1f,
 	.i_trip = 3.0f,
@@ -637,7 +638,7 @@ static const size_t cyc_fields[] = {
 	offsetof(struct foc_cycle_cfg, bw_obs_hz), offsetof(struct foc_cycle_cfg, bw_pll_hz),
 	offsetof(struct foc_cycle_cfg, w_max),     offsetof(struct foc_cycle_cfg, e_min),
 	offsetof(struct foc_cycle_cfg, i_trip),    offsetof(struct foc_cycle_cfg, vbus_min),
-	offsetof(struct foc_cycle_cfg, vbus_max),
+	offsetof(struct foc_cycle_cfg, vbus_max),  offsetof(struct foc_cycle_cfg, bw_omega_hz),
 };
 
 static void set_field(void *cfg, size_t off, float x)
@@ -655,8 +656,8 @@ static bool status_ok(const struct foc_status *st)
 {
 	return (unsigned int)st->state <= (unsigned int)FOC_STATE_FAULT &&
 	       in_range(st->theta, -FOC_PI_F, FOC_PI_F) && isfinite(st->omega) &&
-	       in_range(st->delta, -FOC_PI_F, FOC_PI_F) && in_range(st->e_mag, 0.0f, FLT_MAX) &&
-	       isfinite(st->v.d) && isfinite(st->v.q);
+	       isfinite(st->omega_f) && in_range(st->delta, -FOC_PI_F, FOC_PI_F) &&
+	       in_range(st->e_mag, 0.0f, FLT_MAX) && isfinite(st->v.d) && isfinite(st->v.q);
 }
 
 /* Run through ALIGN, IF (held and free) and RUN on plausible inputs. */

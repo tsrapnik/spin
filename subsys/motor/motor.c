@@ -73,6 +73,14 @@ struct motor_data {
 	struct cmd_buf cmd;
 	struct status_buf status;
 
+#if defined(CONFIG_PMSM_MOTOR_TRACE)
+	/* Written by the interrupt while tr_left > 0; tr_div/tr_cnt set before arming. */
+	atomic_t tr_left;
+	atomic_t tr_armed; /* Ever started. */
+	unsigned int tr_div, tr_cnt;
+	struct motor_trace_sample tr[CONFIG_PMSM_MOTOR_TRACE_SAMPLES];
+#endif
+
 	/* Thread side, guarded by lock (the API callers and the thread). */
 	struct k_mutex lock;
 	struct foc_seq seq;
@@ -124,6 +132,21 @@ static void on_sample(const struct device *ps, const struct power_stage_sample *
 	struct foc_abc duty = foc_cycle_step(&d->cycle, cmd, i, s->vbus, st);
 
 	atomic_inc(&sb->n);
+#if defined(CONFIG_PMSM_MOTOR_TRACE)
+	atomic_val_t left = atomic_get(&d->tr_left);
+
+	if (left > 0 && ++d->tr_cnt >= d->tr_div) {
+		d->tr_cnt = 0U;
+		d->tr[CONFIG_PMSM_MOTOR_TRACE_SAMPLES - left] = (struct motor_trace_sample){
+			.omega = st->omega,
+			.omega_f = st->omega_f,
+			.e_mag = st->e_mag,
+			.id = st->i.d,
+			.iq = st->i.q,
+		};
+		atomic_dec(&d->tr_left);
+	}
+#endif
 
 	if (!is_on(st->state)) {
 		/* Every cycle: also resets the duty after a hardware break. */
@@ -244,7 +267,8 @@ int motor_get_status(const struct device *dev, struct motor_status *st)
 	*st = (struct motor_status){
 		.state = d->seq.state,
 		.faults = (d->seq.state == FOC_STATE_FAULT) ? d->seq.faults : 0U,
-		.speed = is_on(d->st.state) ? d->st.omega / d->seq.pp : 0.0f,
+		.speed = is_on(d->st.state) ? d->st.omega_f / d->seq.pp : 0.0f,
+		.speed_pll = is_on(d->st.state) ? d->st.omega / d->seq.pp : 0.0f,
 		.speed_ref = d->seq.w_ref,
 		.speed_target = d->seq.target,
 		.i = d->st.i,
@@ -255,6 +279,49 @@ int motor_get_status(const struct device *dev, struct motor_status *st)
 	};
 	k_mutex_unlock(&d->lock);
 	return 0;
+}
+
+int motor_trace_start(const struct device *dev, unsigned int div)
+{
+#if defined(CONFIG_PMSM_MOTOR_TRACE)
+	struct motor_data *d = dev->data;
+
+	if (div == 0U) {
+		return -EINVAL;
+	}
+	atomic_set(&d->tr_left, 0);
+	d->tr_div = div;
+	d->tr_cnt = div - 1U; /* First sample on the next cycle. */
+	atomic_set(&d->tr_armed, 1);
+	atomic_set(&d->tr_left, CONFIG_PMSM_MOTOR_TRACE_SAMPLES);
+	return 0;
+#else
+	ARG_UNUSED(dev);
+	ARG_UNUSED(div);
+	return -ENOTSUP;
+#endif
+}
+
+int motor_trace_read(const struct device *dev, const struct motor_trace_sample **s, size_t *n)
+{
+#if defined(CONFIG_PMSM_MOTOR_TRACE)
+	struct motor_data *d = dev->data;
+
+	if (!atomic_get(&d->tr_armed)) {
+		return -ENODATA;
+	}
+	if (atomic_get(&d->tr_left) > 0) {
+		return -EBUSY;
+	}
+	*s = d->tr;
+	*n = CONFIG_PMSM_MOTOR_TRACE_SAMPLES;
+	return 0;
+#else
+	ARG_UNUSED(dev);
+	ARG_UNUSED(s);
+	ARG_UNUSED(n);
+	return -ENOTSUP;
+#endif
 }
 
 static int motor_init(const struct device *dev)
@@ -332,6 +399,7 @@ static int motor_init(const struct device *dev)
 				.bw_current_hz = DT_INST_PROP(n, current_bandwidth_hz),            \
 				.bw_obs_hz = DT_INST_PROP(n, observer_bandwidth_hz),               \
 				.bw_pll_hz = DT_INST_PROP(n, pll_bandwidth_hz),                    \
+				.bw_omega_hz = DT_INST_PROP(n, speed_filter_hz),                   \
 				.w_max = W_MAX_ELEC(n),                                            \
 				.e_min = DT_INST_PROP(n, emf_min_millivolts) * 1e-3f,              \
 				.i_trip = DT_INST_PROP(n, trip_current_milliamps) * 1e-3f,         \

@@ -34,6 +34,10 @@ void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 		     foc_clampf(2.0f * c->i_trip, 0.0f, FLT_MAX),
 		     foc_clampf(2.0f * c->vbus_max, 0.0f, FLT_MAX));
 	foc_pll_init(&c->pll, foc_gains_pll(cfg->bw_pll_hz), ts, c->w_max, cfg->e_min);
+	/* First-order low-pass, exact for a step held over one period; 0 Hz -> pass-through. */
+	float bw = pos_or_zero(cfg->bw_omega_hz);
+
+	c->k_omega = (bw > 0.0f) ? foc_clampf(1.0f - expf(-FOC_2PI_F * bw * ts), 0.0f, 1.0f) : 1.0f;
 	foc_duty_hist_init(&c->hist, cfg->delay);
 	c->state = FOC_STATE_STOP;
 }
@@ -62,6 +66,7 @@ static void reset(struct foc_cycle *c)
 	foc_pll_reset(&c->pll, 0.0f, 0.0f);
 	foc_duty_hist_init(&c->hist, c->hist.delay);
 	c->theta_f = 0.0f;
+	c->omega_f = 0.0f;
 }
 
 /* Rotate a PI integrator pair by the angle with sine/cosine sc. */
@@ -105,6 +110,7 @@ static void fill_status(const struct foc_cycle *c, struct foc_status *st, float 
 	st->faults = c->faults;
 	st->theta = c->pll.theta;
 	st->omega = c->pll.omega;
+	st->omega_f = c->omega_f;
 	st->delta = foc_wrap_pi(c->theta_f - c->pll.theta);
 	st->e_mag =
 		foc_clampf(sqrtf(c->obs.e.alpha * c->obs.e.alpha + c->obs.e.beta * c->obs.e.beta),
@@ -155,6 +161,8 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	} else {
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
+	/* pll.omega is finite and clamped, so omega_f stays within +-w_max. */
+	c->omega_f += c->k_omega * (c->pll.omega - c->omega_f);
 
 	bool run = (c->state == FOC_STATE_RUN);
 

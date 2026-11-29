@@ -18,6 +18,7 @@ const struct foc_cycle_cfg drive_cycle_cfg = {
 	.bw_current_hz = 500.0f,
 	.bw_obs_hz = 2000.0f,
 	.bw_pll_hz = 150.0f,
+	.bw_omega_hz = 300.0f,
 	.w_max = 3000.0f,
 	.e_min = 0.1f,
 	.i_trip = 3.0f,
@@ -43,13 +44,27 @@ const struct foc_seq_cfg drive_seq_cfg = {
 void drive_init(struct drive *d, const struct plant_params *prm, const struct foc_cycle_cfg *cc,
 		const struct foc_seq_cfg *sc)
 {
-	*d = (struct drive){0};
+	*d = (struct drive){.rng = 0x12345678U};
 	zassert_equal(plant_init(&d->p, prm), 0);
 	foc_cycle_init(&d->c, cc);
 	foc_seq_init(&d->s, sc);
 	d->div = (unsigned int)(sc->ts / cc->ts + 0.5f);
 	d->cmd = d->s.cmd;
 	d->st.state = FOC_STATE_STOP;
+}
+
+/* Approximately standard normal: sum of 12 uniforms minus 6 (xorshift32). */
+static float gauss(uint32_t *s)
+{
+	float sum = 0.0f;
+
+	for (int k = 0; k < 12; k++) {
+		*s ^= *s << 13;
+		*s ^= *s >> 17;
+		*s ^= *s << 5;
+		sum += (float)(*s >> 8) * (1.0f / 16777216.0f);
+	}
+	return sum - 6.0f;
 }
 
 void drive_cycle(struct drive *d)
@@ -61,6 +76,12 @@ void drive_cycle(struct drive *d)
 	struct plant_sample smp = plant_sample(&d->p);
 	struct foc_abc i = {
 		.a = smp.ia + d->i_add.a, .b = smp.ib + d->i_add.b, .c = smp.ic + d->i_add.c};
+
+	if (d->i_noise > 0.0f) {
+		i.a += d->i_noise * gauss(&d->rng);
+		i.b += d->i_noise * gauss(&d->rng);
+		i.c += d->i_noise * gauss(&d->rng);
+	}
 
 	d->theta_smp = d->p.theta_e;
 

@@ -24,6 +24,8 @@ struct drive {
 	double theta_smp;     /**< True angle at the latest sample. */
 	bool pwm;             /**< Power stage on (state ALIGN, IF or RUN). */
 	struct foc_abc i_add; /**< Added to the sampled currents (fault injection). */
+	float i_noise;        /**< Rms of Gaussian noise on each sampled current, A. */
+	uint32_t rng;         /**< Noise generator state (deterministic). */
 };
 
 /** \brief Controller settings for the FIT1036 (see sim_motor). */

@@ -44,13 +44,16 @@ struct motor_status {
 	 */
 	enum foc_state state;
 	unsigned int faults; /**< FOC_FAULT_* bits that caused FAULT, else 0. */
-	float speed;         /**< Estimated speed (PLL), rad/s; 0 in STOP and FAULT. */
-	float speed_ref;     /**< Ramped speed reference (RUN), rad/s. */
-	float speed_target;  /**< Target after clamping, rad/s. */
-	struct foc_dq i;     /**< Measured current in the control frame, A. */
-	struct foc_dq v;     /**< Voltage command in the control frame, V. */
-	float vbus;          /**< Measured bus voltage, V. */
-	float emf;           /**< Back-EMF estimate magnitude, V. */
+	/** Estimated speed (PLL, low-passed at speed-filter-hz), rad/s; 0 in STOP and FAULT. */
+	float speed;
+	/** Unfiltered PLL speed at the last motor-thread step, rad/s (diagnostics). */
+	float speed_pll;
+	float speed_ref;    /**< Ramped speed reference (RUN), rad/s. */
+	float speed_target; /**< Target after clamping, rad/s. */
+	struct foc_dq i;    /**< Measured current in the control frame, A. */
+	struct foc_dq v;    /**< Voltage command in the control frame, V. */
+	float vbus;         /**< Measured bus voltage, V. */
+	float emf;          /**< Back-EMF estimate magnitude, V. */
 	/** Motor-thread periods missed since init (the thread ran late). */
 	uint32_t late;
 };
@@ -97,6 +100,37 @@ int motor_set_speed(const struct device *dev, float speed);
  * \retval 0 Done.
  */
 int motor_get_status(const struct device *dev, struct motor_status *st);
+
+/** \brief One trace sample, taken in the motor interrupt (CONFIG_PMSM_MOTOR_TRACE). */
+struct motor_trace_sample {
+	float omega;   /**< PLL speed, rad/s electrical. */
+	float omega_f; /**< Low-passed PLL speed, rad/s electrical. */
+	float e_mag;   /**< Back-EMF estimate magnitude, V. */
+	float id, iq;  /**< Measured current in the control frame, A. */
+};
+
+/**
+ * \brief Record CONFIG_PMSM_MOTOR_TRACE_SAMPLES samples, one every \p div
+ *        PWM cycles, from the next cycle on.
+ *
+ * \retval 0 Armed.
+ * \retval -EINVAL \p div is 0.
+ * \retval -ENOTSUP Built without CONFIG_PMSM_MOTOR_TRACE.
+ */
+int motor_trace_start(const struct device *dev, unsigned int div);
+
+/**
+ * \brief The recorded trace, once complete.
+ *
+ * \param s Set to the buffer (valid until the next motor_trace_start()).
+ * \param n Set to the number of samples.
+ *
+ * \retval 0 Complete.
+ * \retval -EBUSY Still recording.
+ * \retval -ENODATA Never started.
+ * \retval -ENOTSUP Built without CONFIG_PMSM_MOTOR_TRACE.
+ */
+int motor_trace_read(const struct device *dev, const struct motor_trace_sample **s, size_t *n);
 
 /** \} */
 

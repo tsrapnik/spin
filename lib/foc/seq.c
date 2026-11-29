@@ -129,7 +129,7 @@ const struct foc_cmd *foc_seq_step(struct foc_seq *s, const struct foc_status *s
 
 		s->w_ref += foc_clampf(s->target - s->w_ref, -step, step);
 		c->i_ref.d = 0.0f;
-		c->i_ref.q = foc_pi_step(&s->speed, s->w_ref - st->omega / fmaxf(s->pp, 1.0f),
+		c->i_ref.q = foc_pi_step(&s->speed, s->w_ref - st->omega_f / fmaxf(s->pp, 1.0f),
 					 -s->i_max, s->i_max);
 		break;
 	}

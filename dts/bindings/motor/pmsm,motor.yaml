@@ -130,6 +130,16 @@ properties:
     default: 150
     description: PLL natural frequency.
 
+  speed-filter-hz:
+    type: int
+    default: 300
+    description: |
+      Low-pass corner of the PLL speed fed to the speed loop and reported
+      in the status. The PLL output moves with the angle-error noise every
+      PWM cycle; unfiltered, the 1 kHz speed loop samples that noise.
+      Keep it well above speed-bandwidth-hz (its lag slows the speed
+      loop); 0 disables the filter.
+
   speed-bandwidth-hz:
     type: int
     default: 50

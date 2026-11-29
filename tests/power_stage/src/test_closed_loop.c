@@ -73,6 +73,7 @@ static void before(void *f)
 		.bw_current_hz = 500.0f,
 		.bw_obs_hz = 2000.0f,
 		.bw_pll_hz = 150.0f,
+		.bw_omega_hz = 300.0f,
 		.w_max = 3000.0f,
 		.e_min = 0.1f,
 		.i_trip = 3.0f,

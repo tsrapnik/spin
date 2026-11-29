@@ -671,7 +671,12 @@ struct foc_status {
 	enum foc_state state; /**< State the controller is in. */
 	unsigned int faults;  /**< FOC_FAULT_* bits latched since the last STOP. */
 	float theta;          /**< PLL angle, rad electrical, wrapped. */
-	float omega;          /**< PLL speed, rad/s electrical. */
+	float omega;          /**< PLL speed, rad/s electrical (per cycle, noisy). */
+	/**
+	 * PLL speed low-passed at foc_cycle_cfg.bw_omega_hz, rad/s electrical:
+	 * the speed feedback for loops sampled slower than the PWM.
+	 */
+	float omega_f;
 	/** Forced angle minus PLL angle, wrapped: the rotor lag in I/f; 0 in RUN. */
 	float delta;
 	float e_mag;      /**< Back-EMF estimate magnitude, V. */
@@ -695,11 +700,17 @@ struct foc_cycle_cfg {
 	float bw_current_hz; /**< Current-loop bandwidth. */
 	float bw_obs_hz;     /**< Observer bandwidth. */
 	float bw_pll_hz;     /**< PLL natural frequency. */
-	float w_max;         /**< PLL and forced speed limit, rad/s electrical. */
-	float e_min;         /**< PLL gain fall-off below this EMF, V. */
-	float i_trip;        /**< Over-current trip level, A (peak phase). */
-	float vbus_min;      /**< Under-voltage trip level, V. */
-	float vbus_max;      /**< Over-voltage trip level, V. */
+	/**
+	 * Low-pass corner of foc_status.omega_f. The PLL output carries Kp times
+	 * the angle-error noise every cycle; a speed loop sampling it at 1 kHz
+	 * aliases that noise into its current reference. 0: no filter.
+	 */
+	float bw_omega_hz;
+	float w_max;    /**< PLL and forced speed limit, rad/s electrical. */
+	float e_min;    /**< PLL gain fall-off below this EMF, V. */
+	float i_trip;   /**< Over-current trip level, A (peak phase). */
+	float vbus_min; /**< Under-voltage trip level, V. */
+	float vbus_max; /**< Over-voltage trip level, V. */
 };
 
 /**
@@ -729,6 +740,8 @@ struct foc_cycle {
 	float w_max;
 	float i_trip, vbus_min, vbus_max;
 	float theta_f;           /**< Forced angle, rad electrical, wrapped. */
+	float omega_f;           /**< Low-passed PLL speed, rad/s electrical. */
+	float k_omega;           /**< Its filter coefficient per cycle, 0..1. */
 	enum foc_state state;    /**< Current state. */
 	unsigned int faults;     /**< Latched fault bits. */
 	unsigned int ext;        /**< Pending bits from foc_cycle_trip(). */

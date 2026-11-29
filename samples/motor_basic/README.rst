@@ -24,7 +24,7 @@ name is optional and defaults to the first motor):
    uart:~$ motor speed 700
    uart:~$ motor status
    motor: run
-     speed   700.0 rpm (ref 700.0, target 700.0)
+     speed   700.0 rpm (ref 700.0, target 700.0), pll 700.0
      i_dq    0.000 0.404 A
      v_dq    -0.49 10.32 V
      vbus    24.00 V, emf 8.87 V
