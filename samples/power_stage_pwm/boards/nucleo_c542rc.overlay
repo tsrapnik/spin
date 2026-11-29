@@ -20,13 +20,15 @@
 	ps: power-stage {
 		compatible = "pmsm,stm32-power-stage";
 		/* PA11 = CN10-14: ADC trigger (channel 4) for the scope; R35 is removed. */
-		pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10 &tim1_ch4_pa11
+		/* PB12 = CN10-16: STSPIN830 EN/FAULT (open drain, pulled up). */
+		pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10 &tim1_ch4_pa11 &tim1_bkin_pb12
 			     &adc1_in1_pa1 &adc1_in7_pb1 &adc1_in6_pb0 &adc1_in0_pa0>;
 		pinctrl-names = "default";
 		enable-gpios = <&gpiob 13 GPIO_ACTIVE_HIGH>,
 			       <&gpiob 14 GPIO_ACTIVE_HIGH>,
 			       <&gpiob 15 GPIO_ACTIVE_HIGH>;
 		standby-gpios = <&gpioc 1 GPIO_ACTIVE_LOW>;
+		break-input = "active-low";
 		/* STSPIN830: turn-on 450 ns vs turn-off 250 ns propagation delay. */
 		dead-time-ns = <200>;
 		adc = <&adc1>;

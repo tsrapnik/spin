@@ -11,12 +11,17 @@
  * counter peak. The bridge starts disabled; the user button (sw0) toggles
  * it, for scoping the phase outputs. Run it without a motor: the fixed
  * duties would drive a DC current through the windings.
+ *
+ * Break check (M5.3): pulling EN/FAULT (PB12, CN10-16) to GND while the
+ * bridge is on switches it off in hardware; the sample prints the break and
+ * the button stays without effect while the pin is held low.
  */
 
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/sys_io.h>
 #include <pmsm/power_stage.h>
@@ -41,6 +46,7 @@ struct sums {
 };
 
 static struct sums acc;
+static atomic_t breaks; /* POWER_STAGE_FLAG_BREAK samples seen. */
 
 static void on_cycle(const struct device *dev, const struct power_stage_sample *s, void *user)
 {
@@ -51,6 +57,10 @@ static void on_cycle(const struct device *dev, const struct power_stage_sample *
 	uint32_t arr = sys_read32(TIM_ARR);
 	/* Past the peak the counter runs down; before it, count the rest up. */
 	uint32_t lat = (sys_read32(TIM_CR1) & CR1_DIR) != 0U ? arr - cnt : arr + cnt;
+
+	if ((s->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
+		atomic_inc(&breaks);
+	}
 
 	wide = !wide;
 	(void)gpio_pin_set_dt(&dbg, wide ? 1 : 0);
@@ -136,20 +146,31 @@ int main(void)
 
 	bool on = false;
 	int prev = 0;
+	atomic_val_t seen = 0;
 
 	for (int t = 1;; t++) {
 		k_msleep(20);
 
 		int pressed = gpio_pin_get_dt(&btn);
 
+		atomic_val_t b = atomic_get(&breaks);
+
+		if (b != seen) {
+			seen = b;
+			on = false;
+			printk("hardware break (%ld so far): bridge off\n", (long)b);
+		}
+
 		if (pressed == 1 && prev == 0) {
 			if (on) {
 				power_stage_disable(ps);
 				on = false;
+				printk("bridge disabled\n");
 			} else {
-				on = power_stage_enable(ps) == 0;
+				ret = power_stage_enable(ps);
+				on = ret == 0;
+				printk("bridge %s (%d)\n", on ? "ENABLED" : "not enabled", ret);
 			}
-			printk("bridge %s\n", on ? "ENABLED" : "disabled");
 		}
 		prev = pressed;
 

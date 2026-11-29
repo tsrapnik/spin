@@ -18,7 +18,12 @@
  * with the shortest low-side window (highest duty around this peak) is
  * replaced by minus the sum of the other two.
  *
- * Not yet implemented: the break input (M5.3).
+ * Break (optional, break-input): the timer's BKIN clears MOE in hardware, so
+ * the channel outputs drop to their idle level (low) without software. The
+ * ADC interrupt polls the break flag once per period: on a new break it
+ * drops the half-bridge enables and reports POWER_STAGE_FLAG_BREAK once. The
+ * flag cannot be cleared while the input is active, so power_stage_enable()
+ * refuses until the input is inactive and the break has been reported.
  */
 
 #define DT_DRV_COMPAT pmsm_stm32_power_stage
@@ -62,6 +67,9 @@ LOG_MODULE_REGISTER(pmsm_power_stage_stm32, CONFIG_PMSM_POWER_STAGE_LOG_LEVEL);
 /* Largest deviation from the nominal offset calibration accepts, A. */
 #define OFFSET_MAX 1.0f
 
+/* brk_pol value for "no break input". */
+#define BRK_NONE UINT32_MAX
+
 static const uint32_t adc_channel_ll[] = {
 	LL_ADC_CHANNEL_0,  LL_ADC_CHANNEL_1,  LL_ADC_CHANNEL_2,  LL_ADC_CHANNEL_3,
 	LL_ADC_CHANNEL_4,  LL_ADC_CHANNEL_5,  LL_ADC_CHANNEL_6,  LL_ADC_CHANNEL_7,
@@ -100,6 +108,7 @@ struct ps_stm32_config {
 	uint8_t adc_smp;    /* Index into adc_smp_ll. */
 	uint32_t adc_remap; /* LL_SBS_REMAP_ADC_* bits (STM32C53x/C542). */
 	uint32_t lead_ns;
+	uint32_t brk_pol;  /* LL_TIM_BREAK_POLARITY_*, or BRK_NONE. */
 	float i_scale;     /* A per count (sign: count above offset = current out of the motor). */
 	float vbus_scale;  /* V per count. */
 	float off_nominal; /* Nominal current offset, counts. */
@@ -111,6 +120,7 @@ struct ps_stm32_data {
 	power_stage_cb_t cb;
 	void *user;
 	bool enabled;
+	bool brk_seen;       /* Break flag set at the previous poll (already reported). */
 	float off[N_PHASES]; /* Current offsets, counts. */
 	/* Duties written last (latched at the next peak) and the two before. */
 	float d_next[N_PHASES];
@@ -150,6 +160,35 @@ static void set_enables(const struct ps_stm32_config *cfg, int value)
 	for (int i = 0; i < N_PHASES; i++) {
 		(void)gpio_pin_set_dt(&cfg->en[i], value);
 	}
+}
+
+/*
+ * Poll the break flag; true once per break event. The flag stays set while
+ * the input is active (clearing it has no effect then).
+ */
+static bool poll_break(const struct device *dev)
+{
+	const struct ps_stm32_config *cfg = dev->config;
+	struct ps_stm32_data *data = dev->data;
+
+	if (cfg->brk_pol == BRK_NONE) {
+		return false;
+	}
+	if (!LL_TIM_IsActiveFlag_BRK(cfg->tim)) {
+		data->brk_seen = false;
+		return false;
+	}
+
+	bool fresh = !data->brk_seen;
+
+	data->brk_seen = true;
+	if (fresh) {
+		/* The timer has already forced the outputs low; open the bridge too. */
+		set_enables(cfg, 0);
+		data->enabled = false;
+	}
+	LL_TIM_ClearFlag_BRK(cfg->tim);
+	return fresh;
 }
 
 /*
@@ -211,7 +250,7 @@ static void ps_stm32_adc_isr(const struct device *dev)
 		.ib = i[1],
 		.ic = i[2],
 		.vbus = (float)raw[3] * cfg->vbus_scale,
-		.flags = 0U,
+		.flags = poll_break(dev) ? POWER_STAGE_FLAG_BREAK : 0U,
 	};
 
 	if (data->cb != NULL) {
@@ -280,10 +319,28 @@ static int ps_stm32_enable(const struct device *dev)
 {
 	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
+	int ret = 0;
+	/* Against the ADC interrupt, which polls the break flag. */
+	unsigned int key = irq_lock();
 
+	if (cfg->brk_pol != BRK_NONE) {
+		/* Break active, or not reported yet: stay off. */
+		if (LL_TIM_IsActiveFlag_BRK(cfg->tim) || data->brk_seen) {
+			ret = -EIO;
+			goto out;
+		}
+		/* MOE cannot be set while the break input is active. */
+		LL_TIM_EnableAllOutputs(cfg->tim);
+		if (!LL_TIM_IsEnabledAllOutputs(cfg->tim)) {
+			ret = -EIO;
+			goto out;
+		}
+	}
 	set_enables(cfg, 1);
 	data->enabled = true;
-	return 0;
+out:
+	irq_unlock(key);
+	return ret;
 }
 
 static void ps_stm32_disable(const struct device *dev)
@@ -453,6 +510,18 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 	LL_TIM_OC_SetCompareCH4(tim, arr - lead);
 	LL_TIM_SetTriggerOutput2(tim, LL_TIM_TRGO2_OC4);
 
+	if (cfg->brk_pol != BRK_NONE) {
+		/*
+		 * BKIN pin, filtered over 8 timer clocks. Off-state: outputs forced
+		 * to their idle level (low) instead of floating while MOE is 0.
+		 */
+		LL_TIM_EnableBreakInputSource(tim, LL_TIM_BREAK_INPUT_1, TIM_AF1_BKINE);
+		LL_TIM_ConfigBRK(tim, cfg->brk_pol, LL_TIM_BREAK_FILTER_FDIV1_N8,
+				 LL_TIM_BREAK_AFMODE_INPUT);
+		LL_TIM_SetOffStates(tim, LL_TIM_OSSI_ENABLE, LL_TIM_OSSR_DISABLE);
+		LL_TIM_EnableBRK(tim);
+	}
+
 	/* Load prescaler, auto-reload, compares and repetition counter (0). */
 	LL_TIM_GenerateEvent_UPDATE(tim);
 	LL_TIM_ClearFlag_UPDATE(tim);
@@ -463,7 +532,7 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 	}
 	/* Only drives a pin if pinctrl maps channel 4 (scope view of the trigger). */
 	LL_TIM_CC_EnableChannel(tim, LL_TIM_CHANNEL_CH4);
-	LL_TIM_EnableAllOutputs(tim);
+	LL_TIM_EnableAllOutputs(tim); /* No effect while the break input is active. */
 	LL_TIM_EnableCounter(tim);
 
 	int ret = check_update_at_peak(cfg, (uint32_t)(data->info.ts * 1e6f) + 1U);
@@ -649,6 +718,11 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 	(COND_CODE_1(DT_INST_NODE_HAS_PROP(n, adc_pin_remap),                                      \
 		     (DT_INST_FOREACH_PROP_ELEM(n, adc_pin_remap, REMAP_BIT)), ()) 0U)
 
+#define BRK_POL(n)                                                                                 \
+	(DT_INST_ENUM_IDX_OR(n, break_input, 2) == 0   ? LL_TIM_BREAK_POLARITY_LOW                 \
+	 : DT_INST_ENUM_IDX_OR(n, break_input, 2) == 1 ? LL_TIM_BREAK_POLARITY_HIGH                \
+						       : BRK_NONE)
+
 /* RCC ADCDACPRE field value for a divider of 2^k. */
 #define ADC_PRESC_FIELD(div) LOG2(div)
 
@@ -709,6 +783,7 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 		.adc_smp = SMP_INDEX(DT_INST_PROP(n, adc_sampling_cycles)),                        \
 		.adc_remap = ADC_REMAP(n),                                                         \
 		.lead_ns = DT_INST_PROP(n, adc_trigger_lead_ns),                                   \
+		.brk_pol = BRK_POL(n),                                                             \
 		.i_scale = ADC_LSB(n) / (DT_INST_PROP(n, current_amp_gain_permille) * 1e-3f *      \
 					 DT_INST_PROP(n, current_sense_micro_ohms) * 1e-6f),       \
 		.vbus_scale = ADC_LSB(n) * DT_INST_PROP(n, vbus_gain_permille) * 1e-3f,            \

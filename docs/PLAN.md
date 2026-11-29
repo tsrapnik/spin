@@ -82,8 +82,9 @@ docs/PLAN.md  docs/FEATURES.md  docs/HARDWARE.md
 STM32 impl: TIM1 centre-aligned, CH1–3 PWM mode 1 with preload, RCR = 1 so the update (and the
 callback) falls on the counter peak = centre of the low-side window, duty_delay 1. No complementary
 outputs or timer dead time: the STSPIN830 (MODE low) takes INx + ENx and inserts its own dead time;
-ENx are GPIOs. Planned: OC4 → ADC injected sequence (2 currents per sector + Vbus) with JEOC IRQ
-(M5.2), BRK input (M5.3).
+ENx are GPIOs. OC4 → TRGO2 → ADC injected sequence (ia, ib, ic, vbus) with the JEOS IRQ (M5.2). BRK (M5.3,
+`break-input`): BKIN = STSPIN830 EN/FAULT clears MOE in hardware (OSSI: outputs forced low); the ADC ISR polls
+BIF, drops ENx and reports the break once; `enable` returns `-EIO` while BIF is set.
 
 ### Core algorithm per cycle (ISR)
 
@@ -127,7 +128,7 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
 - [x] M5.2 ADC injected trigger + sampling point + duty→sample delay on scope; offset calibration. Sample point from
   the registers (CCR4 = ARR − 94) plus the M5.1 alignment; duty delay 1 by the preload + update-at-peak design.
   STSPIN830 dead time on OUTV measured with `CONFIG_SAMPLE_DC_CURRENT` (insights M5.2 dead time)
-- [ ] M5.3 BRK input
+- [x] M5.3 BRK input: TIM1 BKIN on the STSPIN830 EN/FAULT (`break-input`), checked by pulling EN/FAULT to GND in `samples/power_stage_pwm`
 - [ ] M5.4a Sim, tests and overlays on the measured FIT1036 parameters (one shared parameter set instead of ~12 copies); re-check startup handover and gains
 - [ ] M5.4 Align at low current with current-limited PSU → I/f → closed loop; `samples/motor_basic/boards/nucleo_c542rc.overlay`
 - [ ] M5.5 ISR timing (DWT cycle counter / GPIO) < 50 % of PWM period at 20 kHz. Baseline: callback entry 3.3 µs
@@ -438,3 +439,10 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   leg (STSPIN830 RDS(on) + shunt) in series with Rs. The observer and current PI see the duty-based voltage, so
   their resistance is ≈ Rs + 0.6 Ω ≈ 2.5 Ω, not 1.93 Ω: use that in M5.4a. Dead-time distortion (± 40 mV at
   0.13 A, current-sign dependent) stays in FEATURES (compensation) for v1. `dead-time-ns = 200` stays.
+- 2026-11-29 (M5.3): BKIN = PB12 (AF1) = STSPIN830 EN/FAULT, active low, filter 8 × f_CK_INT (56 ns), OSSI = 1 so the
+  outputs are forced low (not floating) while MOE = 0. BIF cannot be cleared while the input is active, so the ADC
+  ISR polls it once per period (no BRK IRQ: MOE is already cleared in hardware and the STSPIN830 disables its own
+  bridge), reports the break on the first set poll only and drops ENx; `enable` refuses while BIF is set or the
+  break is unreported, and checks that MOE really came back. Read back: BDTR 0x00039400, AF1.BKINE = 1. Hardware:
+  EN/FAULT briefly to GND → one break report, PWM low; held low → `enable` −EIO; released → `enable` works again.
+  `break-input` is opt-in: without BKIN in pinctrl the timer would see a constant level.

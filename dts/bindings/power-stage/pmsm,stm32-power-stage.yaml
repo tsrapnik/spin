@@ -25,6 +25,11 @@ description: |
   The PWM runs from init on; power_stage_enable() and _disable() switch the
   half-bridge enables only.
 
+  With break-input set, the timer's BKIN pin (add it to pinctrl-0) switches
+  the PWM outputs off in hardware; the next sample reports
+  POWER_STAGE_FLAG_BREAK and power_stage_enable() returns -EIO until the
+  input is inactive again.
+
   Must be a child of the timer node. Example (nucleo_c542rc + IHM16M1):
 
     &timers1 {
@@ -32,13 +37,14 @@ description: |
       st,prescaler = <0>;  /* required by the timer binding, unused */
       power_stage: power-stage {
         compatible = "pmsm,stm32-power-stage";
-        pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10
+        pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10 &tim1_bkin_pb12
                      &adc1_in1_pa1 &adc1_in7_pb1 &adc1_in6_pb0 &adc1_in0_pa0>;
         pinctrl-names = "default";
         enable-gpios = <&gpiob 13 GPIO_ACTIVE_HIGH>,
                        <&gpiob 14 GPIO_ACTIVE_HIGH>,
                        <&gpiob 15 GPIO_ACTIVE_HIGH>;
         standby-gpios = <&gpioc 1 GPIO_ACTIVE_LOW>;
+        break-input = "active-low";
         dead-time-ns = <200>;
         adc = <&adc1>;
         adc-channels = <1 7 6 0>;
@@ -58,8 +64,9 @@ properties:
   pinctrl-0:
     required: true
     description: |
-      Timer channels 1, 2 and 3 (phases a, b, c) and the ADC inputs.
-      Optionally timer channel 4, to see the ADC trigger on a scope.
+      Timer channels 1, 2 and 3 (phases a, b, c) and the ADC inputs; the
+      break input (BKIN) with break-input. Optionally timer channel 4, to
+      see the ADC trigger on a scope.
 
   pinctrl-names:
     required: true
@@ -95,6 +102,14 @@ properties:
     description: |
       Optional gate-driver standby input. Driven inactive (driver awake) at
       init; the enables keep the bridge off.
+
+  break-input:
+    type: string
+    enum: ["active-low", "active-high"]
+    description: |
+      Use the timer's break input (BKIN), e.g. the gate driver's fault
+      output, at this polarity. Without it, the break is not used. The pin
+      must be in pinctrl-0, otherwise the timer sees a constant level.
 
   adc:
     type: phandle
