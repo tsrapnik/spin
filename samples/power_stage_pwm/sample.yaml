@@ -13,3 +13,9 @@ tests:
       - nucleo_c542rc
     integration_platforms:
       - nucleo_c542rc
+  pmsm.sample.power_stage_pwm.dc_current:
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    extra_configs:
+      - CONFIG_SAMPLE_DC_CURRENT=y

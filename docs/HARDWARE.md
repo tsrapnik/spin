@@ -11,7 +11,7 @@ real hardware.
 | Part | Role | Source | Notes |
 |---|---|---|---|
 | NUCLEO-C542RC (MB2213) | Control board, STM32C542RC | Mouser | Same PCB and headers as NUCLEO-C562RE, but only **ADC1**. Fine for v1, which uses only TIM1 + ADC1 |
-| X-NUCLEO-IHM16M1 | Power stage: STSPIN830, 3 low-side shunts, TSV994 op-amps | Mouser | 7–45 V, 1.5 A rms. Morpho-only connection (CN7/CN10) |
+| X-NUCLEO-IHM16M1 | Power stage: STSPIN830, 3 low-side shunts, TSV994 op-amps | Mouser | 7–45 V, 1.5 A rms. Morpho-only connection (CN7/CN10). Measured ≈ 0.6 Ω per leg (RDS(on) + shunt) and ≈ 200–250 ns break-before-make on OUTx (PLAN insights M5.2) |
 | DFRobot FIT1036 (4015 gimbal) | PMSM, 24N22P, AS5600 encoder | Mouser `426-FIT1036` | Sold as "BLDC", but it is a concentrated-winding gimbal outrunner and is meant for FOC (see Motor) |
 | Bench PSU | DC bus | Already owned | 30 V / 5 A, adjustable, with current limit |
 

@@ -126,7 +126,7 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
 - [x] M5.1 TIM1 PWM, verify on scope without motor (frequency, center alignment, update at the peak): `pmsm,stm32-power-stage` + `samples/power_stage_pwm`. Dead time is the STSPIN830's (measure on OUTx in M5.2)
 - [x] M5.2 ADC injected trigger + sampling point + duty→sample delay on scope; offset calibration. Sample point from
   the registers (CCR4 = ARR − 94) plus the M5.1 alignment; duty delay 1 by the preload + update-at-peak design.
-  Open: STSPIN830 dead time on OUTx (needs a 200 ns/div shot), do it before M5.4
+  STSPIN830 dead time on OUTV measured with `CONFIG_SAMPLE_DC_CURRENT` (insights M5.2 dead time)
 - [ ] M5.3 BRK input
 - [ ] M5.4a Sim, tests and overlays on the measured FIT1036 parameters (one shared parameter set instead of ~12 copies); re-check startup handover and gains
 - [ ] M5.4 Align at low current with current-limited PSU → I/f → closed loop; `samples/motor_basic/boards/nucleo_c542rc.overlay`
@@ -428,3 +428,13 @@ SVPWM (min/max zero-sequence injection) → `set_duty` → fault checks.
   selects `FPU` + `FPU_SHARING`: 3.3 µs (trigger −0.65 µs, 4 conversions ≈ 2 µs, ISR entry + conversion ≈ 2 µs),
   measured in the sample from TIM1 CNT/DIR at callback entry. Bridge enabled without load: OUTx switch 0–12 V
   with the expected duties.
+- 2026-11-29 (M5.2 dead time): `samples/power_stage_pwm` with `CONFIG_SAMPLE_DC_CURRENT` (duties 50/47/53 %),
+  200 ns/div photos, PA9 → OUTV edge delays (±30 ns): no motor ↑ 540 / ↓ 290 ns, so every pulse is ≈ 250 ns
+  short; with the motor and 0.13 A flowing into leg V ↑ 370 / ↓ 280 ns: the current clamps the node high
+  during break-before-make and the pulse grows by ≈ 160 ns (≈ 40 mV at 12.1 V). The no-load shortening is the
+  same on all legs and cancels line-to-line: DMM 0.360 / 0.723 V for U–V / V–W, ideal 0.363 / 0.726 V. With the
+  motor 0.244 / 0.495 V and ib = −0.13 A, ic = +0.13 A (console), ia 0: 0.495 V / 0.13 A = 3.8 Ω matches
+  2·Rs. Each loaded leg loses ≈ 0.115 V against the ideal: ≈ 40 mV dead time + ≈ 75 mV ohmic, i.e. ≈ 0.6 Ω per
+  leg (STSPIN830 RDS(on) + shunt) in series with Rs. The observer and current PI see the duty-based voltage, so
+  their resistance is ≈ Rs + 0.6 Ω ≈ 2.5 Ω, not 1.93 Ω: use that in M5.4a. Dead-time distortion (± 40 mV at
+  0.13 A, current-sign dependent) stays in FEATURES (compensation) for v1. `dead-time-ns = 200` stays.

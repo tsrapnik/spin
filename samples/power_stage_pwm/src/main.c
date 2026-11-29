@@ -54,7 +54,11 @@ static void on_cycle(const struct device *dev, const struct power_stage_sample *
 
 	wide = !wide;
 	(void)gpio_pin_set_dt(&dbg, wide ? 1 : 0);
-	power_stage_set_duty(dev, 0.25f, wide ? 0.55f : 0.45f, 0.75f);
+	if (IS_ENABLED(CONFIG_SAMPLE_DC_CURRENT)) {
+		power_stage_set_duty(dev, 0.50f, 0.47f, 0.53f);
+	} else {
+		power_stage_set_duty(dev, 0.25f, wide ? 0.55f : 0.45f, 0.75f);
+	}
 
 	acc.ia += s->ia;
 	acc.ib += s->ib;
@@ -113,8 +117,13 @@ int main(void)
 	       (unsigned int)(info->dead_time * 1e9f + 0.5f));
 
 	(void)power_stage_register_cb(ps, on_cycle, NULL);
-	printk("duties 25 / 45..55 / 75 %% on PA8/PA9/PA10; PA5 high = 55 %% written; ADC "
-	       "trigger on PA11; bridge disabled, user button toggles it\n");
+	if (IS_ENABLED(CONFIG_SAMPLE_DC_CURRENT)) {
+		printk("duties 50 / 47 / 53 %% on PA8/PA9/PA10 (DC current into phase b); "
+		       "bridge disabled, user button toggles it\n");
+	} else {
+		printk("duties 25 / 45..55 / 75 %% on PA8/PA9/PA10; PA5 high = 55 %% written; ADC "
+		       "trigger on PA11; bridge disabled, user button toggles it\n");
+	}
 
 	k_msleep(500);
 	report("nominal offsets");

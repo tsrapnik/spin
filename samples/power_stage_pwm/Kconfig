@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT
+
+config SAMPLE_DC_CURRENT
+	bool "Fixed duties 50/47/53 % for a small DC current"
+	help
+	  Phases a, b, c at 50, 47 and 53 %: with the motor connected about
+	  0.7 V drives roughly 0.13 A out of phase c, through the windings and
+	  into phase b, so the dead time shows on the phase b output edges.
+	  Without it, phase a and c run at 25 and 75 % and phase b alternates
+	  between 45 and 55 % (duty-delay check; no motor).
+
+source "Kconfig.zephyr"

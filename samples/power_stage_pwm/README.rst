@@ -16,6 +16,11 @@ shunt currents and the bus voltage every period.
 - The bridge starts disabled; the user button toggles it. **No motor**: the
   fixed duties would drive a DC current through the windings.
 
+``CONFIG_SAMPLE_DC_CURRENT=y`` holds phases a, b, c at 50, 47 and 53 % instead:
+with the motor connected about 0.13 A flows into phase b, which shows the
+gate driver's dead time on OUTV (compare its edge delays against PA9 with and
+without the motor).
+
 Build and flash (from ``/workdir``)::
 
    west build -b nucleo_c542rc spin/samples/power_stage_pwm -d <build>
