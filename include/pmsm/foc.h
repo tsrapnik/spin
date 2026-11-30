@@ -360,12 +360,14 @@ FOC_INLINE float foc_torque_constant(float psi, unsigned int pole_pairs)
  * during that delay.
  */
 struct foc_current {
-	struct foc_pi d; /**< d-axis PI, output in volts. */
-	struct foc_pi q; /**< q-axis PI, output in volts. */
-	float max_duty;  /**< Highest duty, see foc_svpwm(). */
-	float t_adv;     /**< Angle advance time for the inverse Park, s. */
-	struct foc_dq i; /**< Measured current of the last step (may be NaN). */
-	struct foc_dq v; /**< Voltage command of the last step, always finite. */
+	struct foc_pi d;        /**< d-axis PI, output in volts. */
+	struct foc_pi q;        /**< q-axis PI, output in volts. */
+	float max_duty;         /**< Highest duty, see foc_svpwm(). */
+	float t_adv;            /**< Angle advance time for the inverse Park, s. */
+	struct foc_dq i;        /**< Measured current of the last step (may be NaN). */
+	struct foc_dq v;        /**< Voltage command of the last step, always finite. */
+	float theta_v;          /**< Advanced angle of the last inverse Park, rad (not wrapped). */
+	struct foc_sincos sc_v; /**< foc_sincos(theta_v). */
 };
 
 /** \brief Angle advance for a one-period duty delay, in PWM periods. */
@@ -411,6 +413,20 @@ FOC_INLINE void foc_current_reset(struct foc_current *c)
  */
 struct foc_abc foc_current_step(struct foc_current *c, struct foc_abc i_abc, float vbus,
 				float theta, float omega, struct foc_dq ref);
+
+/**
+ * \brief Current-loop step up to the voltage vector, for callers that add to
+ *        it before the SVPWM (HF injection).
+ *
+ * As foc_current_step(), but takes the current in alpha/beta and the
+ * voltage limit \p vmax (the PI limits; negative or NaN gives 0), and
+ * returns the voltage command in alpha/beta instead of duties. Stores the
+ * advanced angle and its sin/cos in theta_v and sc_v.
+ *
+ * \return Voltage, always finite, |v| <= vmax.
+ */
+struct foc_ab foc_current_step_ab(struct foc_current *c, struct foc_ab i_ab, float vmax,
+				  float theta, float omega, struct foc_dq ref);
 
 /** \brief Longest duty-to-sample delay foc_duty_hist supports, in PWM periods. */
 #define FOC_DUTY_DELAY_MAX 2U
@@ -640,6 +656,18 @@ void foc_pll_step(struct foc_pll *p, struct foc_ab e);
 void foc_pll_step_err(struct foc_pll *p, float err, float theta_ref);
 
 /**
+ * \brief Run one PLL step on a blend of the EMF and an external angle error.
+ *
+ * Loop error = w * (err + wrap(theta_ref - theta)) + (1 - w) * EMF error,
+ * frequency aid scaled by (1 - w). \p w = 0 is foc_pll_step(), w = 1 is
+ * foc_pll_step_err() (except that the EMF history keeps updating).
+ *
+ * \param w Weight of the external error, clamped to [0, 1]; NaN gives 0.
+ *        A non-finite \p err or \p theta_ref also gives w = 0.
+ */
+void foc_pll_step_mix(struct foc_pll *p, struct foc_ab e, float err, float theta_ref, float w);
+
+/**
  * \brief Square-wave HF injection along the estimated d axis: injection
  *        sign, sample split and demodulation (one call each per cycle).
  *
@@ -680,11 +708,11 @@ struct foc_hfi {
 		float theta;          /**< Injection axis, rad, wrapped. */
 		struct foc_sincos sc; /**< sin/cos of theta. */
 	} h[FOC_DUTY_DELAY_MAX + 1U];
-	unsigned int delay;      /**< As foc_duty_hist.delay. */
-	float k_eps;             /**< (1 + k_s) / (2 k_s); 0 disables the error. */
-	float di_min;            /**< Smallest di_par for a valid error, A. */
-	float u_prev;            /**< Amplitude applied in the period before the last one. */
-	struct foc_ab i_prev;    /**< Previous sample, A. */
+	unsigned int delay;   /**< As foc_duty_hist.delay. */
+	float k_eps;          /**< (1 + k_s) / (2 k_s); 0 disables the error. */
+	float di_min;         /**< Smallest di_par per volt of injection for a valid error, A/V. */
+	float u_prev;         /**< Amplitude applied in the period before the last one. */
+	struct foc_ab i_prev; /**< Previous sample, A. */
 	unsigned char have_prev; /**< i_prev is valid. */
 	unsigned char pos;       /**< Sign of the next injection: 1 positive. */
 };
@@ -709,9 +737,10 @@ struct foc_hfi_split {
  *        |k_s| is outside [#FOC_HFI_KS_MIN, #FOC_HFI_KS_MAX] or not finite,
  *        foc_hfi_error() always returns 0.
  * \param delay Duty-to-sample delay, periods; clamped to #FOC_DUTY_DELAY_MAX.
- * \param di_min Smallest along-axis response accepted, A (e.g. a quarter of
- *        vh ts / L_q); negative or not finite gives 0 (any positive
- *        response).
+ * \param di_min Smallest along-axis response accepted per volt of the
+ *        injection amplitude, A/V (e.g. a quarter of ts / L_q), so the
+ *        threshold follows a fade; negative or not finite gives 0 (any
+ *        positive response).
  */
 void foc_hfi_init(struct foc_hfi *h, float ks, unsigned int delay, float di_min);
 
@@ -756,7 +785,7 @@ FOC_INLINE struct foc_hfi_split foc_hfi_split(struct foc_hfi *h, struct foc_ab i
  * came from (kept in the history), so the result is eps ~ rotor angle
  * minus that axis; pass foc_hfi_axis() as theta_ref to foc_pll_step_err().
  *
- * \return eps in [-1, 1]; 0 if di_par < di_min (or not positive), the
+ * \return eps in [-1, 1]; 0 if di_par < di_min |u| (or not positive), the
  *         saliency was rejected, or \p hf is not finite.
  */
 FOC_INLINE float foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
@@ -764,10 +793,21 @@ FOC_INLINE float foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
 	struct foc_dq d = foc_park(hf, h->h[0].sc);
 
 	/* NaN-aware: a NaN par fails the comparison. */
-	if (!(d.d > h->di_min && d.d <= FLT_MAX)) {
+	if (!(d.d > h->di_min * fabsf(h->h[0].u) && d.d <= FLT_MAX)) {
 		return 0.0f;
 	}
 	return foc_sanitizef(h->k_eps * d.q / d.d, 1.0f);
+}
+
+/**
+ * \brief Injection voltage applied during the period that ended at the
+ *        latest sample, alpha/beta: subtract it from the applied voltage to
+ *        get the fundamental.
+ */
+FOC_INLINE struct foc_ab foc_hfi_applied(const struct foc_hfi *h)
+{
+	return (struct foc_ab){.alpha = h->h[0].u * h->h[0].sc.cos,
+			       .beta = h->h[0].u * h->h[0].sc.sin};
 }
 
 /** \brief Injection axis of the period that ended at the latest sample, rad. */
@@ -907,6 +947,20 @@ struct foc_cycle_cfg {
 	float i_trip;   /**< Over-current trip level, A (peak phase). */
 	float vbus_min; /**< Under-voltage trip level, V. */
 	float vbus_max; /**< Over-voltage trip level, V. */
+	/**
+	 * \name HF injection (zero speed), see struct foc_hfi
+	 *
+	 * Active in RUN when hfi_vh > 0 and |hfi_ks| is accepted; otherwise
+	 * the v1 path runs unchanged. Speeds are |omega_f|, rad/s electrical.
+	 * \{
+	 */
+	float hfi_vh;     /**< Injection amplitude, V; 0: off. */
+	float hfi_ks;     /**< Saliency (L_q - L_d) / (L_q + L_d). */
+	float hfi_w_lo;   /**< Below: PLL on the HF error only. */
+	float hfi_w_hi;   /**< Above: PLL on the EMF only; injection back on below it. */
+	float hfi_w_off;  /**< Above: injection fades out (hysteresis to hfi_w_hi). */
+	float hfi_t_fade; /**< Injection fade time 0 <-> full, s; 0: immediate. */
+			  /** \} */
 };
 
 /**
@@ -926,6 +980,23 @@ struct foc_cycle_cfg {
  *
  * The observer runs in ALIGN, IF and RUN on the applied duty, the PLL
  * follows the forced angle while foc_cmd.pll_hold is set in ALIGN and IF.
+ *
+ * With HF injection configured (foc_cycle_cfg.hfi_vh), in RUN:
+ *
+ * - +-level * hfi_vh is added along the advanced d axis after the current
+ *   PIs, whose voltage limit shrinks by that amount. The level ramps
+ *   towards 1 while |omega_f| < hfi_w_hi and towards 0 once it exceeds
+ *   hfi_w_off, over hfi_t_fade; it is 0 outside RUN and starts at 1 when
+ *   RUN is entered below hfi_w_hi.
+ * - The current PIs and the observer see the fundamental (foc_hfi_split());
+ *   the observer's voltage is the applied one minus the injection. The
+ *   fault checks see the raw samples.
+ * - The PLL runs on foc_pll_step_mix() with the HF error weighted by
+ *   w = min(level, s), s following (hfi_w_hi - |omega_f|) / (hfi_w_hi -
+ *   hfi_w_lo), clamped to [0, 1], at the fade rate: HF only below hfi_w_lo,
+ *   EMF only above hfi_w_hi. The rate limit keeps a PLL transient in the
+ *   speed estimate (e.g. while acquiring at standstill) from switching to
+ *   the EMF, which has no information at zero speed.
  */
 /** \brief Longest speed-average window, PWM cycles. */
 #define FOC_OMEGA_AVG_MAX       128U
@@ -952,6 +1023,18 @@ struct foc_cycle {
 	unsigned int ext;        /**< Pending bits from foc_cycle_trip(). */
 	unsigned int cfg_faults; /**< Bits raised on every active cycle (bad settings). */
 	unsigned int seq;        /**< Step counter. */
+	/* HF injection; hfi_on false: none of these are used. */
+	struct foc_hfi hfi;
+	unsigned char hfi_on;  /**< Configured (hfi_vh > 0, saliency accepted). */
+	unsigned char hfi_req; /**< Injection requested (hysteresis state). */
+	unsigned char hfi_run; /**< The last step with injection configured was in RUN. */
+	float hfi_vh;          /**< Full amplitude, V. */
+	float hfi_w_lo, hfi_w_hi, hfi_w_off; /**< Sanitised speeds, rad/s electrical. */
+	float hfi_k_fade;                    /**< Level change per cycle. */
+	float hfi_level; /**< Injection level 0..1 (amplitude = level * hfi_vh). */
+	float hfi_s;     /**< Speed part of the HF weight, rate-limited, 0..1. */
+	float hfi_w;     /**< Weight of the HF error in the PLL of the last step, 0..1. */
+	float hfi_eps;   /**< HF error of the last valid step, [-1, 1]. */
 };
 
 /**

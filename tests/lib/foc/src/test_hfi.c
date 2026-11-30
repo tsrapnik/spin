@@ -264,7 +264,7 @@ ZTEST(foc_hfi, test_error_rejected)
 		zassert_equal(run_fixed(&h, &m, 0.0f, 2.0f, 0.0, 8, &r), 0.0f, "ks %f",
 			      (double)bad_ks[k]);
 	}
-	/* Along-axis response below di_min (2 V: ~0.15 A): 0. */
+	/* Along-axis response below di_min (1 A/V at 2 V; response ~0.15 A): 0. */
 	foc_hfi_init(&h, 0.26f, 1U, 1.0f);
 	model_init(&m, LD, LQ, 0.3, 1U);
 	zassert_equal(run_fixed(&h, &m, 0.0f, 2.0f, 0.0, 8, &r), 0.0f);
@@ -288,7 +288,7 @@ static double run_lock(double th0, double w, float th_hat0, int n, double *err_m
 	struct model m;
 	const float vh = 2.0f;
 
-	foc_hfi_init(&h, (float)ks_of(LD, LQ), 1U, 0.25f * vh * (float)(TS / LQ));
+	foc_hfi_init(&h, (float)ks_of(LD, LQ), 1U, 0.25f * (float)(TS / LQ));
 	foc_pll_init(&p, foc_gains_pll(50.0f), (float)TS, 3000.0f, 0.1f);
 	foc_pll_reset(&p, th_hat0, 0.0f);
 	model_init(&m, LD, LQ, th0, 1U);

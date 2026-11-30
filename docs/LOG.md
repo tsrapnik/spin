@@ -663,3 +663,28 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - `samples/hfi_bench` now uses `foc_hfi_split`/`foc_hfi_inject`. Self-check on the salient noisy plant unchanged:
   k_s 26.03 %, L_d +0.57 %, L_q +0.22 %, axis 0.02°, σ 0.35° el from 1 ms. Round plant: step −0.33 % (was −0.29 %,
   the mean now also covers the first injected period).
+
+#### Z3.2 foc_cycle with HFI
+
+- 2026-11-30 (Z3.2): `foc_cycle_cfg` gets `hfi_vh`, `hfi_ks`, `hfi_w_lo/hi/off`, `hfi_t_fade`; with `hfi_vh` = 0 (or a
+  rejected k_s) the v1 code path runs unchanged (all v1 sim and motor tests identical). With HFI, `step_hfi()` in
+  `cycle.c`: split the sample, observer on the fundamental current and the applied voltage minus the injection of
+  that period (`foc_hfi_applied`), PLL on `foc_pll_step_mix` (new: w·(ε + wrap(axis − θ̂)) + (1 − w)·EMF error,
+  frequency aid × (1 − w)), current PIs on the fundamental through the new `foc_current_step_ab` (stops before the
+  SVPWM, keeps the advanced angle) with vmax − level·V_h, then ±level·V_h along that advanced d axis, then SVPWM.
+  Injection only in RUN (Z3.3 adds the lock states). Faults stay on the raw samples: the protection should see the
+  peak including the ripple (≈ ±0.08 A at 2 V), so the plan's "faults on the fundamental" was changed.
+- First run: started in RUN at standstill 69° off, the PLL's acquisition swing pushed ω_f to −408 rad/s el > ω_2 in
+  8 ms; the HF weight followed the speed estimate to 0 at once, the EMF-only PLL at zero speed kept spinning at
+  −300…−500 rad/s and the injection faded out: lost. Two fixes: the speed part of the weight is rate-limited to the
+  fade time (20 ms full scale), so a few-ms transient leaves HF in charge and it pulls the PLL back (ω_f peaked at
+  −200 and returned); and the level starts at 1 on entering RUN below ω_2 instead of fading in from 0 (during the
+  fade-in the error had also been rejected: `di_min` is now per volt of the actual amplitude, A/V).
+- Sim (`tests/sim/src/test_hfi_cycle.c`, salient FIT1036 plant, 2 mA noise per phase, V_h 2 V, ω_1/ω_2/ω_off
+  100/200/300 rad/s el, fade 20 ms, PLL 150 Hz): RUN at standstill from 40°/−69° locks to 0.48°/0.20° (max 1.7° over
+  the next 50 ms), from 143°/−166° onto −d (the polarity ambiguity, Z3.3), rotor moves < 0.1° el. Clamped rotor,
+  i_q +0.4/+0.8/−0.8 A: angle error +4.0/+7.6/−6.7° el (cross-saturation; analytic +7.1° at 0.8 A, bench +7.4°).
+  Torque mode (i_q ±0.03 A, free rotor): standstill → +600 rad/s el (injection fades out) → through zero → −600,
+  max angle error 1.86° (HF-only 1.86°, blend 1.42°, EMF-only 0.59°). v1 start (align, I/f) with HFI configured:
+  handover above ω_off, no injection, speed reached.
+

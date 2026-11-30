@@ -625,6 +625,77 @@ ZTEST(foc_nonfinite, test_pll_step_err)
 	}
 }
 
+ZTEST(foc_nonfinite, test_pll_step_mix)
+{
+	struct foc_pll p;
+	const float w[] = {0.0f, 0.5f, 1.0f};
+
+	foc_pll_init(&p, foc_gains_pll(150.0f), 50e-6f, 3000.0f, 0.1f);
+	foc_pll_reset(&p, 0.5f, 300.0f);
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (size_t j = 0; j < N_BAD; j++) {
+			for (size_t k = 0; k < ARRAY_SIZE(w); k++) {
+				foc_pll_step_mix(&p, (struct foc_ab){bad[i], bad[j]}, 0.1f, 0.3f,
+						 w[k]);
+				zassert_true(pll_ok(&p));
+				foc_pll_step_mix(&p, (struct foc_ab){-1.0f, 5.0f}, bad[i], bad[j],
+						 w[k]);
+				zassert_true(pll_ok(&p));
+			}
+			foc_pll_step_mix(&p, (struct foc_ab){-1.0f, 5.0f}, 0.1f, 0.3f, bad[i]);
+			zassert_true(pll_ok(&p), "w %e", (double)bad[i]);
+			foc_pll_step_mix(&p, (struct foc_ab){bad[i], bad[j]}, bad[i], bad[j],
+					 bad[i]);
+			zassert_true(pll_ok(&p));
+		}
+	}
+	/* NaN weight or external error: EMF only, as foc_pll_step(). */
+	struct foc_pll q;
+
+	foc_pll_init(&p, foc_gains_pll(150.0f), 50e-6f, 3000.0f, 0.1f);
+	foc_pll_reset(&p, 0.5f, 300.0f);
+	q = p;
+	foc_pll_step(&p, (struct foc_ab){-1.0f, 5.0f});
+	foc_pll_step_mix(&q, (struct foc_ab){-1.0f, 5.0f}, NAN, 0.3f, 1.0f);
+	zassert_equal(p.omega, q.omega);
+	zassert_equal(p.err, q.err);
+}
+
+ZTEST(foc_nonfinite, test_current_step_ab)
+{
+	struct foc_current c;
+
+	foc_current_init(&c, foc_gains_current(3.6f, 1.5e-3f, 500.0f), 50e-6f, 0.95f, 75e-6f);
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (size_t j = 0; j < N_BAD; j++) {
+			struct foc_ab v =
+				foc_current_step_ab(&c, (struct foc_ab){bad[i], bad[j]}, 10.0f,
+						    0.3f, 100.0f, (struct foc_dq){1.0f, 0.5f});
+
+			zassert_true(in_range(v.alpha, -10.0f, 10.0f) &&
+				     in_range(v.beta, -10.0f, 10.0f));
+			v = foc_current_step_ab(&c, (struct foc_ab){0.1f, 0.2f}, bad[i], bad[j],
+						bad[i], (struct foc_dq){bad[j], bad[i]});
+			zassert_true(isfinite(v.alpha) && isfinite(v.beta), "x %e y %e",
+				     (double)bad[i], (double)bad[j]);
+			zassert_true(v.alpha * v.alpha + v.beta * v.beta <=
+						     fmaxf(bad[i], 0.0f) * fmaxf(bad[i], 0.0f) *
+							     1.0001f ||
+					     !(bad[i] <= 1e18f),
+				     "vmax %e", (double)bad[i]);
+			zassert_true(in_range(c.sc_v.sin, -1.0f, 1.0f) &&
+				     in_range(c.sc_v.cos, -1.0f, 1.0f));
+		}
+	}
+	/* NaN limit: no voltage. */
+	foc_current_reset(&c);
+	struct foc_ab v = foc_current_step_ab(&c, (struct foc_ab){0.0f, 0.0f}, NAN, 0.3f, 0.0f,
+					      (struct foc_dq){1.0f, 0.5f});
+
+	zassert_equal(v.alpha, 0.0f);
+	zassert_equal(v.beta, 0.0f);
+}
+
 static bool hfi_ok(const struct foc_hfi *h)
 {
 	bool ok = h->delay <= FOC_DUTY_DELAY_MAX && isfinite(h->k_eps) &&
@@ -741,6 +812,20 @@ static const struct foc_cycle_cfg cyc_cfg = {
 	.vbus_max = 30.0f,
 };
 
+/* With HF injection: same plus hfi_*. */
+static struct foc_cycle_cfg cyc_cfg_hfi(void)
+{
+	struct foc_cycle_cfg c = cyc_cfg;
+
+	c.hfi_vh = 2.0f;
+	c.hfi_ks = 0.26f;
+	c.hfi_w_lo = 100.0f;
+	c.hfi_w_hi = 200.0f;
+	c.hfi_w_off = 300.0f;
+	c.hfi_t_fade = 0.02f;
+	return c;
+}
+
 /* Float fields of foc_cycle_cfg, by offset. */
 static const size_t cyc_fields[] = {
 	offsetof(struct foc_cycle_cfg, ts),
@@ -758,7 +843,22 @@ static const size_t cyc_fields[] = {
 	offsetof(struct foc_cycle_cfg, vbus_max),
 	offsetof(struct foc_cycle_cfg, bw_omega_hz),
 	offsetof(struct foc_cycle_cfg, omega_avg_angle),
+	offsetof(struct foc_cycle_cfg, hfi_vh),
+	offsetof(struct foc_cycle_cfg, hfi_ks),
+	offsetof(struct foc_cycle_cfg, hfi_w_lo),
+	offsetof(struct foc_cycle_cfg, hfi_w_hi),
+	offsetof(struct foc_cycle_cfg, hfi_w_off),
+	offsetof(struct foc_cycle_cfg, hfi_t_fade),
 };
+
+static bool cycle_hfi_ok(const struct foc_cycle *c)
+{
+	return in_range(c->hfi_level, 0.0f, 1.0f) && in_range(c->hfi_s, 0.0f, 1.0f) &&
+	       in_range(c->hfi_w, 0.0f, 1.0f) && in_range(c->hfi_eps, -1.0f, 1.0f) &&
+	       in_range(c->hfi_vh, 0.0f, FLT_MAX) && in_range(c->hfi_k_fade, 0.0f, 1.0f) &&
+	       in_range(c->hfi_w_lo, 0.0f, FLT_MAX) && c->hfi_w_hi >= c->hfi_w_lo &&
+	       c->hfi_w_off >= c->hfi_w_hi && isfinite(c->hfi_w_off);
+}
 
 static void set_field(void *cfg, size_t off, float x)
 {
@@ -796,22 +896,25 @@ static void cycle_drive(struct foc_cycle *c, const char *what, double x)
 			struct foc_abc d = foc_cycle_step(
 				c, &cmds[k], (struct foc_abc){0.5f, -0.2f, -0.3f}, 24.0f, &st);
 
-			zassert_true(duty_ok(d) && status_ok(&st), "%s %e cmd %zu", what, x, k);
+			zassert_true(duty_ok(d) && status_ok(&st) && cycle_hfi_ok(c),
+				     "%s %e cmd %zu", what, x, k);
 		}
 	}
 }
 
-/* Each float setting bad in turn, then all at once. */
+/* Each float setting bad in turn, then all at once; without and with HF injection. */
 ZTEST(foc_nonfinite, test_cycle_init)
 {
-	for (size_t i = 0; i < N_BAD; i++) {
+	const struct foc_cycle_cfg base[] = {cyc_cfg, cyc_cfg_hfi()};
+
+	for (size_t i = 0; i < N_BAD * ARRAY_SIZE(base); i++) {
 		for (size_t k = 0; k <= ARRAY_SIZE(cyc_fields); k++) {
-			struct foc_cycle_cfg cfg = cyc_cfg;
+			struct foc_cycle_cfg cfg = base[i / N_BAD];
 			struct foc_cycle c;
 
 			for (size_t n = 0; n < ARRAY_SIZE(cyc_fields); n++) {
 				if (n == k || k == ARRAY_SIZE(cyc_fields)) {
-					set_field(&cfg, cyc_fields[n], bad[i]);
+					set_field(&cfg, cyc_fields[n], bad[i % N_BAD]);
 				}
 			}
 			cfg.delay = (k == ARRAY_SIZE(cyc_fields)) ? UINT_MAX : cfg.delay;
@@ -821,7 +924,7 @@ ZTEST(foc_nonfinite, test_cycle_init)
 					     in_range(c.vbus_max, 0.0f, FLT_MAX) &&
 					     in_range(c.w_max, 0.0f, FLT_MAX) &&
 					     in_range(c.ts, 0.0f, FLT_MAX),
-				     "x %e field %zu", (double)bad[i], k);
+				     "x %e field %zu", (double)bad[i % N_BAD], k);
 			cycle_drive(&c, "field", (double)k);
 		}
 	}
@@ -831,9 +934,10 @@ ZTEST(foc_nonfinite, test_cycle_init)
 ZTEST(foc_nonfinite, test_cycle_step)
 {
 	const enum foc_state states[] = {FOC_STATE_ALIGN, FOC_STATE_IF, FOC_STATE_RUN};
+	const struct foc_cycle_cfg base[] = {cyc_cfg, cyc_cfg_hfi()};
 
-	for (size_t i = 0; i < N_BAD; i++) {
-		float x = bad[i];
+	for (size_t m = 0; m < N_BAD * ARRAY_SIZE(base); m++) {
+		float x = bad[m % N_BAD];
 
 		for (size_t s = 0; s < ARRAY_SIZE(states); s++) {
 			for (int k = 0; k <= 7; k++) {
@@ -845,7 +949,7 @@ ZTEST(foc_nonfinite, test_cycle_step)
 				struct foc_cycle c;
 				struct foc_status st;
 
-				foc_cycle_init(&c, &cyc_cfg);
+				foc_cycle_init(&c, &base[m / N_BAD]);
 				(void)foc_cycle_step(&c, &cmd, i, vbus, &st);
 				i.a = (k == 0 || k == 7) ? x : i.a;
 				i.b = (k == 1 || k == 7) ? x : i.b;
@@ -857,9 +961,9 @@ ZTEST(foc_nonfinite, test_cycle_step)
 				for (int n = 0; n < 5; n++) {
 					struct foc_abc d = foc_cycle_step(&c, &cmd, i, vbus, &st);
 
-					zassert_true(duty_ok(d) && status_ok(&st),
-						     "x %e state %d input %d", (double)x, states[s],
-						     k);
+					zassert_true(
+						duty_ok(d) && status_ok(&st) && cycle_hfi_ok(&c),
+						"x %e state %d input %d", (double)x, states[s], k);
 				}
 				/* A non-finite measurement always trips. */
 				if (k <= 3 && !isfinite(x)) {

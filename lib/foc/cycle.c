@@ -14,6 +14,26 @@ static float pos_or_zero(float x)
 	return (x > 0.0f && x <= FLT_MAX) ? x : 0.0f;
 }
 
+/* Injection settings; leaves hfi_on 0 if the amplitude or the saliency is unusable. */
+static void hfi_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
+{
+	float vh = pos_or_zero(cfg->hfi_vh);
+	/* Along-axis response per volt at 90 deg error is ts / L_q; accept from a quarter of it. */
+	float ls = pos_or_zero(cfg->ls);
+	float di_min = (ls > 0.0f) ? 0.25f * c->ts / (ls * (1.0f + fabsf(cfg->hfi_ks))) : 0.0f;
+
+	foc_hfi_init(&c->hfi, cfg->hfi_ks, cfg->delay, foc_sanitizef(di_min, FLT_MAX));
+	c->hfi_on = (vh > 0.0f && c->hfi.k_eps != 0.0f) ? 1U : 0U;
+	c->hfi_vh = vh;
+	c->hfi_w_lo = pos_or_zero(cfg->hfi_w_lo);
+	c->hfi_w_hi = fmaxf(pos_or_zero(cfg->hfi_w_hi), c->hfi_w_lo);
+	c->hfi_w_off = fmaxf(pos_or_zero(cfg->hfi_w_off), c->hfi_w_hi);
+
+	float t = pos_or_zero(cfg->hfi_t_fade);
+
+	c->hfi_k_fade = (t > c->ts) ? c->ts / t : 1.0f;
+}
+
 void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 {
 	float ts = pos_or_zero(cfg->ts);
@@ -40,6 +60,7 @@ void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 	c->k_omega = (bw > 0.0f) ? foc_clampf(1.0f - expf(-FOC_2PI_F * bw * ts), 0.0f, 1.0f) : 1.0f;
 	c->avg_angle = fminf(pos_or_zero(cfg->omega_avg_angle), FOC_OMEGA_AVG_ANGLE_MAX);
 	foc_duty_hist_init(&c->hist, cfg->delay);
+	hfi_init(c, cfg);
 	c->state = FOC_STATE_STOP;
 }
 
@@ -72,6 +93,13 @@ static void reset(struct foc_cycle *c)
 		c->th_hist[k] = 0.0f;
 	}
 	c->th_k = 0U;
+	foc_hfi_reset(&c->hfi);
+	c->hfi_req = 0U;
+	c->hfi_run = 0U;
+	c->hfi_level = 0.0f;
+	c->hfi_s = 0.0f;
+	c->hfi_w = 0.0f;
+	c->hfi_eps = 0.0f;
 }
 
 #define TH_N (FOC_OMEGA_AVG_MAX + 2U)
@@ -154,6 +182,115 @@ static void fill_status(const struct foc_cycle *c, struct foc_status *st, float 
 	st->seq = c->seq;
 }
 
+/* Speed part of the HF weight: 1 below w_lo, 0 above w_hi. */
+static float hfi_speed_weight(const struct foc_cycle *c)
+{
+	float span = c->hfi_w_hi - c->hfi_w_lo;
+	float w = fabsf(c->omega_f);
+	float k = (span > 0.0f) ? (c->hfi_w_hi - w) / span : ((w < c->hfi_w_hi) ? 1.0f : 0.0f);
+
+	return foc_clampf(k, 0.0f, 1.0f);
+}
+
+/* Move x towards target by at most step. */
+static float ramp(float x, float target, float step)
+{
+	return foc_clampf(target, x - step, x + step);
+}
+
+/*
+ * Injection level and the speed part of the HF weight for the next cycle,
+ * from |omega_f|; \p entered: first cycle of RUN (start without fading).
+ */
+static void hfi_schedule(struct foc_cycle *c, bool run, bool entered)
+{
+	float w = fabsf(c->omega_f);
+
+	if (!run) {
+		c->hfi_req = 0U;
+		c->hfi_level = 0.0f;
+		c->hfi_s = 0.0f;
+		return;
+	}
+	if (w < c->hfi_w_hi) {
+		c->hfi_req = 1U;
+	} else if (w > c->hfi_w_off) {
+		c->hfi_req = 0U;
+	}
+
+	float lvl = (c->hfi_req != 0U) ? 1.0f : 0.0f;
+	float s = hfi_speed_weight(c);
+
+	if (entered) {
+		c->hfi_level = lvl;
+		c->hfi_s = s;
+	} else {
+		c->hfi_level = ramp(c->hfi_level, lvl, c->hfi_k_fade);
+		c->hfi_s = ramp(c->hfi_s, s, c->hfi_k_fade);
+	}
+}
+
+/*
+ * The active-state part of foc_cycle_step() with HF injection configured.
+ * Outside RUN the level is 0: no injection, the split passes the samples
+ * through and the PLL runs on the EMF only, as in the v1 path.
+ */
+static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, struct foc_abc i_abc,
+			       float vbus)
+{
+	bool run = (c->state == FOC_STATE_RUN);
+	bool entered = run && !c->hfi_run;
+	float w_f = foc_sanitizef(cmd->w_forced, c->w_max);
+	struct foc_hfi_split r = foc_hfi_split(&c->hfi, foc_clarke(i_abc));
+	struct foc_ab v = foc_duty_to_ab(foc_duty_hist_applied(&c->hist), vbus);
+	struct foc_ab u = foc_hfi_applied(&c->hfi);
+
+	/* Observer on the fundamental: applied voltage minus the injection. */
+	v.alpha -= u.alpha;
+	v.beta -= u.beta;
+
+	struct foc_ab e = foc_obs_step(&c->obs, r.fund, v, c->pll.omega);
+
+	c->theta_f = foc_wrap_pi(c->theta_f + w_f * c->ts);
+	c->hfi_w = 0.0f;
+	if (run || cmd->pll_hold == 0U) {
+		float eps = 0.0f;
+
+		if (r.hf_valid != 0U && run) {
+			eps = foc_hfi_error(&c->hfi, r.hf);
+			c->hfi_eps = eps;
+			c->hfi_w = fminf(c->hfi_s, c->hfi_level);
+		}
+		foc_pll_step_mix(&c->pll, e, eps, foc_hfi_axis(&c->hfi), c->hfi_w);
+	} else {
+		foc_pll_reset(&c->pll, c->theta_f, w_f);
+	}
+	c->omega_f += c->k_omega * (omega_avg(c) - c->omega_f);
+	hfi_schedule(c, run, entered);
+	c->hfi_run = run ? 1U : 0U;
+
+	if (run) {
+		c->theta_f = c->pll.theta;
+	}
+	float theta = run ? c->pll.theta : c->theta_f;
+	float omega = run ? c->pll.omega : w_f;
+	struct foc_dq ref = {
+		.d = foc_sanitizef(cmd->i_ref.d, c->i_trip),
+		.q = foc_sanitizef(cmd->i_ref.q, c->i_trip),
+	};
+	float vh = c->hfi_level * c->hfi_vh;
+	float vmax = foc_svpwm_vmax(vbus, c->cur.max_duty) - vh;
+	struct foc_ab vc = foc_current_step_ab(&c->cur, r.fund, vmax, theta, omega, ref);
+	/* Along the advanced d axis of the voltage written now. */
+	struct foc_ab vi = foc_hfi_inject(&c->hfi, c->cur.theta_v, c->cur.sc_v, vh);
+	struct foc_abc duty =
+		foc_svpwm((struct foc_ab){.alpha = vc.alpha + vi.alpha, .beta = vc.beta + vi.beta},
+			  vbus, c->cur.max_duty);
+
+	foc_duty_hist_push(&c->hist, duty);
+	return duty;
+}
+
 struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, struct foc_abc i_abc,
 			      float vbus, struct foc_status *st)
 {
@@ -182,6 +319,12 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 		c->cur.v = (struct foc_dq){0};
 		fill_status(c, st, vbus);
 		return zero;
+	}
+
+	if (c->hfi_on != 0U) {
+		duty = step_hfi(c, cmd, i_abc, vbus);
+		fill_status(c, st, vbus);
+		return duty;
 	}
 
 	float w_f = foc_sanitizef(cmd->w_forced, c->w_max);

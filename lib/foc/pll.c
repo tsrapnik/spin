@@ -42,10 +42,14 @@ void foc_pll_reset(struct foc_pll *p, float theta, float omega)
 	p->e_prev = (struct foc_dq){0};
 }
 
-void foc_pll_step(struct foc_pll *p, struct foc_ab e)
+static void advance(struct foc_pll *p)
 {
 	p->theta = foc_wrap_pi(p->theta + p->omega * p->ts);
+}
 
+/* EMF angle error in [-1, 1] and frequency-aid error; updates e_prev. */
+static float emf_error(struct foc_pll *p, struct foc_ab e, float *f_err)
+{
 	/* EMF in the estimated rotor frame: e_d ~ -|e| sin(theta - theta_hat) sign(omega). */
 	struct foc_dq e_dq = foc_park(e, foc_sincos(p->theta));
 	float inv = 1.0f / fmaxf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), p->e_min);
@@ -55,30 +59,61 @@ void foc_pll_step(struct foc_pll *p, struct foc_ab e)
 	 * advanced by omega * ts: |e|^2 sin(dphi - omega ts) / ts ~ the speed
 	 * error, whatever the angle error. Falls off with |e|^2 below e_min.
 	 */
-	float f_err = (p->e_prev.d * e_dq.q - p->e_prev.q * e_dq.d) * (inv * inv * p->inv_ts);
+	*f_err = (p->e_prev.d * e_dq.q - p->e_prev.q * e_dq.d) * (inv * inv * p->inv_ts);
 
 	/*
 	 * Direction from the integrator, not omega: Kp * err can flip the sign
 	 * of omega every step, which otherwise locks into a period-2 cycle.
 	 * Non-finite e (or |e| overflowing when squared) -> NaN -> 0.
 	 */
-	err = foc_sanitizef((p->pi.integ < 0.0f) ? -err : err, 1.0f);
 	p->e_prev = (struct foc_dq){.d = foc_sanitizef(e_dq.d, FLT_MAX),
 				    .q = foc_sanitizef(e_dq.q, FLT_MAX)};
+	return foc_sanitizef((p->pi.integ < 0.0f) ? -err : err, 1.0f);
+}
+
+/* External error against theta_ref, after the advance; NaN if not finite. */
+static float ext_error(const struct foc_pll *p, float err, float theta_ref)
+{
+	if (!isfinite(err) || !isfinite(theta_ref)) {
+		return NAN;
+	}
+	return err + foc_wrap_pi(theta_ref - p->theta);
+}
+
+void foc_pll_step(struct foc_pll *p, struct foc_ab e)
+{
+	float f_err;
+
+	advance(p);
+
+	float err = emf_error(p, e, &f_err);
+
 	close_loop(p, err, f_err);
 }
 
 void foc_pll_step_err(struct foc_pll *p, float err, float theta_ref)
 {
-	p->theta = foc_wrap_pi(p->theta + p->omega * p->ts);
+	advance(p);
 
-	/* NaN or Inf in either input -> NaN -> 0 (coast). */
-	float e = err + foc_wrap_pi(theta_ref - p->theta);
+	/* NaN or Inf in either input -> 0 (coast). */
+	float x = foc_sanitizef(ext_error(p, err, theta_ref), 1.0f);
 
-	if (!isfinite(err) || !isfinite(theta_ref)) {
-		e = 0.0f;
-	}
 	/* No EMF history for the frequency aid of the next foc_pll_step(). */
 	p->e_prev = (struct foc_dq){0};
-	close_loop(p, foc_sanitizef(e, 1.0f), 0.0f);
+	close_loop(p, x, 0.0f);
+}
+
+void foc_pll_step_mix(struct foc_pll *p, struct foc_ab e, float err, float theta_ref, float w)
+{
+	float f_err;
+
+	advance(p);
+
+	float e_err = emf_error(p, e, &f_err);
+	float x = ext_error(p, err, theta_ref);
+	/* NaN w -> 0; a non-finite external error -> EMF only. */
+	float k = (x == x) ? foc_clampf(foc_sanitizef(w, 1.0f), 0.0f, 1.0f) : 0.0f;
+
+	x = (k > 0.0f) ? foc_sanitizef(x, 1.0f) : 0.0f;
+	close_loop(p, foc_sanitizef(k * x + (1.0f - k) * e_err, 1.0f), (1.0f - k) * f_err);
 }

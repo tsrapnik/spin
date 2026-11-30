@@ -70,7 +70,7 @@ static float gauss(uint32_t *s)
 
 void drive_cycle(struct drive *d)
 {
-	if (d->k % d->div == 0U) {
+	if (!d->manual && d->k % d->div == 0U) {
 		d->cmd = *foc_seq_step(&d->s, &d->st);
 	}
 
