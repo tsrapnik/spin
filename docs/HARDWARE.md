@@ -31,7 +31,7 @@ Alternative control board: NUCLEO-C5A3ZG (Nucleo-144) connected with jumper wire
 | Flux linkage | **ψ ≈ 9.6 mWb**: back-EMF line-to-line 16 V pp at a 13 ms electrical period (hand-turned), so E_ph,peak = 8/√3 = 4.62 V at ωe = 2π/13 ms = 483 rad/s. Predicts ≈ 1260 rpm no-load at 24 V with SVPWM (DFRobot: 1100 rpm) | measured 2026-11-27 |
 | Kt | **≈ 0.16 Nm/A** (1.5·p·ψ, peak phase current) | from ψ |
 | Rotor inertia | **⚠ Estimate ≈ 6e-6 kg·m²** (≈ 30 g rotor ring at r ≈ 14 mm). Needed for the speed-PI gains (`inertia-nano-kg-m2`). Measure from a speed step at known iq: J = Kt·iq / (dω/dt) | estimate |
-| Encoder | AS5600, 12-bit absolute, I²C (optional; v1 is sensorless) | DFRobot |
+| Encoder | AS5600, 12-bit absolute, I²C (optional; v1 is sensorless). As received the magnet reads **too weak** (AGC 128, magnitude ≈ 1040; LOG.md, Z1.1 AS5600 reference): the upstream Zephyr driver refuses to read, raw reads work. Refitted without the spacers, chip ≈ 1 mm from the magnet and centred: status ok, magnitude ≈ 2100. Encoder error after centring ≈ 4° el at 2 per mechanical turn, corrected by `enc map` | DFRobot |
 
 Is it a PMSM? Probably yes. Check by spinning the rotor by hand and scoping one line-to-line voltage: a sinusoid means
 it behaves as a PMSM. A non-ideal back-EMF only adds torque ripple under FOC.

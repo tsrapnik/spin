@@ -88,6 +88,10 @@ Layers (see the module layout and power-stage API in `docs/DESIGN.md`):
    interrupt, `power_stage_stm32_timing()` / shell `ps timing` in motor_basic). The header is registered with
    `zephyr_syscall_header()` so the `__subsystem` API section gets generated (out-of-tree requirement).
 
+Bench sample `samples/hfi_bench` (v2, nucleo_c542rc): AS5600 reference encoder on I2C1 (`enc` shell commands) and a
+fixed-angle current hold in its own power-stage callback (`drive`), no `pmsm,motor` device. Bench only: the encoder
+never goes into the control loop.
+
 `zephyr/module.yml` registers the module (cmake, Kconfig, `dts_root`; bindings and
 `dts/bindings/vendor-prefixes.txt` with `pmsm`); `Kconfig` makes
 `CONFIG_PMSM_FOC` select `FPU` + `FPU_SHARING` (ISR and thread both use float; Zephyr defaults to

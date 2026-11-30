@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * NUCLEO-C542RC + X-NUCLEO-IHM16M1 + DFRobot FIT1036 with its AS5600
+ * (docs/HARDWARE.md). Same power stage as samples/motor_basic, but no
+ * pmsm,motor device: the sample drives the power stage itself.
+ */
+
+#include <pmsm/fit1036.dtsi>
+
+/* The board enables usart1 on PB14/PB15 (ENV/ENW) and spi1 on PA5..PA7. */
+&usart1 {
+	status = "disabled";
+};
+
+&spi1 {
+	status = "disabled";
+};
+
+/* AS5600 on PB6 SCL / PB7 SDA (Arduino D15/D14, CN10-3/5), 3V3. */
+&i2c1 {
+	clock-frequency = <I2C_BITRATE_FAST>;
+
+	enc: as5600@36 {
+		compatible = "ams,as5600";
+		reg = <0x36>;
+	};
+};
+
+&timers1 {
+	status = "okay";
+	/* Required by the timer binding; the power stage sets its own prescaler. */
+	st,prescaler = <0>;
+
+	ps: power-stage {
+		compatible = "pmsm,stm32-power-stage";
+		/* PB12 = CN10-16: STSPIN830 EN/FAULT (open drain, pulled up). */
+		pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10 &tim1_bkin_pb12
+			     &adc1_in1_pa1 &adc1_in7_pb1 &adc1_in6_pb0 &adc1_in0_pa0>;
+		pinctrl-names = "default";
+		enable-gpios = <&gpiob 13 GPIO_ACTIVE_HIGH>,
+			       <&gpiob 14 GPIO_ACTIVE_HIGH>,
+			       <&gpiob 15 GPIO_ACTIVE_HIGH>;
+		standby-gpios = <&gpioc 1 GPIO_ACTIVE_LOW>;
+		break-input = "active-low";
+		/* STSPIN830 break-before-make (docs/LOG.md, M5.2 dead time). */
+		dead-time-ns = <200>;
+		adc = <&adc1>;
+		adc-channels = <1 7 6 0>; /* I_U PA1, I_V PB1, I_W PB0, VBUS PA0 */
+		/* Inputs 6 and 7 default to PA6/PA7 on the C542. */
+		adc-pin-remap = "in6-to-pb0", "in7-to-pb1";
+		/* IHM16M1: 0.33 ohm shunts, gain 1.528, offset 1.558 V, VBUS 1/16. */
+		current-sense-micro-ohms = <330000>;
+		current-amp-gain-permille = <1528>;
+		current-offset-millivolts = <1558>;
+		vbus-gain-permille = <16000>;
+	};
+};

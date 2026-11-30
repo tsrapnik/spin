@@ -27,8 +27,9 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   (EMF model with 5th/7th terms) or angle correction from a measured EMF shape
 - Residual speed-estimate ripple (≈ 9 rpm sd at 400 rpm, LOG.md, 2·f_e ripple): the 24-slot line at
   24·f_m (≈ 2 % EMF ripple, constant with speed) needs a slot-harmonic term in the observer or a slower speed loop;
-  the exact-2·f_e line (falls with speed, cause open) needs a per-phase current-gain calibration and a d-current
-  step at constant speed to tell sensing from motor asymmetry
+  the exact-2·f_e line (falls with speed) is probably a detent torque of ≈ 8 mNm at 2 per electrical period, found at
+  standstill by `enc map` (LOG.md, Z1.1 AS5600 reference); confirm by its speed ripple ∝ 1/ω, then feed-forward it
+  in i_q (θ-indexed) if it matters
 - Measure the rotor inertia (HARDWARE.md) and retune the speed loop
 - ADC interrupt as zero-latency / `IRQ_DIRECT_CONNECT`: entry jitter 1.9–13.5 µs after the peak (kernel
   `irq_lock` sections and other interrupts), worst end 29 µs of 50 µs (M5.5). Needed before running two motors or a

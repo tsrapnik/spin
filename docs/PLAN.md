@@ -36,7 +36,7 @@ The v1 decisions in [DESIGN.md](DESIGN.md) stay binding except where a row below
 | Low/high-speed transition | PLL error = w·ε_HF + (1 − w)·ε_observer, w = 1 below ω_1, 0 above ω_2, linear between (DT, with hysteresis on the injection on/off); the injection fades out above ω_2 and back in below it. The observer runs all the time (as now) on the fundamental current and the fundamental voltage |
 | Compatibility | DT selects the zero-speed method per motor (`zero-speed = "hfi"`, default the v1 align + I/f). The v1 path stays tested and unchanged |
 | Load-dependent angle offset | Cross-saturation moves the HF saliency axis with i_q. Measured in Z1 against the encoder; if > the accuracy target, a compensation θ_c(i_q) (a few DT points, interpolated) is added in Z5 |
-| Reference sensor | Zephyr's upstream `ams,as5600` driver on I2C1 (PB6/PB7, HARDWARE.md), only in bench samples and hardware tests. Electrical offset from one align, logged with the trace |
+| Reference sensor | AS5600 on I2C1 (PB6/PB7, HARDWARE.md), only in bench samples and hardware tests. Raw RAW ANGLE reads (`samples/hfi_bench`, `enc_read()`), not the upstream driver's fetch (it refuses to read while the magnet status is weak). Electrical offset and the encoder error vs mechanical angle (harmonics 1–4 per turn) from `enc map` (120 held points per turn, both directions), not from one align, which is only good to ±5° el (LOG.md, Z1.1 AS5600 reference) |
 | Simulation | Plant gets L_d ≠ L_q, a d-axis saturation curve (polarity) and optional cross-saturation, with flux-linkage states so incremental and apparent inductances stay consistent; sim power stage gets ADC quantisation + seeded noise (deterministic). Parameters fitted to the Z1 measurement |
 | Budget | ISR < 50 % of the 20 kHz period stays the limit (v1: max 41 %). HFI adds one Park/inverse Park of Δi and a few multiply-adds; re-measured in Z5 |
 
@@ -94,8 +94,8 @@ Patents dates are estimates.
   insights log → `docs/LOG.md` (verbatim, with headings per entry); references across the repo point there; this plan
 
 ### Z1 Bench measurement and go/no-go (hardware)
-- [ ] Z1.1 AS5600 reference: `ams,as5600` on I2C1 in a bench sample (`samples/hfi_bench`, nucleo_c542rc); read rate and
-  latency; mechanical → electrical offset from one align; angle noise at standstill
+- [x] Z1.1 AS5600 reference: `ams,as5600` on I2C1 in a bench sample (`samples/hfi_bench`, nucleo_c542rc); read rate and
+  latency; mechanical → electrical offset (`enc map`, not one align); angle noise at standstill
 - [ ] Z1.2 HF response vs angle: pulsating ±V_h along a commanded αβ axis (fixed for many periods, current loop holding
   i = 0 or a d bias), Δi averaged per axis and logged with the encoder angle while the rotor is turned slowly by hand.
   Gives L_d, L_q, k_s (and its harmonics over one electrical turn), noise σ of Δi, and the V_h needed. Then with the

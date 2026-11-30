@@ -314,6 +314,26 @@ magnitude barely moved: an estimator artefact, not a speed oscillation.
 General lesson: **reproduce a hardware effect in the plant before fixing it**. The sim then proves the fix,
 keeps it from regressing, and shows its cost (here: the load-step test caught the extra delay).
 
+## Stage 11: reference encoder (v2, Z1.1)
+
+**Setup:** the AS5600 on the motor (I2C1, 3V3), `samples/hfi_bench`, motor connected, 24 V. The encoder is a
+reference for the bench, never in the loop.
+
+1. **Magnet and gap:** `enc watch` prints AGC, magnitude, its 2 s min..max and the status every 250 ms. Status must
+   be `ok` (not "too weak"); turn the rotor by hand: a magnitude swing of a few % or less means the chip is on the
+   axis. Here the stock spacers (≈ 2 mm) were too far; ≈ 1 mm gave status ok and magnitude ≈ 2100 (from ≈ 975),
+   centred to ≤ 1 % swing with the play of the mounting holes. The upstream Zephyr driver refuses to read while the
+   status is weak, so the sample reads RAW ANGLE directly.
+2. **Rate and noise:** `enc rate`, `enc noise` with the bridge off and with `drive hold 0 0` (PWM on, no current).
+   Here: 140 µs per read at 400 kHz; σ below one count (≤ 0.5° el even with the fastest filter), PWM adds nothing.
+3. **Offset:** not from one align. The rotor stops where the hold torque balances cogging and friction, a few
+   degrees off: three single aligns spread by 9° el. `enc map` holds 120 points per turn in both directions and
+   averages them: offset repeatable to 0.02° el, plus a correction for the encoder's own error (≈ 4° el at 2 per
+   turn here).
+4. **Run the map at two currents.** Encoder errors stay the same; anything mechanical (cogging, friction, detent
+   torque) doubles at half the current. Here it found a detent torque of 8 mNm at 2 per electrical period, the
+   likely cause of the 2·f_e speed ripple of stage 10, which a running-motor spectrum could not explain.
+
 ## Checklist for the next project
 
 | # | Stage | Power | Go/no-go |

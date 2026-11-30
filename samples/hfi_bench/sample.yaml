@@ -1,0 +1,15 @@
+sample:
+  name: HFI bench
+  description: AS5600 reference encoder and fixed-angle current hold for the v2 bench measurements (Z1)
+common:
+  tags:
+    - pmsm
+    - hfi
+tests:
+  pmsm.sample.hfi_bench:
+    # Hardware only; twister builds it.
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc

@@ -491,3 +491,66 @@ current phase's section; finished phases are history. Decisions that came out of
 ## v2: zero-speed operation (HF injection)
 
 Insights of the current phase ([PLAN.md](PLAN.md)) go here.
+
+#### Z1.1 AS5600 reference
+
+- 2026-11-30 (Z1.1, sample): `samples/hfi_bench` (nucleo_c542rc only, build-only in twister): AS5600 under I2C1 at
+  400 kHz (`CONFIG_I2C_STM32_V2_TIMING` computes the timing), same power-stage node as motor_basic but no
+  `pmsm,motor` device, because the motor API has no fixed-angle hold and Z1.2 needs to command the injection axis
+  itself. `drive.c` runs `foc_current` at a commanded angle and speed 0 in its own power-stage callback (500 Hz
+  bandwidth, hold ≤ 1 A, trip 2 A or break). `enc.c`: `enc_read()` reads RAW ANGLE in one 2-byte transaction; the
+  upstream driver reads STATUS and RAW ANGLE in two and leaves CONF alone (default slow filter 16×, 2.2 ms step
+  response per datasheet), so `enc filter` sets SF/FTH (volatile, nothing burned). `enc align` holds 0/90/180/270/0°
+  el and derives direction, step errors and the offset from the last point, so a start on the unstable point
+  doesn't matter. Hardware numbers (read rate, latency, noise with the bridge off/on, offset) still to measure.
+- 2026-11-30 (Z1.1, hardware): AS5600 on the FIT1036 as received, 3V3, I2C1 at 400 kHz, 24.2 V bus. STATUS reports
+  the magnet **too weak** (ML set, AGC 128 = top of the 3.3 V range, magnitude ≈ 1040). Nothing specific found for
+  the FIT1036; the usual fixes are a smaller air gap or a stronger diametric magnet. The upstream `ams,as5600` driver
+  rejects every fetch while ML is set (−ENODATA, "Magnet too weak"), so it is unusable on this motor; `enc_read()`
+  reads RAW ANGLE directly and works. Raw read 137/140/144 µs min/mean/max (7.1 k reads/s). Standstill noise from 2000 reads: slow filter 16× σ 0.083
+  counts (0.08° el) with the bridge off, 0.097 with PWM on at i = 0; 2× filter (0.286 ms) σ 0.50 / 0.51 counts
+  (0.48 / 0.49° el). PWM does not couple into the encoder; even 2× is ~10× below the 5° el criterion.
+  `enc align` (0/90/180/270/0° el, 0.5 s each): direction + (counts rise with the field angle). Offsets from three
+  runs, each one electrical turn further along the shaft: 40.5° (0.5 A), 36.3° (1 A), 29.6° (0.5 A); step errors
+  −9…+9° el at 0.5 A, −7…+4.5° at 1 A; the two 0° points of one run differ by −4…+7° el. After release the rotor
+  moves up to 40° el into a cogging detent. The spread of the offset along the shaft (≈ 11° el = 1° mech)
+  points to an encoder error that depends on the mechanical angle (weak/off-centre magnet), multiplied by the 11
+  pole pairs, on top of cogging and friction at the align points. A single-point offset is therefore good to about
+  ±6° el only. Hold voltage at 0.5 A: v_d 1.39 V → 2.78 Ω (model R 2.53 Ω incl. bridge; the difference includes the
+  dead-time voltage error, not separated).
+- 2026-11-30 (Z1.1, sensor board refitted): the original spacers put the chip ≈ 2 mm from the magnet ("too weak");
+  at ≈ 1 mm (spacers removed, board held closer) STATUS is ok, magnitude 2090–2120 (was ≈ 975), AGC 124. Centred
+  with `enc watch` (new: AGC, magnitude, its min..max over 2 s, status every 250 ms) to ≤ 1 % magnitude swing over a
+  hand-turned revolution. Earlier the magnet had been touched with a phone-case magnet (to find north); NdFeB is
+  unlikely to be demagnetised by that, but it can pull a glued magnet out of its seat: check the seat if the field
+  drops again. Noise σ 0.26 counts (16×) / 0.48 (2×), quantisation level as before. `enc align` 0.5 / 1 / 0.5 A:
+  offsets 34.3 / 25.2 / 29.7° el (spread 9°, before 11°), step errors −9…+9.6° el, 0/0 point mismatch −4.5…+6.2°.
+  Centring the sensor hardly changed the spread, so the align itself is the limit: the rotor stops where the hold
+  torque (1.5·p·ψ·I = 79 mNm peak at 0.5 A) balances cogging (24N22P: 264 periods per turn = 15° el) and bearing
+  friction, a few degrees off the commanded angle; consistent with the smaller errors at 1 A. A single align gives the
+  offset to about ±5° el; averaging many points over a turn in both directions should cancel cogging and friction.
+- 2026-11-30 (Z1.1, map): `enc map [mA [settle ms]]` holds the current at 120 points per mechanical turn (33° el
+  steps; 120 is no divisor of the 264 cogging periods per turn, so cogging averages out of the offset and lands in
+  bin 24), each approached in ≤ 3° steps from the same side, forward then backward, 32 reads per point after 250 ms.
+  Error e = encoder − commanded angle (el). The forward/backward mean cancels friction, its mean is the offset, its
+  harmonics 1–4 per mechanical turn (vs the encoder's own angle) become the correction in `enc_theta_el()`. On-target
+  analysis checked against numpy on the raw points. Results at 1 A / 0.5 A (bins = cycles per mechanical turn, el
+  degrees; stiffness of the hold 1.5·p·ψ·I = 158 / 79 mNm per rad el):
+
+  | Term | 1 A | 0.5 A | Reading |
+  |---|---|---|---|
+  | Offset | 29.19° | 29.17° | repeatable to 0.02°, no constant torque |
+  | Friction (half the fwd/bwd difference) | 0.78° | 1.51° | ∝ 1/I: 2.1 mNm bearing friction |
+  | Bin 2 (encoder) | 3.86° | 4.29° | same phase, nearly current-independent: encoder error (magnet tilt or field shape) |
+  | Bin 1 (encoder) | 0.46° | 0.57° | centring is good |
+  | Bin 22 = 2 per electrical period | 2.90° | 5.77° | same phase, ∝ 1/I: a torque of 8.0 mNm |
+  | Bin 24 (cogging 264 alias, or the 24 slots) | 1.81° | 3.30° | ∝ 1/I: ≈ 5 mNm |
+  | Bin 44 = 4 per electrical period | 0.62° | 1.43° | ∝ 1/I: ≈ 1.8 mNm |
+  | Residual rms after offset + correction + bin 24 | 2.31° | 4.65° | mostly bin 22 (mechanical, so not corrected) |
+
+  The 2-per-electrical-period line is a real detent torque (scales as 1/I at the same phase; a current-gain mismatch
+  would give a current-independent angle error, reluctance torque would grow with I). It is the likely cause of the
+  open exact-2·f_e speed ripple (LOG.md, 2·f_e ripple): a fixed torque ripple filtered by the inertia falls with speed.
+  The bin-2 encoder value still holds ≈ 0.4° of a 1/I part; extrapolating both maps to infinite current
+  (2·X(1 A) − X(0.5 A)) would remove it, not needed at this size. Offset and correction live in RAM: rerun `enc map`
+  after each reset (≈ 70 s), or store them once Z1.2 needs them on every boot.
