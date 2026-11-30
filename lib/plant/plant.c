@@ -9,22 +9,35 @@
 #define SQRT3_D   1.73205080756887729353
 #define ZERO_DUTY ((struct foc_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f})
 
-/* Time derivative of the state vector x = (id, iq, wm, theta_e). */
+/*
+ * Time derivative of the state vector x = (md, mq, wm, theta_e), md and mq
+ * the current-dependent flux linkages (lambda minus the PM part).
+ */
 struct plant_dx {
-	double id, iq, wm, theta_e;
+	double md, mq, wm, theta_e;
 };
+
+/* Newton iterations of plant_current(): converges in 2..4 for any sane state. */
+#define CURRENT_ITER_MAX 20
+#define CURRENT_TOL      1e-13
 
 int plant_init(struct plant *p, const struct plant_params *prm)
 {
 	if (!(prm->rs > 0.0f && prm->ls > 0.0f && prm->j > 0.0f && prm->ts > 0.0f &&
 	      prm->psi >= 0.0f && isfinite(prm->psi5) && isfinite(prm->psi7) && prm->b >= 0.0f &&
-	      prm->pole_pairs > 0U && prm->duty_delay <= PLANT_DUTY_DELAY_MAX)) {
+	      prm->ld >= 0.0f && prm->lq >= 0.0f && isfinite(prm->ld) && isfinite(prm->lq) &&
+	      isfinite(prm->dsat) && isfinite(prm->cross) && prm->pole_pairs > 0U &&
+	      prm->duty_delay <= PLANT_DUTY_DELAY_MAX)) {
 		return -1;
 	}
 
 	*p = (struct plant){
 		.rs = (double)prm->rs,
 		.ls = (double)prm->ls,
+		.ld = (double)(prm->ld > 0.0f ? prm->ld : prm->ls),
+		.lq = (double)(prm->lq > 0.0f ? prm->lq : prm->ls),
+		.dsat = (double)prm->dsat,
+		.cross = (double)prm->cross,
 		.psi = (double)prm->psi,
 		.psi5 = (double)prm->psi5,
 		.psi7 = (double)prm->psi7,
@@ -57,13 +70,56 @@ static void emf_per_w(const struct plant *p, double th, double *kd, double *kq)
 	*kq = p->psi + (7.0 * p->psi7 - 5.0 * p->psi5) * c6;
 }
 
-/* Electromagnetic torque: power e . i over the mechanical speed. */
+/* (1 - exp(-c i)) / c, i for c = 0: the d flux per L_d0. */
+static double fsat(double c, double i)
+{
+	return (c == 0.0) ? i : -expm1(-c * i) / c;
+}
+
+/* q inductance at id, kept positive for absurd id (fault tests). */
+static double lq_at(const struct plant *p, double id)
+{
+	return fmax(p->lq - p->cross * id, 0.1 * p->lq);
+}
+
+void plant_flux(const struct plant *p, double id, double iq, double *md, double *mq)
+{
+	*md = p->ld * fsat(p->dsat, id) - 0.5 * p->cross * iq * iq;
+	*mq = lq_at(p, id) * iq;
+}
+
+void plant_current(const struct plant *p, double md, double mq, double *id, double *iq)
+{
+	double x = *id;
+
+	/* g(id) = md(id, iq(id)) - md = 0 with iq = mq / lq(id). */
+	for (int n = 0; n < CURRENT_ITER_MAX; n++) {
+		double l = lq_at(p, x);
+		double q = mq / l;
+		double g = p->ld * fsat(p->dsat, x) - 0.5 * p->cross * q * q - md;
+		double dg = p->ld * exp(-p->dsat * x) - p->cross * p->cross * mq * mq / (l * l * l);
+		double dx = g / dg;
+
+		x -= dx;
+		if (!(fabs(dx) > CURRENT_TOL * (1.0 + fabs(x)))) {
+			break;
+		}
+	}
+	*id = x;
+	*iq = mq / lq_at(p, x);
+}
+
+/*
+ * Electromagnetic torque from the co-energy: saliency part md iq - mq id
+ * plus the PM part (power e . i over the speed).
+ */
 static double torque(const struct plant *p, double id, double iq, double th)
 {
-	double kd, kq;
+	double kd, kq, md, mq;
 
 	emf_per_w(p, th, &kd, &kq);
-	return 1.5 * p->pp * (kd * id + kq * iq);
+	plant_flux(p, id, iq, &md, &mq);
+	return 1.5 * p->pp * (md * iq - mq * id + kd * id + kq * iq);
 }
 
 double plant_torque(const struct plant *p)
@@ -101,22 +157,26 @@ static double load(const struct plant *p, double wm)
 	return p->b * wm + p->t_fric * tanh(wm / PLANT_FRIC_W_EPS) + p->t_load;
 }
 
-static struct plant_dx deriv(const struct plant *p, double id, double iq, double wm, double th,
-			     double valpha, double vbeta)
+/*
+ * Derivative at the state (md, mq, wm, th). *id, *iq: the currents of this
+ * state, found from the fluxes starting at the values passed in.
+ */
+static struct plant_dx deriv(const struct plant *p, double md, double mq, double wm, double th,
+			     double valpha, double vbeta, double *id, double *iq)
 {
 	double s = sin(th);
 	double c = cos(th);
 	double vd = valpha * c + vbeta * s;
 	double vq = vbeta * c - valpha * s;
 	double we = p->pp * wm;
-	double te = torque(p, id, iq, th);
 	double kd, kq;
 
+	plant_current(p, md, mq, id, iq);
 	emf_per_w(p, th, &kd, &kq);
 	return (struct plant_dx){
-		.id = (vd - p->rs * id + we * p->ls * iq - we * kd) / p->ls,
-		.iq = (vq - p->rs * iq - we * p->ls * id - we * kq) / p->ls,
-		.wm = (te - load(p, wm)) / p->j,
+		.md = vd - p->rs * *id + we * mq - we * kd,
+		.mq = vq - p->rs * *iq - we * md - we * kq,
+		.wm = (torque(p, *id, *iq, th) - load(p, wm)) / p->j,
 		.theta_e = we,
 	};
 }
@@ -141,20 +201,26 @@ void plant_step(struct plant *p, struct foc_abc duty)
 
 	p->va = (struct foc_ab){.alpha = (float)valpha, .beta = (float)vbeta};
 
-	for (unsigned int i = 0; i < p->substeps; i++) {
-		double x0 = p->id, x1 = p->iq, x2 = p->wm, x3 = p->theta_e;
-		struct plant_dx k1 = deriv(p, x0, x1, x2, x3, valpha, vbeta);
-		struct plant_dx k2 =
-			deriv(p, x0 + 0.5 * h * k1.id, x1 + 0.5 * h * k1.iq, x2 + 0.5 * h * k1.wm,
-			      x3 + 0.5 * h * k1.theta_e, valpha, vbeta);
-		struct plant_dx k3 =
-			deriv(p, x0 + 0.5 * h * k2.id, x1 + 0.5 * h * k2.iq, x2 + 0.5 * h * k2.wm,
-			      x3 + 0.5 * h * k2.theta_e, valpha, vbeta);
-		struct plant_dx k4 = deriv(p, x0 + h * k3.id, x1 + h * k3.iq, x2 + h * k3.wm,
-					   x3 + h * k3.theta_e, valpha, vbeta);
+	/* Integrate the fluxes; the currents (the public state) follow from them. */
+	double x0, x1;
 
-		p->id = x0 + h / 6.0 * (k1.id + 2.0 * k2.id + 2.0 * k3.id + k4.id);
-		p->iq = x1 + h / 6.0 * (k1.iq + 2.0 * k2.iq + 2.0 * k3.iq + k4.iq);
+	plant_flux(p, p->id, p->iq, &x0, &x1);
+	for (unsigned int i = 0; i < p->substeps; i++) {
+		double x2 = p->wm, x3 = p->theta_e;
+		double id = p->id, iq = p->iq;
+		struct plant_dx k1 = deriv(p, x0, x1, x2, x3, valpha, vbeta, &id, &iq);
+		struct plant_dx k2 =
+			deriv(p, x0 + 0.5 * h * k1.md, x1 + 0.5 * h * k1.mq, x2 + 0.5 * h * k1.wm,
+			      x3 + 0.5 * h * k1.theta_e, valpha, vbeta, &id, &iq);
+		struct plant_dx k3 =
+			deriv(p, x0 + 0.5 * h * k2.md, x1 + 0.5 * h * k2.mq, x2 + 0.5 * h * k2.wm,
+			      x3 + 0.5 * h * k2.theta_e, valpha, vbeta, &id, &iq);
+		struct plant_dx k4 = deriv(p, x0 + h * k3.md, x1 + h * k3.mq, x2 + h * k3.wm,
+					   x3 + h * k3.theta_e, valpha, vbeta, &id, &iq);
+
+		x0 += h / 6.0 * (k1.md + 2.0 * k2.md + 2.0 * k3.md + k4.md);
+		x1 += h / 6.0 * (k1.mq + 2.0 * k2.mq + 2.0 * k3.mq + k4.mq);
+		plant_current(p, x0, x1, &p->id, &p->iq);
 		p->wm = x2 + h / 6.0 * (k1.wm + 2.0 * k2.wm + 2.0 * k3.wm + k4.wm);
 		p->theta_e =
 			x3 +

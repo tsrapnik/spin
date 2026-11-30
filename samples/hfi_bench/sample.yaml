@@ -25,3 +25,17 @@ tests:
       type: one_line
       regex:
         - "hfi self-check: ok"
+  pmsm.sample.hfi_bench.sim_salient:
+    # FIT1036 saturation saliency and IHM16M1 sense noise: the sweep finds the plant's L_d, L_q.
+    platform_allow:
+      - native_sim
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=salient.overlay
+    harness: console
+    harness_config:
+      type: one_line
+      regex:
+        - "hfi self-check: ok"

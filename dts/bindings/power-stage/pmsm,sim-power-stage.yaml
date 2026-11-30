@@ -59,7 +59,33 @@ properties:
   inductance-nano-henries:
     type: int
     required: true
-    description: Phase inductance (Ld = Lq).
+    description: Phase inductance; L_d0 and L_q0 unless set below.
+
+  d-inductance-nano-henries:
+    type: int
+    default: 0
+    description: |
+      Incremental d inductance at i_d = 0 (saturation saliency, see
+      pmsm/plant.h). 0: inductance-nano-henries.
+
+  q-inductance-nano-henries:
+    type: int
+    default: 0
+    description: Incremental q inductance at i_d = 0. 0 = inductance-nano-henries.
+
+  d-saturation-milli-per-amp:
+    type: int
+    default: 0
+    description: |
+      d-axis saturation c in 1/kA: the incremental d inductance is
+      L_d0 exp(-c i_d). 0: linear.
+
+  cross-saturation-nano-henries-per-amp:
+    type: int
+    default: 0
+    description: |
+      Cross-saturation k: mutual incremental inductance -k i_q, moves the
+      low-inductance axis with i_q. 0: none.
 
   flux-linkage-micro-webers:
     type: int
@@ -79,6 +105,26 @@ properties:
     type: int
     default: 0
     description: Viscous friction, nNm per rad/s.
+
+  current-lsb-microamps:
+    type: int
+    default: 0
+    description: |
+      Current-sense quantisation step (ADC LSB in amperes); the raw sample
+      including offset and noise is rounded to it. 0: no quantisation.
+      IHM16M1 with 12-bit ADC at 3.3 V: about 1600.
+
+  current-noise-microamps:
+    type: int
+    default: 0
+    description: |
+      Standard deviation of the white noise added to each phase-current
+      sample, before quantisation. Deterministic (seeded). 0: no noise.
+
+  noise-seed:
+    type: int
+    default: 1
+    description: Seed of the noise generator (non-zero).
 
   substeps:
     type: int

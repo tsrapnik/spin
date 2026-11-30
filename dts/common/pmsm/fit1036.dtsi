@@ -13,3 +13,18 @@
 	flux-linkage-micro-webers = <FIT1036_FLUX_LINKAGE_MICRO_WEBERS>;                           \
 	pole-pairs = <FIT1036_POLE_PAIRS>;                                                         \
 	inertia-nano-kg-m2 = <FIT1036_INERTIA_NANO_KG_M2>
+
+/*
+ * Saturation saliency of the FIT1036 (pmsm/plant.h, docs/LOG.md Z1.2/Z2.1),
+ * for a pmsm,sim-power-stage node next to FIT1036_DT_MOTOR.
+ */
+#define FIT1036_DT_SALIENCY                                                                        \
+	d-inductance-nano-henries = <FIT1036_LD_NANO_HENRIES>;                                     \
+	q-inductance-nano-henries = <FIT1036_LQ_NANO_HENRIES>;                                     \
+	d-saturation-milli-per-amp = <FIT1036_DSAT_MILLI_PER_AMP>;                                 \
+	cross-saturation-nano-henries-per-amp = <FIT1036_CROSS_NANO_HENRIES_PER_AMP>
+
+/* IHM16M1 current sensing: 12-bit ADC LSB and the measured noise (Z1.2, Z2.2). */
+#define IHM16M1_DT_SENSE_NOISE                                                                     \
+	current-lsb-microamps = <IHM16M1_CURRENT_LSB_MICROAMPS>;                                   \
+	current-noise-microamps = <IHM16M1_CURRENT_NOISE_MICROAMPS>

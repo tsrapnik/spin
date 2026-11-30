@@ -102,18 +102,21 @@ Patents dates are estimates.
   Gives L_d, L_q, k_s (and its harmonics over one electrical turn), noise σ of Δi, and the V_h needed. Then with the
   rotor clamped: k_s and the axis shift vs i_q up to max current (cross-saturation); polarity contrast
   Δi_d̂(+I_p)/Δi_d̂(−I_p) vs I_p on the aligned rotor; repeat at a few rotor positions
-- [ ] Z1.3 Backup data in the same session: square-wave q-current dither (amplitude, frequency) → rotor oscillation
-  from the encoder and EMF signal in the observer
-- [ ] Z1.4 Go/no-go. Provisional criteria: |k_s| ≥ 3 % up to max current; angle σ ≤ 5° electrical from 1 ms of
+- [x] ~~Z1.3 Backup data in the same session: square-wave q-current dither (amplitude, frequency) → rotor oscillation
+  from the encoder and EMF signal in the observer~~ Skipped (2026-11-30): with k_s 22–36 % the backup plan is not
+  needed; measure it only if HFI fails later
+- [x] Z1.4 **Go for HFI** (decided 2026-11-30, LOG.md, Z1.2 HF response): k_s 22–36 % (≥ 3 %), angle σ 0.18–0.7° el from
+  1 ms at 1–4 V (≤ 5°), axis shift ≈ 9° el per A of i_q, linear (≤ 20°), polarity contrast 4–14 % at 0.25–0.8 A; the
+  36-angle polarity success rate is checked in Z3.4 (sim) and Z5.1 (hardware). Was: Go/no-go. Provisional criteria: |k_s| ≥ 3 % up to max current; angle σ ≤ 5° electrical from 1 ms of
   averaging at V_h ≤ 4 V (24 V bus); axis shift vs i_q ≤ 20° or repeatable enough for θ_c(i_q); polarity contrast
   clear enough for ≥ 99 % correct decisions over 36 start angles. Record L_d/L_q/k_s in HARDWARE.md and
   `include/pmsm/motors/fit1036.h` / `fit1036.dtsi`, the method in BRINGUP.md (new stage), the choice here
 
 ### Z2 Plant and sim (host)
-- [ ] Z2.1 Plant: L_d ≠ L_q, d-axis saturation curve, optional cross-saturation; flux-linkage states; fitted to Z1. Plant
+- [x] Z2.1 Plant: L_d ≠ L_q, d-axis saturation curve, optional cross-saturation; flux-linkage states; fitted to Z1. Plant
   tests: incremental vs apparent inductance, HF response vs angle matches the analytic Δi, polarity contrast,
   unchanged results for a round motor (v1 scenarios pass unchanged)
-- [ ] Z2.2 Sim power stage: ADC quantisation and seeded noise per sample (deterministic, off by default for the v1 tests)
+- [x] Z2.2 Sim power stage: ADC quantisation and seeded noise per sample (deterministic, off by default for the v1 tests)
 
 ### Z3 Core (`lib/foc`, no Zephyr)
 - [ ] Z3.1 `foc_hfi` (`lib/foc/hfi.c`): injection sign, sample-pair split (fundamental mean / HF difference), demodulation,

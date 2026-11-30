@@ -14,27 +14,59 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/sys/printk.h>
 #include <pmsm/motors/fit1036.h>
+#if defined(CONFIG_PMSM_POWER_STAGE_SIM)
+#include <pmsm/plant.h>
+#include <pmsm/power_stage_sim.h>
+#endif
 
 #include "bench.h"
 
-/* Round rotor: the step must be V_h T_s / L_s and the saliency zero. */
+#if defined(CONFIG_PMSM_POWER_STAGE_SIM)
+#define PS_NODE DT_NODELABEL(ps)
+/* Incremental inductances of the simulated plant, H (0 in DT: the phase inductance). */
+#define PS_L(prop)                                                                                 \
+	((DT_PROP(PS_NODE, prop) != 0 ? DT_PROP(PS_NODE, prop)                                     \
+				      : DT_PROP(PS_NODE, inductance_nano_henries)) *               \
+	 1e-9f)
+
+/*
+ * The sweep must find the plant: mean step V_h T_s (1/L_d + 1/L_q) / 2,
+ * L_d and L_q, the axis on the rotor's d axis.
+ */
 static void self_check(void)
 {
 	struct hfi_sweep_cfg cfg = {.vh = 2.0f, .ms = 20U, .steps = 36U, .off_after = true};
 	struct hfi_fit fit;
-	int ret = hfi_sweep(&cfg, NULL, &fit);
-	float expect = cfg.vh * drive_ts() / FIT1036_LS;
-	float err = fit.step / expect - 1.0f;
+	float ld = PS_L(d_inductance_nano_henries);
+	float lq = PS_L(q_inductance_nano_henries);
+	const struct device *ps = DEVICE_DT_GET(PS_NODE);
+	k_spinlock_key_t key;
 
-	if (ret == 0 && fabsf(err) < 0.01f && fabsf(fit.ks) < 0.002f &&
-	    fit.ang_sd_1ms == fit.ang_sd_1ms) {
-		printk("hfi self-check: ok (step %+.3f %%, k_s %.4f %%)\n", (double)(err * 100.0f),
-		       (double)(fit.ks * 100.0f));
-	} else {
-		printk("hfi self-check: FAILED (%d, step %+.3f %%, k_s %.4f %%)\n", ret,
-		       (double)(err * 100.0f), (double)(fit.ks * 100.0f));
-	}
+	/*
+	 * Clamp the rotor, as on the bench: the frictionless plant would turn
+	 * under the small reluctance torque of the injection.
+	 */
+	power_stage_sim_lock(ps, &key)->j = 1e9;
+	power_stage_sim_unlock(ps, key);
+
+	int ret = hfi_sweep(&cfg, NULL, &fit);
+	float step = cfg.vh * drive_ts() * 0.5f * (1.0f / ld + 1.0f / lq);
+	float e_step = fit.step / step - 1.0f;
+	float e_ld = fit.ld / ld - 1.0f;
+	float e_lq = fit.lq / lq - 1.0f;
+	float ks = (lq - ld) / (lq + ld);
+	bool round = ld == lq;
+	bool ok = ret == 0 && fabsf(e_step) < 0.01f && fabsf(e_ld) < 0.02f && fabsf(e_lq) < 0.02f &&
+		  fabsf(fit.ks - ks) < 0.005f && (round || fabsf(fit.delta) < 0.02f) &&
+		  isfinite(fit.ang_sd_1ms);
+
+	printk("hfi self-check: %s (%d; step %+.2f %%, L_d %+.2f %%, L_q %+.2f %%, k_s %.2f %% vs "
+	       "%.2f %%, axis %.2f deg, angle sd %.2f deg from 1 ms)\n",
+	       ok ? "ok" : "FAILED", ret, (double)(e_step * 100.0f), (double)(e_ld * 100.0f),
+	       (double)(e_lq * 100.0f), (double)(fit.ks * 100.0f), (double)(ks * 100.0f),
+	       (double)(fit.delta * 57.2958f), (double)(fit.ang_sd_1ms * 57.2958f));
 }
+#endif
 
 int main(void)
 {
@@ -51,9 +83,9 @@ int main(void)
 		printk("%s: not ready (I2C bus)\n", enc->name);
 	}
 #endif
-	if (IS_ENABLED(CONFIG_PMSM_POWER_STAGE_SIM)) {
-		self_check();
-	}
+#if defined(CONFIG_PMSM_POWER_STAGE_SIM)
+	self_check();
+#endif
 	printk("hfi bench ready: 'enc angle', 'enc map', 'hfi sweep 2000', 'hfi pol 2000 500'\n");
 	return 0;
 }

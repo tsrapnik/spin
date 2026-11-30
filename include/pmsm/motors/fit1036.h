@@ -33,33 +33,57 @@
 #define FIT1036_BRIDGE_MICRO_OHMS  600000
 
 /** \brief Effective phase resistance (winding + bridge), micro-ohm. */
-#define FIT1036_RESISTANCE_MICRO_OHMS     2530000
+#define FIT1036_RESISTANCE_MICRO_OHMS      2530000
 /** \brief Phase inductance, nano-henry. */
-#define FIT1036_INDUCTANCE_NANO_HENRIES   630000
+#define FIT1036_INDUCTANCE_NANO_HENRIES    630000
 /** \brief Incremental d inductance at i = 0 and 10 kHz, nano-henry (HF injection). */
-#define FIT1036_LD_NANO_HENRIES           472000
+#define FIT1036_LD_NANO_HENRIES            472000
 /** \brief Incremental q inductance at i = 0 and 10 kHz, nano-henry (HF injection). */
-#define FIT1036_LQ_NANO_HENRIES           807000
+#define FIT1036_LQ_NANO_HENRIES            807000
+/**
+ * \brief d-axis saturation, 1/kA: incremental L_d = L_d0 exp(-c i_d), fitted
+ *        to L_d at +-0.25/0.5/0.8 A (within 4 uH; LOG.md, Z2.1 plant).
+ */
+#define FIT1036_DSAT_MILLI_PER_AMP         179
+/** \brief Cross-saturation k, nano-henry per amp: low-L axis moves with i_q. */
+#define FIT1036_CROSS_NANO_HENRIES_PER_AMP 53200
 /** \brief Permanent-magnet flux linkage, micro-weber. */
-#define FIT1036_FLUX_LINKAGE_MICRO_WEBERS 9600
+#define FIT1036_FLUX_LINKAGE_MICRO_WEBERS  9600
 /** \brief Pole pairs. */
-#define FIT1036_POLE_PAIRS                11
+#define FIT1036_POLE_PAIRS                 11
 /** \brief Rotor inertia, nano-kg-m^2 (estimate). */
-#define FIT1036_INERTIA_NANO_KG_M2        6000
+#define FIT1036_INERTIA_NANO_KG_M2         6000
+
+/**
+ * \brief IHM16M1 current-sense LSB, micro-amp: 3.3 V / 4096 over
+ *        0.33 ohm x 1.528 (12-bit ADC).
+ */
+#define IHM16M1_CURRENT_LSB_MICROAMPS   1598
+/**
+ * \brief IHM16M1 current-sense noise per phase sample, micro-amp (sigma):
+ *        2.4 mA per alpha/beta sample difference measured (Z1.2) is
+ *        1.7 mA per alpha/beta sample, 2.1 mA per phase, of which the
+ *        quantisation is 0.46 mA.
+ */
+#define IHM16M1_CURRENT_NOISE_MICROAMPS 2000
 
 /** \brief Effective phase resistance, ohm. */
-#define FIT1036_RS  (FIT1036_RESISTANCE_MICRO_OHMS * 1e-6f)
+#define FIT1036_RS    (FIT1036_RESISTANCE_MICRO_OHMS * 1e-6f)
 /** \brief Phase inductance, H. */
-#define FIT1036_LS  (FIT1036_INDUCTANCE_NANO_HENRIES * 1e-9f)
+#define FIT1036_LS    (FIT1036_INDUCTANCE_NANO_HENRIES * 1e-9f)
 /** \brief Incremental d inductance, H. */
-#define FIT1036_LD  (FIT1036_LD_NANO_HENRIES * 1e-9f)
+#define FIT1036_LD    (FIT1036_LD_NANO_HENRIES * 1e-9f)
 /** \brief Incremental q inductance, H. */
-#define FIT1036_LQ  (FIT1036_LQ_NANO_HENRIES * 1e-9f)
+#define FIT1036_LQ    (FIT1036_LQ_NANO_HENRIES * 1e-9f)
+/** \brief d-axis saturation, 1/A. */
+#define FIT1036_DSAT  (FIT1036_DSAT_MILLI_PER_AMP * 1e-3f)
+/** \brief Cross-saturation, H/A. */
+#define FIT1036_CROSS (FIT1036_CROSS_NANO_HENRIES_PER_AMP * 1e-9f)
 /** \brief Flux linkage, Wb. */
-#define FIT1036_PSI (FIT1036_FLUX_LINKAGE_MICRO_WEBERS * 1e-6f)
+#define FIT1036_PSI   (FIT1036_FLUX_LINKAGE_MICRO_WEBERS * 1e-6f)
 /** \brief Pole pairs. */
-#define FIT1036_PP  ((unsigned int)FIT1036_POLE_PAIRS)
+#define FIT1036_PP    ((unsigned int)FIT1036_POLE_PAIRS)
 /** \brief Rotor inertia, kg-m^2. */
-#define FIT1036_J   (FIT1036_INERTIA_NANO_KG_M2 * 1e-9f)
+#define FIT1036_J     (FIT1036_INERTIA_NANO_KG_M2 * 1e-9f)
 
 #endif /* PMSM_MOTORS_FIT1036_H_ */

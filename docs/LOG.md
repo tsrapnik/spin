@@ -601,3 +601,39 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   raises it; a geometric saliency would be symmetric in ±i_d. Eddy currents in the magnets and the rotor ring at 10 kHz
   could add to it (they shield the d path differently); a second injection frequency (sign held for 2 periods, 5 kHz)
   would separate them.
+
+#### Z2.1 plant
+
+- 2026-11-30 (Z2.1): the plant integrates flux linkages instead of currents. λ_d = ψ_d(θ) + (L_d0/c)(1 − e^(−c·i_d)) −
+  ½k·i_q², λ_q = ψ_q(θ) + (L_q0 − k·i_d)·i_q (ψ_d, ψ_q the PM flux with its 5th/7th harmonics), from the co-energy
+  W' = ψ_d i_d + ψ_q i_q + (L_d0/c)(i_d + (e^(−c i_d) − 1)/c) + ½(L_q0 − k i_d) i_q², so the mutual terms are equal and
+  T_e = 1.5p(λ_d i_q − λ_q i_d + i_d ∂ψ_d/∂θ + i_q ∂ψ_q/∂θ). The currents stay the public state: each step converts
+  them to fluxes, integrates (RK4), and inverts with Newton on i_d (i_q in closed form), warm-started from the last
+  currents; 1 iteration for the round motor, 2–4 for the FIT1036. Fit to the Z1.2 data: incremental L_d(i_d) =
+  L_d0·e^(−c·i_d) with c = 0.179 /A (log-linear least squares on `hfi pol` at 0, ±0.25, ±0.5, ±0.8 A; L_d0 474 µH,
+  residual ≤ 3.7 µH), L_d0 472 µH and L_q0 807 µH from the 2 V sweep, k = 53.2 µH/A from the axis shift vs i_q
+  (½·atan(2k·i_q/(L_q0 − L_d0)) plus a −4.16° constant, residual ≤ 0.46°). Constants in `fit1036.h`
+  (`FIT1036_LD/LQ/DSAT/CROSS`), DT properties on `pmsm,sim-power-stage` (default round), `FIT1036_DT_SALIENCY` in
+  `fit1036.dtsi`. Not modelled: k_s varying 22–36 % with rotor position, the 1/i_q asymmetry of L_q, dead time.
+- Tests (`tests/sim/src/test_saliency.c`): flux/current round trip on a ±3 A grid; round parameters give L·i and the
+  v1 torque; incremental L_d within 1.5 % of the bench at all seven currents, apparent L_d between L_d0 and the
+  incremental value; square-wave Δi along and across the axis vs the analytic small-signal response L_inc⁻¹·v·T_s
+  within 1 % at 12 angles and with five bias points; polarity ratio e^(2c·0.5) (1.196; bench 1.1997); 36-axis sweep at
+  i_q = 0.8 A finds the low-L axis at the analytic 7.4° (bench +7.4°); torque = 1.5p·∂W'/∂θ_e at fixed stator
+  currents with the co-energy integrated numerically (a non-symmetric mutual term makes it path-dependent). Mutation
+  check: dropping the saliency torque fails the torque test; a wrong cross-term sign fails four tests. All v1 tests
+  pass unchanged.
+
+#### Z2.2 sense noise
+
+- 2026-11-30 (Z2.2): `pmsm,sim-power-stage` gets `current-lsb-microamps`, `current-noise-microamps`, `noise-seed`
+  (default off): per phase sample raw = i + offset + σ·n, rounded to the LSB, n from xorshift64 (sum of 12 uniforms −
+  6, bounded ±6σ); the offset calibration averages 1024 samples when there is noise. IHM16M1: LSB 1598 µA (3.3 V /
+  4096 over 0.33 Ω × 1.528), σ 2.0 mA per phase (bench: 2.4 mA per αβ sample difference = 1.7 mA per αβ sample =
+  2.1 mA per phase incl. 0.46 mA of quantisation). `IHM16M1_DT_SENSE_NOISE` in `fit1036.dtsi`. Test
+  (`tests/power_stage/src/test_sense_noise.c`): mean after calibration, σ within 3 % of √(σ² + LSB²/12), sample
+  differences whole LSBs.
+- hfi_bench on the salient, noisy plant (twister `pmsm.sample.hfi_bench.sim_salient`, rotor locked like the bench
+  clamp: the frictionless plant turns 164° under the injection's small reluctance torque otherwise): L_d +0.6 %, L_q
+  +0.2 %, k_s 26.03 % vs 26.19 %, axis 0.02°, angle σ 0.35° el from 1 ms, the same as the bench at 2 V. Plant, noise
+  model and measurement method agree.

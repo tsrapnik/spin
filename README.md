@@ -97,27 +97,42 @@ $$
 
 ## Motor model
 
-Surface PMSM (L_d = L_q = L), rotor frame. Used by the simulation plant ([lib/plant/](lib/plant/)), behind the simulated power stage.
-
-The real FIT1036 is round only for the fundamental: its **incremental** inductances differ, L_d ≈ 0.47 mH and
-L_q ≈ 0.81 mH at i = 0 (k_s ≈ 26 %; [docs/LOG.md](docs/LOG.md), Z1.2 HF response). The magnets are magnetically
-almost air and the rotor iron is round, so this is **saturation saliency**, not geometry: the magnet flux loads the
-iron on the d path (stator teeth, yoke, rotor back-iron) towards saturation, so a small current change along d sees a
-lower incremental inductance than along q, where the iron carries no magnet flux. It turns with the rotor, depends on
-i_d (+i_d lowers L_d further, −i_d raises it: the polarity signal) and moves with i_q (cross-saturation, ≈ 9° el per A).
-Zero-speed operation by HF injection (PLAN v2) relies on it; the plant gets L_d ≠ L_q with flux-linkage states and a
-saturation curve in Z2.1.
+PMSM in the rotor frame with **flux linkages as states**, used by the simulation plant ([lib/plant/](lib/plant/)),
+behind the simulated power stage. The controller (v1) treats the motor as round, L_d = L_q = L.
 
 $$
 \begin{aligned}
-L\,\dot i_d &= v_d - R\,i_d + \omega L\, i_q \\
-L\,\dot i_q &= v_q - R\,i_q - \omega L\, i_d - \omega\psi \\
-J\,\dot\omega_m &= \tfrac32\,p\,\psi\,i_q - B\,\omega_m - T_c\,\mathrm{sgn}(\omega_m) - T_{load}, \qquad \omega = p\,\omega_m
+\dot\lambda_d &= v_d - R\,i_d + \omega\,\lambda_q \\
+\dot\lambda_q &= v_q - R\,i_q - \omega\,\lambda_d \\
+J\,\dot\omega_m &= T_e - B\,\omega_m - T_c\,\mathrm{sgn}(\omega_m) - T_{load}, \qquad \omega = p\,\omega_m
 \end{aligned}
 $$
 
+$$
+\lambda_d = \psi + \frac{L_{d0}}{c}\left(1 - e^{-c\,i_d}\right) - \tfrac12 k\, i_q^2, \qquad
+\lambda_q = (L_{q0} - k\, i_d)\, i_q, \qquad
+T_e = \tfrac32\,p\,(\lambda_d\, i_q - \lambda_q\, i_d)
+$$
+
+(plus the 5th/7th PM flux harmonics, see [include/pmsm/plant.h](include/pmsm/plant.h)). With L_d0 = L_q0 = L and
+c = k = 0 this is the round surface PMSM, *L di_d/dt = v_d − R i_d + ωL i_q*, *T_e = 3/2 p ψ i_q*.
+
+**Saturation saliency.** The real FIT1036 is round only for the fundamental: its **incremental** inductances differ,
+L_d0 ≈ 0.47 mH and L_q0 ≈ 0.81 mH at i = 0 (k_s ≈ 26 %; [docs/LOG.md](docs/LOG.md), Z1.2 HF response). The magnets are
+magnetically almost air and the rotor iron is round, so this is not geometry: the magnet flux loads the iron on the d
+path (stator teeth, yoke, rotor back-iron) towards saturation, so a small current change along d sees a lower
+incremental inductance than along q, where the iron carries no magnet flux. It turns with the rotor, depends on i_d
+(incremental L_d = L_d0·e^(−c·i_d), c ≈ 0.18 /A: +i_d lowers it, −i_d raises it, which is the polarity signal) and moves
+with i_q (the mutual incremental inductance −k·i_q turns the low-L axis by ½·atan(2k·i_q / (L_q0 − L_d0)), ≈ 9° el
+per A, k ≈ 53 µH/A). The incremental inductance (∂λ/∂i, what a small HF signal sees) and the apparent one (λ/i, what
+the fundamental sees) differ once c ≠ 0; flux states keep them consistent. Both λ follow from one co-energy, so the
+mutual terms are equal (∂λ_d/∂i_q = ∂λ_q/∂i_d = −k·i_q) and T_e does no work over a closed current cycle. Zero-speed
+operation by HF injection (PLAN v2) relies on this saliency.
+
 T_c is Coulomb friction (a passive load, sign smoothed in the sim), T_load an active torque. With the PWM off the
-sim holds the currents at 0 (valid while the line-to-line EMF stays below V_bus).
+sim holds the currents at 0 (valid while the line-to-line EMF stays below V_bus). The simulated power stage can add
+current-sense noise and ADC quantisation (seeded, off by default; the IHM16M1 values reproduce the bench's HF angle
+noise).
 
 Inverter: *v_x = (d_x − mean(d))·V_bus*. SVPWM adds min/max zero-sequence injection; linear up to
 |v| = (2·d_max − 1)·V_bus/√3.

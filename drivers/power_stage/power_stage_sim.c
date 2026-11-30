@@ -22,7 +22,9 @@
 LOG_MODULE_REGISTER(pmsm_power_stage_sim, CONFIG_PMSM_POWER_STAGE_LOG_LEVEL);
 
 /* Largest sense offset calibration accepts, A. */
-#define OFFSET_MAX 1.0f
+#define OFFSET_MAX  1.0f
+/* Samples averaged by the offset calibration when there is noise. */
+#define CAL_SAMPLES 1024
 
 /* Bits of ps_sim_data.flags. */
 enum {
@@ -34,6 +36,9 @@ enum {
 struct ps_sim_config {
 	struct plant_params plant;
 	struct power_stage_info info;
+	float lsb;   /* Current quantisation step, A; 0 = none. */
+	float noise; /* Current noise sigma, A; 0 = none. */
+	uint32_t seed;
 	uint32_t pwm_hz;
 	uint32_t tick_us; /* Timer period; 0: manual stepping. */
 };
@@ -49,20 +54,59 @@ struct ps_sim_data {
 	struct foc_abc off_inj; /* Injected sense offset, A. */
 	struct foc_abc off_cal; /* Calibrated offset, removed from samples. */
 	atomic_t flags;
+	uint64_t rng; /* xorshift64 state of the sense noise. */
 	uint64_t cycles;
 	int64_t t0; /* Kernel uptime at the timer start, ticks. */
 };
 
 #define ZERO_DUTY ((struct foc_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f})
 
+/* Uniform in [0, 1) from xorshift64. */
+static float uniform(struct ps_sim_data *data)
+{
+	uint64_t x = data->rng;
+
+	x ^= x << 13;
+	x ^= x >> 7;
+	x ^= x << 17;
+	data->rng = x;
+	return (float)(x >> 40) * (1.0f / 16777216.0f);
+}
+
+/* Approximately normal: sum of 12 uniforms minus 6 (bounded at +-6 sigma). */
+static float gauss(struct ps_sim_data *data)
+{
+	float s = -6.0f;
+
+	for (int k = 0; k < 12; k++) {
+		s += uniform(data);
+	}
+	return s;
+}
+
+/* Raw sensed current: value plus injected offset plus noise, quantised. */
+static float sense(const struct ps_sim_config *cfg, struct ps_sim_data *data, float i, float off)
+{
+	float x = i + off;
+
+	if (cfg->noise > 0.0f) {
+		x += cfg->noise * gauss(data);
+	}
+	if (cfg->lsb > 0.0f) {
+		x = cfg->lsb * roundf(x / cfg->lsb);
+	}
+	return x;
+}
+
 /* One PWM period. Called with data->lock held. */
 static void run_cycle(const struct device *dev, struct ps_sim_data *data)
 {
+	const struct ps_sim_config *cfg = dev->config;
 	struct plant_sample ps = plant_sample(&data->p);
 	struct power_stage_sample s = {
-		.ia = ps.ia + data->off_inj.a - data->off_cal.a,
-		.ib = ps.ib + data->off_inj.b - data->off_cal.b,
-		.ic = ps.ic + data->off_inj.c - data->off_cal.c,
+		.ia = sense(cfg, data, ps.ia, data->off_inj.a) - data->off_cal.a,
+		.ib = sense(cfg, data, ps.ib, data->off_inj.b) - data->off_cal.b,
+		.ic = sense(cfg, data, ps.ic, data->off_inj.c) - data->off_cal.c,
 		.vbus = ps.vbus,
 		.flags = atomic_test_and_clear_bit(&data->flags, FLAG_BRK_PENDING)
 				 ? POWER_STAGE_FLAG_BREAK
@@ -119,16 +163,23 @@ static int ps_sim_calibrate_offsets(const struct device *dev)
 	}
 
 	/*
-	 * The raw sample with the outputs off, as the hardware would average
-	 * it. The plant is deterministic, so one sample is the average.
+	 * The raw sample with the outputs off, averaged as the hardware does
+	 * (one sample without noise: the plant is deterministic).
 	 */
+	const struct ps_sim_config *cfg = dev->config;
+	int n = (cfg->noise > 0.0f) ? CAL_SAMPLES : 1;
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 	struct plant_sample ps = plant_sample(&data->p);
-	struct foc_abc off = {
-		.a = ps.ia + data->off_inj.a,
-		.b = ps.ib + data->off_inj.b,
-		.c = ps.ic + data->off_inj.c,
-	};
+	struct foc_abc off = {0};
+
+	for (int k = 0; k < n; k++) {
+		off.a += sense(cfg, data, ps.ia, data->off_inj.a);
+		off.b += sense(cfg, data, ps.ib, data->off_inj.b);
+		off.c += sense(cfg, data, ps.ic, data->off_inj.c);
+	}
+	off.a /= (float)n;
+	off.b /= (float)n;
+	off.c /= (float)n;
 
 	if (fabsf(off.a) <= OFFSET_MAX && fabsf(off.b) <= OFFSET_MAX &&
 	    fabsf(off.c) <= OFFSET_MAX) {
@@ -269,6 +320,7 @@ static int ps_sim_init(const struct device *dev)
 	}
 	data->dev = dev;
 	data->duty = ZERO_DUTY;
+	data->rng = (cfg->seed != 0U) ? cfg->seed : 1U;
 
 	if (cfg->tick_us != 0U) {
 		data->t0 = k_uptime_ticks();
@@ -298,6 +350,11 @@ static DEVICE_API(power_stage, ps_sim_api) = {
 			{                                                                          \
 				.rs = DT_INST_PROP(n, resistance_micro_ohms) * 1e-6f,              \
 				.ls = DT_INST_PROP(n, inductance_nano_henries) * 1e-9f,            \
+				.ld = DT_INST_PROP(n, d_inductance_nano_henries) * 1e-9f,          \
+				.lq = DT_INST_PROP(n, q_inductance_nano_henries) * 1e-9f,          \
+				.dsat = DT_INST_PROP(n, d_saturation_milli_per_amp) * 1e-3f,       \
+				.cross = DT_INST_PROP(n, cross_saturation_nano_henries_per_amp) *  \
+					 1e-9f,                                                    \
 				.psi = DT_INST_PROP(n, flux_linkage_micro_webers) * 1e-6f,         \
 				.pole_pairs = DT_INST_PROP(n, pole_pairs),                         \
 				.j = DT_INST_PROP(n, inertia_nano_kg_m2) * 1e-9f,                  \
@@ -314,6 +371,9 @@ static DEVICE_API(power_stage, ps_sim_api) = {
 				.max_duty = DT_INST_PROP(n, max_duty_permille) * 1e-3f,            \
 				.duty_delay = DT_INST_PROP(n, duty_delay),                         \
 			},                                                                         \
+		.lsb = DT_INST_PROP(n, current_lsb_microamps) * 1e-6f,                             \
+		.noise = DT_INST_PROP(n, current_noise_microamps) * 1e-6f,                         \
+		.seed = DT_INST_PROP(n, noise_seed),                                               \
 		.pwm_hz = DT_INST_PROP(n, pwm_frequency_hz),                                       \
 		.tick_us = DT_INST_PROP(n, tick_period_us),                                        \
 	};                                                                                         \

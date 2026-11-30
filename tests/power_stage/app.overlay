@@ -14,6 +14,15 @@
 		tick-period-us = <0>;
 	};
 
+	/* IHM16M1 sense noise and quantisation, salient FIT1036; stepped by the tests. */
+	ps_noise: power-stage-noise {
+		PS_FIT1036;
+		FIT1036_DT_SALIENCY;
+		IHM16M1_DT_SENSE_NOISE;
+		noise-seed = <12345>;
+		tick-period-us = <0>;
+	};
+
 	/* Runs on its kernel timer. */
 	ps_timer: power-stage-timer {
 		PS_FIT1036;

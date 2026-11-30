@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * native_sim with the FIT1036's saturation saliency and the IHM16M1 sense
+ * noise: the self-check must find the plant's L_d, L_q (twister scenario
+ * pmsm.sample.hfi_bench.sim_salient).
+ */
+
+#include <pmsm/fit1036.dtsi>
+
+&ps {
+	FIT1036_DT_SALIENCY;
+	IHM16M1_DT_SENSE_NOISE;
+};

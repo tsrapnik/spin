@@ -1,16 +1,35 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * Discrete surface-PMSM plant with an ideal three-phase inverter, for the
+ * Discrete PMSM plant with an ideal three-phase inverter, for the
  * closed-loop simulation. Plain C99, no Zephyr dependencies, deterministic.
  *
  * Model (rotor dq frame, same conventions as pmsm/foc.h: amplitude-invariant
- * Clarke, d at theta_e, q leads by 90 degrees, SI units):
+ * Clarke, d at theta_e, q leads by 90 degrees, SI units). The states are the
+ * flux linkages, so saturation keeps incremental and apparent inductances
+ * consistent:
  *
- *   L did/dt = vd - Rs id + we L iq
- *   L diq/dt = vq - Rs iq - we L id - we psi
- *   J dwm/dt = Te - B wm - t_fric sgn(wm) - t_load,   Te = 1.5 p psi iq
+ *   dlambda_d/dt = vd - Rs id + we lambda_q
+ *   dlambda_q/dt = vq - Rs iq - we lambda_d
+ *   J dwm/dt = Te - B wm - t_fric sgn(wm) - t_load
  *   dtheta_e/dt = we = p wm
+ *
+ * with the flux linkages (PM part psi_d, psi_q including the 5th/7th
+ * harmonics, see #plant_params.psi5)
+ *
+ *   lambda_d = psi_d(theta) + (L_d0 / c) (1 - exp(-c id)) - k iq^2 / 2
+ *   lambda_q = psi_q(theta) + (L_q0 - k id) iq
+ *
+ * Saturation saliency (docs/LOG.md, Z1.2 HF response): the incremental d
+ * inductance L_d0 exp(-c id) falls with id (the magnet flux saturates the
+ * d path; c = 0 is linear), L_d0 < L_q0, and the cross term k moves the
+ * low-inductance axis with iq by about atan(2 k iq / (L_q0 - L_d0)) / 2.
+ * Both follow from one co-energy, so the torque
+ *
+ *   Te = 1.5 p (lambda_d iq - lambda_q id + id dpsi_d/dtheta + iq dpsi_q/dtheta)
+ *
+ * does no work over a closed current cycle. L_d0 = L_q0 = L, c = k = 0 is
+ * the round surface PMSM: L did/dt = vd - Rs id + we L iq - we e_d/we, ...
  *
  * Inverter: v_x = (d_x - mean(d)) * vbus, held constant in the stationary
  * frame for one PWM period (cycle-averaged, no dead time or switch drops).
@@ -54,8 +73,17 @@ extern "C" {
 
 /** \brief Plant and inverter parameters. */
 struct plant_params {
-	float rs;  /**< Phase resistance, ohm. */
-	float ls;  /**< Phase inductance (Ld = Lq), henry. */
+	float rs; /**< Phase resistance, ohm. */
+	float ls; /**< Phase inductance, henry; L_d0 and L_q0 when these are 0. */
+	float ld; /**< Incremental d inductance at id = 0, henry; 0 = ls. */
+	float lq; /**< Incremental q inductance at id = 0, henry; 0 = ls. */
+	/**
+	 * d-axis saturation c, 1/A: incremental L_d = ld exp(-c id). 0 =
+	 * linear.
+	 */
+	float dsat;
+	/** Cross-saturation k, H/A: mutual incremental inductance -k iq. 0 = none. */
+	float cross;
 	float psi; /**< PM flux linkage (peak, per phase), Wb. */
 	/**
 	 * 5th and 7th harmonic of the PM flux linkage per phase, Wb (0 for a
@@ -81,6 +109,7 @@ struct plant_params {
 struct plant {
 	/* Parameters, converted once by plant_init(). */
 	double rs, ls, psi, j, b, ts;
+	double ld, lq, dsat, cross;
 	double psi5, psi7;
 	double pp;
 	unsigned int duty_delay;
@@ -119,8 +148,9 @@ struct plant_sample {
  *
  * Pending duties start at 0.5 (zero voltage).
  *
- * \pre \p prm has positive rs, ls, j, ts and pole_pairs, non-negative psi and
- *      b, and duty_delay <= #PLANT_DUTY_DELAY_MAX
+ * \pre \p prm has positive rs, ls, j, ts and pole_pairs, non-negative psi,
+ *      b, ld and lq, finite dsat and cross, and duty_delay <=
+ *      #PLANT_DUTY_DELAY_MAX
  * \return 0, or -1 if a precondition does not hold.
  */
 int plant_init(struct plant *p, const struct plant_params *prm);
@@ -148,6 +178,18 @@ void plant_coast(struct plant *p);
 
 /** \brief Electromagnetic torque at the current instant, Nm. */
 double plant_torque(const struct plant *p);
+
+/**
+ * \brief Current-dependent flux linkages (without the PM part) for given
+ *        currents, Wb.
+ */
+void plant_flux(const struct plant *p, double id, double iq, double *ld, double *lq);
+
+/**
+ * \brief Currents for given current-dependent flux linkages (inverse of
+ *        plant_flux()), by Newton iteration from \p id, \p iq.
+ */
+void plant_current(const struct plant *p, double ld, double lq, double *id, double *iq);
 
 #ifdef __cplusplus
 }
