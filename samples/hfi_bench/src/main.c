@@ -21,6 +21,48 @@
 
 #include "bench.h"
 
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+#include <zephyr/shell/shell.h>
+#include <pmsm/power_stage.h>
+#include <pmsm/power_stage_stm32.h>
+
+static unsigned int ns(float s)
+{
+	return (unsigned int)(s * 1e9f + 0.5f);
+}
+
+/* ps timing: ADC interrupt timing since the previous call (as samples/motor_basic). */
+static int cmd_ps_timing(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	const struct device *ps = DEVICE_DT_GET(DT_NODELABEL(ps));
+	const struct power_stage_info *info = power_stage_get_info(ps);
+	struct power_stage_stm32_timing t;
+	int ret = power_stage_stm32_timing(ps, &t, true);
+
+	if (ret != 0) {
+		shell_error(sh, "no timing (%d)", ret);
+		return ret;
+	}
+	shell_print(sh,
+		    "%u interrupts since the last call, times in ns after the counter peak:", t.n);
+	shell_print(sh, "  entry   %u..%u", ns(t.entry_min), ns(t.entry_max));
+	shell_print(sh, "  run     mean %u, max %u (%u %% of the period)", ns(t.run_mean),
+		    ns(t.run_max), (unsigned int)(t.run_max / info->ts * 100.0f + 0.5f));
+	shell_print(sh, "  end     max %u (%u %% of the period)", ns(t.end_max),
+		    (unsigned int)(t.end_max / info->ts * 100.0f + 0.5f));
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(ps_cmds,
+			       SHELL_CMD(timing, NULL, "ADC interrupt timing since the last call",
+					 cmd_ps_timing),
+			       SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(ps, &ps_cmds, "Power stage", NULL);
+#endif
+
 #if defined(CONFIG_PMSM_POWER_STAGE_SIM)
 #define PS_NODE DT_NODELABEL(ps)
 /* Incremental inductances of the simulated plant, H (0 in DT: the phase inductance). */

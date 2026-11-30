@@ -89,6 +89,31 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   for extra copper loss; measure k_s vs i_d in Z1.2 before scheduling
 - **Commissioning of the cross-saturation map**: identify θ_c(i_q) automatically (clamped rotor, encoder or
   HF-lock-vs-load sweep) instead of hand-entered DT points (PLAN Z5 uses DT points)
+- **Research: less audible HF injection at low speed** (Z5.3: the 10 kHz tone of the square wave was annoying at
+  2 V and still a little at 1–1.5 V; above hfi-off the motor is silent). Options to evaluate:
+  - **Higher PWM frequency** (e.g. 40 kHz → f_h = 20 kHz, at the edge of hearing): needs the ISR in half the time
+    (today 21–26 µs of 50, see the Z5.3 timing), more switching loss and dead-time distortion in the STSPIN830, and a
+    smaller Δi per period (V_h·T_s/L halves: 2× V_h for the same angle noise, or average over more periods)
+  - **Injection every other period at higher PWM** or a sample-rate decoupled design, so the control ISR need not run
+    at the injection rate
+  - **Spread spectrum**: randomise the injection sign sequence (pseudo-random ±V_h, e.g. a PRBS, instead of strict
+    alternation) or dither the PWM frequency, so the energy spreads over a band instead of one tone. The demodulation
+    already uses s·Δi per period, so a known random sign sequence still works (the fundamental split by the
+    two-sample mean needs care: pairs of equal sign do not cancel). Check IP (randomised HFI patents) first
+  - **Lower V_h with more averaging** (lower PLL bandwidth at standstill), or adapting V_h to the need: full only
+    during HF_LOCK/POLARITY and under load, less while holding at light load
+  - Measure: sound level (phone app or microphone) and angle noise against the encoder per option, as in the Z5.3
+    V_h table
+- **Position-controlled very-low-speed mode** (from Z5.3 hand tests): at 30 rpm the motor runs visibly uneven, at
+  1 rpm it creeps, sticks and jumps (stick-slip). Cause: detent/cogging torque (24N22P cogging, 8 mNm at 2·f_e and
+  ≈ 2 mNm friction, LOG.md Z1.1) against a speed-only PI on a tiny inertia, and a speed estimate whose noise (σ ≈ 3 rpm
+  at 1.5 V injection) exceeds the reference at 1 rpm. Fix: below a few tens of rpm ramp an angle reference and close
+  a P(I)D loop on the HFI/PLL angle (good to ≈ ±0.5° mech), the speed loop only above. Also gives a "hold position"
+  at 0 rpm instead of the drift after a load (Z5.2: 11.7° mech)
+- **Detent-torque feedforward**: add the measured detent/cogging torque as an i_q feedforward over the electrical
+  (and mechanical) angle: the 2·f_e term (8 mNm, same phase at 0.5 and 1 A) and the 264-per-turn cogging from
+  `enc map` (LOG.md, Z1.1 map). Needs the angle → map phase relation (electrical offset is known from the encoder
+  map); smooths low-speed running and the v1 2·f_e speed ripple. Check that the map is stable over temperature
 - **Research (optional): self-calibration of the HFI angle error from the back-EMF angle**. The HF saliency axis is
   not exactly on the magnet d axis: −5…+8° el against the encoder, repeatable per rotor position (LOG.md, Z1.2 HF
   response and Z5.1), k_s 22–36 % by position, and the polarity contrast varies too. Idea: above ω_2 the back-EMF

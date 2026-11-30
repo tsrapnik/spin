@@ -27,12 +27,12 @@ static inline struct plant_params hfi_salient(void)
 	return p;
 }
 
-/* 2 V injection, blend 100..200 rad/s el, off above 300, 20 ms fade. */
+/* 1.5 V injection (binding default), blend 100..200 rad/s el, off above 300, 20 ms fade. */
 static inline struct foc_cycle_cfg hfi_cycle_cfg(void)
 {
 	struct foc_cycle_cfg c = drive_cycle_cfg;
 
-	c.hfi_vh = 2.0f;
+	c.hfi_vh = 1.5f;
 	c.hfi_ks = (FIT1036_LQ - FIT1036_LD) / (FIT1036_LQ + FIT1036_LD);
 	c.hfi_w_lo = 100.0f;
 	c.hfi_w_hi = 200.0f;

@@ -193,10 +193,13 @@ properties:
 
   hfi-voltage-millivolts:
     type: int
-    default: 2000
+    default: 1500
     description: |
       Square-wave injection amplitude (+- along d, sign alternating every PWM
-      period). The angle noise falls as 1/V; at most vbus-min / 4.
+      period, a 10 kHz tone at 20 kHz PWM). The angle noise falls as 1/V,
+      the audible noise rises with it; at most vbus-min / 4. FIT1036: 1.5 V
+      gives 0.9 deg el angle noise and was not louder than 1 V by ear,
+      2 V and up were annoying (docs/LOG.md, Z5.3).
 
   hfi-blend-low-rpm:
     type: int

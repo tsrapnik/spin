@@ -33,7 +33,7 @@
 static const struct device *const ps = DEVICE_DT_GET(DT_NODELABEL(ps));
 
 /* As the pmsm,motor defaults with samples/motor_basic's limits (24 V, 0.8 A, 2 A trip). */
-static const struct foc_cycle_cfg cycle_cfg = {
+static struct foc_cycle_cfg cycle_cfg = {
 	.rs = FIT1036_RS,
 	.ls = FIT1036_LS,
 	.bw_current_hz = 500.0f,
@@ -46,7 +46,7 @@ static const struct foc_cycle_cfg cycle_cfg = {
 	.i_trip = 2.0f,
 	.vbus_min = 20.0f,
 	.vbus_max = 30.0f,
-	.hfi_vh = 2.0f,
+	.hfi_vh = 1.5f,
 	.hfi_ks = (FIT1036_LQ - FIT1036_LD) / (FIT1036_LQ + FIT1036_LD),
 	.hfi_w_lo = 90.0f * RPM_E,
 	.hfi_w_hi = 180.0f * RPM_E,
@@ -165,6 +165,16 @@ static void zs_thread(void *a, void *b, void *c)
 }
 
 K_THREAD_DEFINE(zs_tid, 2048, zs_thread, NULL, NULL, NULL, 5, K_FP_REGS, 0);
+
+int zs_set_vh(float vh)
+{
+	/* At most vbus-min / 4, as the binding asserts. */
+	if (!(vh > 0.0f && vh <= cycle_cfg.vbus_min / 4.0f)) {
+		return -EINVAL;
+	}
+	cycle_cfg.hfi_vh = vh;
+	return 0;
+}
 
 void zs_set_polarity(float i_pol, float t_ramp, float t_window)
 {
@@ -399,6 +409,22 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* zs vh [mV]: show or set the injection amplitude for the next start. */
+static int cmd_vh(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc > 1) {
+		int ret = zs_set_vh(strtof(argv[1], NULL) * 1e-3f);
+
+		if (ret != 0) {
+			shell_error(sh, "V_h: > 0 and <= %.0f mV",
+				    (double)(cycle_cfg.vbus_min * 250.0f));
+			return ret;
+		}
+	}
+	shell_print(sh, "V_h %.0f mV (next start)", (double)(cycle_cfg.hfi_vh * 1e3f));
+	return 0;
+}
+
 /* zs pol <n> [hold mA] */
 static int cmd_pol(const struct shell *sh, size_t argc, char **argv)
 {
@@ -482,6 +508,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 	SHELL_CMD_ARG(speed, NULL, "Target speed: speed <rpm> (may cross 0)", cmd_speed, 2, 0),
 	SHELL_CMD_ARG(stop, NULL, "Stop (bridge off)", cmd_stop, 1, 0),
 	SHELL_CMD_ARG(status, NULL, "State, HFI, PLL vs encoder angle", cmd_status, 1, 0),
+	SHELL_CMD_ARG(vh, NULL, "Injection amplitude for the next start: vh [mV]", cmd_vh, 1, 1),
 	SHELL_CMD_ARG(prof, NULL, "Speed profile vs encoder: prof <rpm> [<rpm> ...] (2 s each)",
 		      cmd_prof, 2, 10),
 	SHELL_CMD_ARG(pol, NULL, "Z5.1: n HFI starts over a turn: pol <n> [hold mA] [Ip mA] [window ms] [ramp ms]", cmd_pol, 2,

@@ -219,6 +219,8 @@ bool zs_active(void);
 void zs_isr(const struct device *dev, const struct power_stage_sample *s);
 /** \brief Offsets, then HF lock, polarity, RUN towards \p rpm. Switches the hold off. */
 int zs_start(float rpm);
+/** \brief Injection amplitude for the next zs_start(), V; -EINVAL outside (0, vbus-min / 4]. */
+int zs_set_vh(float vh);
 /** \brief Polarity-test settings for the next zs_start() (A, s, s). */
 void zs_set_polarity(float i_pol, float t_ramp, float t_window);
 /** \brief Target speed, rpm; may cross 0. */

@@ -841,3 +841,35 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   the lock; the commissioning item stays in FEATURES.md, together with the research item on mapping the HF axis
   offset from the EMF angle.
 
+#### Z5.3 timing and V_h
+
+- 2026-11-30 (Z5.3, V_h by ear): `zs vh <mV>` in hfi_bench, `zs prof 0 0 0` at standstill, PLL − encoder after
+  0.5 s; the user listened:
+
+  | V_h | Angle σ (° el) | Speed estimate σ (rpm) | Heard |
+  |---|---|---|---|
+  | 1.0 V | 1.34 | 4.0 | a little annoying |
+  | 1.5 V | 0.92 | 2.7 | same as 1 V |
+  | 2.0 V | 0.72 | 2.1 | annoying (at 150 rpm, injection plus motion: more so) |
+  | 3.0 V | 0.47 | 1.4 | annoying |
+
+  σ ∝ 1/V_h as in Z1.2. 1.5 V is the new `hfi-voltage-millivolts` default (was 2000), also in hfi_bench and
+  `tests/sim/src/hfi_cfg.h`; the polarity-ratio noise at 1.5 V and 5 ms windows (≈ 0.2 %) stays ~10× below the
+  weakest contrast (2.2 %). Above hfi-off the injection is off and the motor is silent.
+- ISR timing (`ps timing`, `CONFIG_PMSM_POWER_STAGE_STM32_TIMING`, 3 s windows, 24 V, no load), samples/motor_basic,
+  same board and day; HFI via a scratch overlay (`zero-speed = "hfi"`, 1.5 V); hfi_bench's `zs` gives the same:
+
+  | Build | Speed | Run mean | Run max | End max |
+  |---|---|---|---|---|
+  | v1 | 400 rpm | 19.1 µs | 23.0 µs (46 %) | 34–39 µs |
+  | HFI | 0 / 150 / 400 rpm | 21.3–21.5 µs | 25.5–25.8 µs (51–52 %) | 37–39 µs |
+
+  HFI costs ≈ 2.3 µs mean / 2.8 µs max (≈ 330–400 cycles at 144 MHz), the same in the HF, blend and EMF regions (the
+  HFI path computes everything every cycle). The v1 path itself grew from 14.1 / 18–20 µs (M5.5) to 19.1 / 23 µs,
+  probably the 60° speed average added after M5.5 (index `%` arithmetic, interpolation) and the trace check. The
+  budget (< 50 %) is missed by ≈ 1 µs; the end stays ≥ 11 µs before the next duty latch, so it works. Optimising is
+  the next step.
+- User, by hand at low speed: 30 rpm visibly uneven, 1 rpm stick-slip (creep, stick, jump). Mostly detent/cogging
+  torque against a speed-only loop and speed-estimate noise at that speed, not the HF angle error (≤ 0.5 % torque):
+  backlog items (position-controlled low speed, detent feedforward) in FEATURES.md.
+
