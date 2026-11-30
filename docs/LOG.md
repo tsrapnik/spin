@@ -688,3 +688,32 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   max angle error 1.86° (HF-only 1.86°, blend 1.42°, EMF-only 0.59°). v1 start (align, I/f) with HFI configured:
   handover above ω_off, no injection, speed reached.
 
+#### Z3.3 start path
+
+- 2026-11-30 (Z3.3, IP): claims of US10784805, US11894740B1 and US11251734 read via Google Patents (summaries in the
+  PLAN IP table). US10784805 (Wolong, IPMSM, to ~2040) claims polarity from two opposite-amplitude pulses with the
+  two current responses compared (method claim 9), and HF position followed by such a pulse pair (claim 15); the
+  planned ±I_p test was close to it. Polarity is now one-sided: HF response per volt at i_d = 0 vs at +I_p on the
+  same axis. Reliability from the Z1.2 data: the zero-bias L_d (472 µH) sits at the geometric mean of the ±I_p
+  values within 0.0 / 0.4 / 1.2 % at 0.25 / 0.5 / 0.8 A, so a common (dead-time) offset that the two-sided test
+  would cancel is ≤ 1.2 % against a one-sided contrast of 4.4 / 8.6 / 14 %; window noise ≈ 0.1 %.
+- Core: `enum foc_state` gains HF_LOCK and POLARITY (before FAULT, which stays last). Both run closed loop on the PLL
+  angle with full injection and the HF error only; requested without `hfi_vh` they trip with `FOC_FAULT_CFG`.
+  `foc_cmd.hf_meas` (window id; a change restarts the sums) and `foc_status.hf_par/hf_n/hf_meas` carry the mean
+  along-axis response per volt from the ISR to the 1 kHz sequencer; `foc_cmd.flip` (counter) turns the PLL angle,
+  the speed-average history and the current-PI integrators by π. The HF offset term in `foc_pll_step_err/mix` is
+  now taken modulo π, so the injection history of the old axis right after a flip is no error.
+- `foc_seq_cfg.hfi`: STOP → HF_LOCK (`t_lock`) → POLARITY (window at 0, ramp, window at +`i_pol`, ramp down) →
+  decide (ratio < 1: flip; |ratio − 1| < `FOC_POL_MIN_CONTRAST` 1 % or no response: `FOC_FAULT_HFI`) → RUN with
+  w_ref = 0 and the speed PI at 0. The target may be anywhere in ±w_max, through zero. A NaN window result in the
+  status gave a NaN reference (found by the new non-finite case); results are now accepted only positive and finite.
+- Sim (`tests/sim/src/test_hfi_start.c`, salient plant, noise, V_h 2 V, t_lock 50 ms, I_p 0.5 A, windows 20 ms,
+  ramps 10 ms, i.e. RUN 120 ms after start): 36 start angles all correct, 18 flipped, ratio 0.915 or 1.092 (bench
+  1.09), angle error ≤ 0.99° el 50 ms into RUN, rotor motion before RUN ≤ 0.012° mech. Hold at 0 with a 47.5 mNm load
+  step (0.3 A): i_q 0.302 A, max angle error 6.3° el, speed back to 0, drift 14.8° mech (speed loop only, no
+  position loop). Speed steps +5.24 / −5.24 / +60 / −60 / 0 rad/s mech (through zero and the blend region both
+  ways): max angle error 1.6–2.4° el, speed within 1 %. Controller without HFI: `FOC_FAULT_CFG`. Plant without d
+  saturation: ratio 0.9995 → `FOC_FAULT_HFI`.
+- Device: `motor.c` counts the two states as on, the shell names them (`hf-lock`, `polarity`). Binding and status
+  fields follow in Z4.
+

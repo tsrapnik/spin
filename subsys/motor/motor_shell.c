@@ -150,6 +150,10 @@ static const char *state_name(enum foc_state s)
 		return "i/f";
 	case FOC_STATE_RUN:
 		return "run";
+	case FOC_STATE_HF_LOCK:
+		return "hf-lock";
+	case FOC_STATE_POLARITY:
+		return "polarity";
 	case FOC_STATE_FAULT:
 		return "fault";
 	default:

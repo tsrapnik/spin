@@ -71,13 +71,17 @@ static float emf_error(struct foc_pll *p, struct foc_ab e, float *f_err)
 	return foc_sanitizef((p->pi.integ < 0.0f) ? -err : err, 1.0f);
 }
 
-/* External error against theta_ref, after the advance; NaN if not finite. */
+/*
+ * External error against theta_ref, after the advance; NaN if not finite.
+ * The offset is taken modulo pi (to +-pi/2): an HF error has a period of
+ * pi, so an axis pi away (e.g. just before a polarity flip) is no error.
+ */
 static float ext_error(const struct foc_pll *p, float err, float theta_ref)
 {
 	if (!isfinite(err) || !isfinite(theta_ref)) {
 		return NAN;
 	}
-	return err + foc_wrap_pi(theta_ref - p->theta);
+	return err + 0.5f * foc_wrap_pi(2.0f * foc_wrap_pi(theta_ref - p->theta));
 }
 
 void foc_pll_step(struct foc_pll *p, struct foc_ab e)

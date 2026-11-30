@@ -646,8 +646,9 @@ void foc_pll_step(struct foc_pll *p, struct foc_ab e);
  * For error signals that are not an EMF, e.g. the HF-injection error of
  * foc_hfi_error(): \p err ~ (rotor angle - \p theta_ref), with \p theta_ref
  * the axis the measurement was made in (it may lag the PLL by a few
- * cycles). The loop error is err + wrap(theta_ref - theta) after this
- * step's advance, limited to [-1, 1]. No frequency aid (f_err = 0), no
+ * cycles). The loop error is err + (theta_ref - theta) after this step's
+ * advance, the difference taken modulo pi (to +-pi/2, the period of an HF
+ * error), limited to [-1, 1]. No frequency aid (f_err = 0), no
  * direction flip: the error has the same sign in both directions.
  *
  * Updates theta, omega and err; all stay finite. A non-finite \p err or
@@ -858,13 +859,21 @@ FOC_INLINE struct foc_ab foc_hfi_inject(struct foc_hfi *h, float theta, struct f
  * d at a forced angle ramped open loop (I/f), observer and PLL acquiring.
  * RUN: observer angle, speed loop closed. FAULT: PWM off, latched until a
  * STOP command.
+ *
+ * Zero-speed start with HF injection (foc_seq_cfg.hfi) instead of ALIGN
+ * and IF: HF_LOCK: full injection, PLL on the HF error only, current
+ * reference from the command (0). POLARITY: as HF_LOCK, with a d-current
+ * bias and measurement windows (foc_cmd.hf_meas) for the polarity test.
+ * Both need foc_cycle_cfg.hfi_vh; without it they trip with FOC_FAULT_CFG.
  */
 enum foc_state {
 	FOC_STATE_STOP = 0,
 	FOC_STATE_ALIGN,
 	FOC_STATE_IF,
 	FOC_STATE_RUN,
-	FOC_STATE_FAULT,
+	FOC_STATE_HF_LOCK,
+	FOC_STATE_POLARITY,
+	FOC_STATE_FAULT, /* Keep last: commands above it count as STOP. */
 };
 
 /**
@@ -875,6 +884,10 @@ enum foc_state {
 #define FOC_FAULT_OV  0x2U /**< Bus voltage above the maximum (or NaN). */
 #define FOC_FAULT_UV  0x4U /**< Bus voltage below the minimum (or NaN). */
 #define FOC_FAULT_EXT 0x8U /**< Raised by the caller, e.g. the hardware break input. */
+/** HF_LOCK or POLARITY requested without HF injection configured. */
+#define FOC_FAULT_CFG 0x10U
+/** Polarity test without a usable result (no HF response, or contrast too small). */
+#define FOC_FAULT_HFI 0x20U
 /** \} */
 
 /**
@@ -887,6 +900,14 @@ struct foc_cmd {
 	float w_forced;       /**< Forced-angle speed (ALIGN, IF), rad/s electrical. */
 	/** In IF: the PLL follows the forced angle instead of the observer. */
 	unsigned char pll_hold;
+	/**
+	 * HF measurement window id; a change restarts the window's sums, 0:
+	 * none. While nonzero, foc_status.hf_par is the mean along-axis HF
+	 * response per volt of the window so far.
+	 */
+	unsigned char hf_meas;
+	/** Each change turns the PLL angle by pi (polarity correction). */
+	unsigned char flip;
 };
 
 /**
@@ -907,11 +928,15 @@ struct foc_status {
 	float omega_f;
 	/** Forced angle minus PLL angle, wrapped: the rotor lag in I/f; 0 in RUN. */
 	float delta;
-	float e_mag;      /**< Back-EMF estimate magnitude, V. */
-	struct foc_dq i;  /**< Measured current in the control frame, A. */
-	struct foc_dq v;  /**< Voltage command in the control frame, V. */
-	float vbus;       /**< Measured bus voltage, V. */
-	unsigned int seq; /**< Incremented on every step. */
+	float e_mag;           /**< Back-EMF estimate magnitude, V. */
+	struct foc_dq i;       /**< Measured current in the control frame, A. */
+	struct foc_dq v;       /**< Voltage command in the control frame, V. */
+	float vbus;            /**< Measured bus voltage, V. */
+	unsigned int seq;      /**< Incremented on every step. */
+	unsigned char hf_meas; /**< Window id the following refer to. */
+	unsigned int hf_n;     /**< Valid HF samples in the window. */
+	float hf_par;          /**< Mean along-axis HF response per volt, A/V; 0 if none. */
+	float hf_w;            /**< Weight of the HF error in the PLL, 0..1. */
 };
 
 /**
@@ -1031,10 +1056,14 @@ struct foc_cycle {
 	float hfi_vh;          /**< Full amplitude, V. */
 	float hfi_w_lo, hfi_w_hi, hfi_w_off; /**< Sanitised speeds, rad/s electrical. */
 	float hfi_k_fade;                    /**< Level change per cycle. */
-	float hfi_level; /**< Injection level 0..1 (amplitude = level * hfi_vh). */
-	float hfi_s;     /**< Speed part of the HF weight, rate-limited, 0..1. */
-	float hfi_w;     /**< Weight of the HF error in the PLL of the last step, 0..1. */
-	float hfi_eps;   /**< HF error of the last valid step, [-1, 1]. */
+	float hfi_level;         /**< Injection level 0..1 (amplitude = level * hfi_vh). */
+	float hfi_s;             /**< Speed part of the HF weight, rate-limited, 0..1. */
+	float hfi_w;             /**< Weight of the HF error in the PLL of the last step, 0..1. */
+	float hfi_eps;           /**< HF error of the last valid step, [-1, 1]. */
+	unsigned char meas_id;   /**< Current HF measurement window. */
+	unsigned int meas_n;     /**< Valid samples in it. */
+	float meas_sum;          /**< Sum of the along-axis response per volt, A/V. */
+	unsigned char flip_seen; /**< Last foc_cmd.flip acted on. */
 };
 
 /**
@@ -1110,12 +1139,42 @@ struct foc_seq_cfg {
 	float w_handover;        /**< Switch to the observer, rad/s. */
 	float accel;             /**< RUN reference ramp, rad/s^2. */
 	float w_max;             /**< Largest target speed, rad/s. */
+	/**
+	 * \name Zero-speed start with HF injection
+	 *
+	 * hfi = 0: the ALIGN/IF start above. hfi = 1: STOP -> HF_LOCK
+	 * (t_lock) -> POLARITY -> RUN, no motion needed, no fixed direction:
+	 * the target may be anywhere in [-w_max, w_max], also 0, and
+	 * foc_seq_set_speed() may cross zero. POLARITY: a window of t_pol_meas
+	 * at i_d = 0, ramp to +i_pol (t_pol_ramp), a window at +i_pol, ramp back
+	 * to 0; a smaller response with the bias than without means the PLL
+	 * locked on -d: flip. The foc_cycle needs foc_cycle_cfg.hfi_vh.
+	 * \{
+	 */
+	unsigned char hfi;
+	float t_lock;     /**< HF_LOCK duration, s. */
+	float i_pol;      /**< Polarity-test d bias, A. */
+	float t_pol_ramp; /**< Bias ramp time (up and down each), s. */
+	float t_pol_meas; /**< Each measurement window, s. */
+			  /** \} */
 };
+
+/**
+ * \brief Smallest polarity contrast |ratio - 1| accepted; below it the
+ *        start fails with FOC_FAULT_HFI rather than guess.
+ */
+#define FOC_POL_MIN_CONTRAST 0.01f
 
 /** \brief Sequencer state, see struct foc_seq_cfg. */
 struct foc_seq {
 	struct foc_pi speed;
 	float ts, pp, i_max, i_start, t_align, accel_start, w_handover, accel, w_max;
+	unsigned char hfi;
+	float t_lock, i_pol, t_pol_ramp, t_pol_meas;
+	float par_ref;             /**< Polarity test: response without bias, A/V. */
+	float pol_ratio;           /**< Last polarity test: response with / without bias. */
+	unsigned char flip;        /**< Flip counter sent in foc_cmd.flip. */
+	unsigned char pol_flipped; /**< The last polarity test flipped the angle. */
 	enum foc_state state;
 	unsigned int faults; /**< Fault bits that caused FAULT. */
 	float dir;           /**< +1 or -1, fixed at start. */

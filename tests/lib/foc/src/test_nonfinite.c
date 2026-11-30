@@ -876,7 +876,8 @@ static bool status_ok(const struct foc_status *st)
 	return (unsigned int)st->state <= (unsigned int)FOC_STATE_FAULT &&
 	       in_range(st->theta, -FOC_PI_F, FOC_PI_F) && isfinite(st->omega) &&
 	       isfinite(st->omega_f) && in_range(st->delta, -FOC_PI_F, FOC_PI_F) &&
-	       in_range(st->e_mag, 0.0f, FLT_MAX) && isfinite(st->v.d) && isfinite(st->v.q);
+	       in_range(st->e_mag, 0.0f, FLT_MAX) && isfinite(st->v.d) && isfinite(st->v.q) &&
+	       isfinite(st->hf_par) && in_range(st->hf_w, 0.0f, 1.0f);
 }
 
 /* Run through ALIGN, IF (held and free) and RUN on plausible inputs. */
@@ -887,6 +888,10 @@ static void cycle_drive(struct foc_cycle *c, const char *what, double x)
 		{.state = FOC_STATE_IF, .i_ref = {.d = 1.0f}, .w_forced = 300.0f, .pll_hold = 1U},
 		{.state = FOC_STATE_IF, .i_ref = {.d = 1.0f}, .w_forced = 300.0f},
 		{.state = FOC_STATE_RUN, .i_ref = {.q = 0.5f}},
+		{.state = FOC_STATE_STOP},
+		{.state = FOC_STATE_HF_LOCK, .hf_meas = 1U},
+		{.state = FOC_STATE_POLARITY, .i_ref = {.d = 0.5f}, .hf_meas = 2U, .flip = 1U},
+		{.state = FOC_STATE_RUN, .i_ref = {.q = 0.5f}, .flip = 2U},
 		{.state = FOC_STATE_STOP},
 	};
 	struct foc_status st;
@@ -933,7 +938,8 @@ ZTEST(foc_nonfinite, test_cycle_init)
 /* Each step input bad in turn (currents, vbus, command), then all at once. */
 ZTEST(foc_nonfinite, test_cycle_step)
 {
-	const enum foc_state states[] = {FOC_STATE_ALIGN, FOC_STATE_IF, FOC_STATE_RUN};
+	const enum foc_state states[] = {FOC_STATE_ALIGN, FOC_STATE_IF, FOC_STATE_RUN,
+					 FOC_STATE_HF_LOCK, FOC_STATE_POLARITY};
 	const struct foc_cycle_cfg base[] = {cyc_cfg, cyc_cfg_hfi()};
 
 	for (size_t m = 0; m < N_BAD * ARRAY_SIZE(base); m++) {
@@ -943,7 +949,8 @@ ZTEST(foc_nonfinite, test_cycle_step)
 			for (int k = 0; k <= 7; k++) {
 				struct foc_cmd cmd = {.state = states[s],
 						      .i_ref = {.d = 1.0f, .q = 0.5f},
-						      .w_forced = 300.0f};
+						      .w_forced = 300.0f,
+						      .hf_meas = 1U};
 				struct foc_abc i = {0.5f, -0.2f, -0.3f};
 				float vbus = 24.0f;
 				struct foc_cycle c;
@@ -996,8 +1003,23 @@ static const size_t seq_fields[] = {
 	offsetof(struct foc_seq_cfg, i_max),      offsetof(struct foc_seq_cfg, i_start),
 	offsetof(struct foc_seq_cfg, t_align),    offsetof(struct foc_seq_cfg, accel_start),
 	offsetof(struct foc_seq_cfg, w_handover), offsetof(struct foc_seq_cfg, accel),
-	offsetof(struct foc_seq_cfg, w_max),
+	offsetof(struct foc_seq_cfg, w_max),      offsetof(struct foc_seq_cfg, t_lock),
+	offsetof(struct foc_seq_cfg, i_pol),      offsetof(struct foc_seq_cfg, t_pol_ramp),
+	offsetof(struct foc_seq_cfg, t_pol_meas),
 };
+
+/* Zero-speed start: HF_LOCK 20 ms, POLARITY 4 x 10 ms. */
+static struct foc_seq_cfg seq_cfg_hfi(void)
+{
+	struct foc_seq_cfg c = seq_cfg;
+
+	c.hfi = 1U;
+	c.t_lock = 0.02f;
+	c.i_pol = 0.5f;
+	c.t_pol_ramp = 0.01f;
+	c.t_pol_meas = 0.01f;
+	return c;
+}
 
 static bool cmd_ok(const struct foc_cmd *c)
 {
@@ -1015,6 +1037,8 @@ static void seq_drive(struct foc_seq *s, struct foc_status st, const char *what,
 		zassert_true(cmd_ok(c) && isfinite(s->w_ref) && isfinite(s->speed.integ),
 			     "%s %e step %d", what, x, k);
 		st.state = (c->state == FOC_STATE_FAULT) ? FOC_STATE_STOP : c->state;
+		/* Echo the measurement window, so the polarity test gets results. */
+		st.hf_meas = c->hf_meas;
 	}
 	foc_seq_stop(s);
 	zassert_true(cmd_ok(foc_seq_step(s, &st)));
@@ -1022,9 +1046,13 @@ static void seq_drive(struct foc_seq *s, struct foc_status st, const char *what,
 
 ZTEST(foc_nonfinite, test_seq_init)
 {
-	for (size_t i = 0; i < N_BAD; i++) {
+	const struct foc_seq_cfg base[] = {seq_cfg, seq_cfg_hfi()};
+
+	for (size_t m = 0; m < N_BAD * ARRAY_SIZE(base); m++) {
+		size_t i = m % N_BAD;
+
 		for (size_t k = 0; k <= ARRAY_SIZE(seq_fields); k++) {
-			struct foc_seq_cfg cfg = seq_cfg;
+			struct foc_seq_cfg cfg = base[m / N_BAD];
 			struct foc_seq s;
 
 			for (size_t n = 0; n < ARRAY_SIZE(seq_fields); n++) {
@@ -1034,7 +1062,9 @@ ZTEST(foc_nonfinite, test_seq_init)
 			}
 			foc_seq_init(&s, &cfg);
 			zassert_true(s.w_handover <= s.w_max, "x %e field %zu", (double)bad[i], k);
-			seq_drive(&s, (struct foc_status){.omega = 330.0f}, "field", (double)k);
+			seq_drive(&s,
+				  (struct foc_status){.omega = 330.0f, .hf_n = 5U, .hf_par = 0.1f},
+				  "field", (double)k);
 		}
 	}
 	/* Zero pole pairs. */
@@ -1069,6 +1099,25 @@ ZTEST(foc_nonfinite, test_seq_step)
 
 			foc_seq_init(&s, &seq_cfg);
 			seq_drive(&s, st, "status", (double)x);
+		}
+
+		/* Zero-speed start: bad HF results and speeds. */
+		const struct foc_seq_cfg hc = seq_cfg_hfi();
+
+		foc_seq_init(&s, &hc);
+		foc_seq_start(&s, x);
+		zassert_true(in_range(s.target, -hc.w_max, hc.w_max));
+		for (int k = 0; k <= 2; k++) {
+			struct foc_status st = {
+				.omega_f = (k == 0 || k == 2) ? x : 0.0f,
+				.hf_par = (k == 1 || k == 2) ? x : 0.1f,
+				.hf_n = 5U,
+			};
+
+			foc_seq_init(&s, &hc);
+			seq_drive(&s, st, "hfi status", (double)x);
+			zassert_true(isfinite(s.pol_ratio) && isfinite(s.par_ref), "x %e k %d",
+				     (double)x, k);
 		}
 	}
 }

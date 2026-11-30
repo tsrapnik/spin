@@ -5,6 +5,8 @@
  * pmsm/foc.h.
  */
 
+#include <stdbool.h>
+
 #include <pmsm/foc.h>
 
 /* Non-negative and finite, else 0. */
@@ -29,14 +31,25 @@ void foc_seq_init(struct foc_seq *s, const struct foc_seq_cfg *cfg)
 	/* At most the top speed, so the clamps below stay ordered. */
 	s->w_handover = fminf(nonneg(cfg->w_handover), s->w_max);
 	s->accel = nonneg(cfg->accel);
+	s->hfi = (cfg->hfi != 0U) ? 1U : 0U;
+	s->t_lock = nonneg(cfg->t_lock);
+	s->i_pol = nonneg(cfg->i_pol);
+	s->t_pol_ramp = nonneg(cfg->t_pol_ramp);
+	s->t_pol_meas = nonneg(cfg->t_pol_meas);
 	s->dir = 1.0f;
 	s->state = FOC_STATE_STOP;
 	s->cmd.state = FOC_STATE_STOP;
 }
 
-/* Target in the start direction, between w_handover and w_max. */
+/*
+ * v1: target in the start direction, between w_handover and w_max.
+ * HFI: anywhere in [-w_max, w_max].
+ */
 static float clamp_target(const struct foc_seq *s, float w)
 {
+	if (s->hfi != 0U) {
+		return foc_sanitizef(w, s->w_max);
+	}
 	return s->dir * foc_clampf(s->dir * foc_sanitizef(w, FLT_MAX), s->w_handover, s->w_max);
 }
 
@@ -59,6 +72,89 @@ static void enter(struct foc_seq *s, enum foc_state st)
 {
 	s->state = st;
 	s->t = 0.0f;
+}
+
+/* Result of HF window \p id from the status: positive and finite, else 0. */
+static float window(const struct foc_status *st, unsigned char id)
+{
+	bool ok = st->hf_meas == id && st->hf_n > 0U && st->hf_par > 0.0f && st->hf_par <= FLT_MAX;
+
+	return ok ? st->hf_par : 0.0f;
+}
+
+static void fail(struct foc_seq *s, unsigned int bits)
+{
+	s->faults = bits;
+	enter(s, FOC_STATE_FAULT);
+	s->cmd = (struct foc_cmd){.state = FOC_STATE_FAULT};
+}
+
+/*
+ * Polarity test, one-sided (docs/PLAN.md, Polarity): window 1 at i_d = 0,
+ * ramp up, window 2 at +i_pol, ramp down, decide, flip if the bias raised
+ * the incremental inductance (the PLL sits on -d), then RUN from 0.
+ *
+ * Timeline from entering POLARITY: [0, m) window 1; [m, m + r) ramp up;
+ * [m + r, 2m + r) window 2; [2m + r, 2m + 2r) ramp down. A window's result
+ * is read at the step that ends it: the status still holds that window.
+ */
+static void polarity_step(struct foc_seq *s, const struct foc_status *st)
+{
+	struct foc_cmd *c = &s->cmd;
+	float m = s->t_pol_meas;
+	float r = s->t_pol_ramp;
+	float t = s->t;
+	float rr = fmaxf(r, FLT_MIN);
+
+	if (t < m) {
+		c->hf_meas = 1U;
+		c->i_ref.d = 0.0f;
+	} else if (t < m + r) {
+		if (c->hf_meas == 1U) {
+			s->par_ref = window(st, 1U);
+		}
+		c->hf_meas = 0U;
+		c->i_ref.d = s->i_pol * foc_clampf((t - m) / rr, 0.0f, 1.0f);
+	} else if (t < 2.0f * m + r) {
+		if (c->hf_meas == 1U) {
+			/* No ramp (r below one step): window 1 ends here. */
+			s->par_ref = window(st, 1U);
+		}
+		c->hf_meas = 2U;
+		c->i_ref.d = s->i_pol;
+	} else if (t < 2.0f * m + 2.0f * r) {
+		if (c->hf_meas == 2U) {
+			float par = window(st, 2U);
+
+			s->pol_ratio = (s->par_ref > 0.0f && par > 0.0f)
+					       ? foc_sanitizef(par / s->par_ref, FLT_MAX)
+					       : 0.0f;
+		}
+		c->hf_meas = 0U;
+		c->i_ref.d = s->i_pol * foc_clampf(1.0f - (t - 2.0f * m - r) / rr, 0.0f, 1.0f);
+	} else {
+		if (c->hf_meas == 2U) {
+			/* No ramp: window 2 ends here. */
+			float par = window(st, 2U);
+
+			s->pol_ratio = (s->par_ref > 0.0f && par > 0.0f)
+					       ? foc_sanitizef(par / s->par_ref, FLT_MAX)
+					       : 0.0f;
+		}
+		if (!(fabsf(s->pol_ratio - 1.0f) >= FOC_POL_MIN_CONTRAST && s->pol_ratio > 0.0f)) {
+			fail(s, FOC_FAULT_HFI);
+			return;
+		}
+		/* Bias with the magnet flux saturates d further: larger response. */
+		s->pol_flipped = (s->pol_ratio < 1.0f) ? 1U : 0U;
+		if (s->pol_flipped != 0U) {
+			s->flip++;
+		}
+		foc_pi_reset(&s->speed, 0.0f);
+		s->w_ref = 0.0f;
+		enter(s, FOC_STATE_RUN);
+		*c = (struct foc_cmd){.state = FOC_STATE_RUN, .flip = s->flip};
+	}
 }
 
 const struct foc_cmd *foc_seq_step(struct foc_seq *s, const struct foc_status *st)
@@ -84,9 +180,26 @@ const struct foc_cmd *foc_seq_step(struct foc_seq *s, const struct foc_status *s
 		if (s->run != 0U && st->state == FOC_STATE_STOP) {
 			s->faults = 0U;
 			s->w_forced = 0.0f;
-			enter(s, FOC_STATE_ALIGN);
-			*c = (struct foc_cmd){.state = FOC_STATE_ALIGN, .pll_hold = 1U};
+			if (s->hfi != 0U) {
+				s->pol_flipped = 0U;
+				s->pol_ratio = 0.0f;
+				enter(s, FOC_STATE_HF_LOCK);
+				*c = (struct foc_cmd){.state = FOC_STATE_HF_LOCK, .flip = s->flip};
+			} else {
+				enter(s, FOC_STATE_ALIGN);
+				*c = (struct foc_cmd){.state = FOC_STATE_ALIGN, .pll_hold = 1U};
+			}
 		}
+		break;
+	case FOC_STATE_HF_LOCK:
+		if (s->t >= s->t_lock) {
+			enter(s, FOC_STATE_POLARITY);
+			*c = (struct foc_cmd){
+				.state = FOC_STATE_POLARITY, .hf_meas = 1U, .flip = s->flip};
+		}
+		break;
+	case FOC_STATE_POLARITY:
+		polarity_step(s, st);
 		break;
 	case FOC_STATE_ALIGN: {
 		float x = s->t / fmaxf(s->t_align, FLT_MIN);

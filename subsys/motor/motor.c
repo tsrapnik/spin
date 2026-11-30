@@ -112,7 +112,8 @@ static void status_read(struct status_buf *x, struct foc_status *st)
 
 static bool is_on(enum foc_state s)
 {
-	return s == FOC_STATE_ALIGN || s == FOC_STATE_IF || s == FOC_STATE_RUN;
+	return s == FOC_STATE_ALIGN || s == FOC_STATE_IF || s == FOC_STATE_RUN ||
+	       s == FOC_STATE_HF_LOCK || s == FOC_STATE_POLARITY;
 }
 
 /* Per PWM cycle, in interrupt context: no kernel calls. */

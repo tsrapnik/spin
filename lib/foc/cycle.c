@@ -100,6 +100,9 @@ static void reset(struct foc_cycle *c)
 	c->hfi_s = 0.0f;
 	c->hfi_w = 0.0f;
 	c->hfi_eps = 0.0f;
+	c->meas_id = 0U;
+	c->meas_n = 0U;
+	c->meas_sum = 0.0f;
 }
 
 #define TH_N (FOC_OMEGA_AVG_MAX + 2U)
@@ -180,6 +183,50 @@ static void fill_status(const struct foc_cycle *c, struct foc_status *st, float 
 	st->v = c->cur.v;
 	st->vbus = vbus;
 	st->seq = c->seq;
+	st->hf_meas = c->meas_id;
+	st->hf_n = c->meas_n;
+	st->hf_par =
+		(c->meas_n > 0U) ? foc_sanitizef(c->meas_sum / (float)c->meas_n, FLT_MAX) : 0.0f;
+	st->hf_w = c->hfi_w;
+}
+
+static bool is_hf_state(enum foc_state s)
+{
+	return s == FOC_STATE_HF_LOCK || s == FOC_STATE_POLARITY;
+}
+
+/* Turn the PLL angle (and everything kept in its frame) by pi. */
+static void flip(struct foc_cycle *c)
+{
+	foc_pll_reset(&c->pll, c->pll.theta + FOC_PI_F, c->pll.omega);
+	for (unsigned int k = 0; k < TH_N; k++) {
+		c->th_hist[k] = foc_wrap_pi(c->th_hist[k] + FOC_PI_F);
+	}
+	/* Current-PI integrators by pi: the voltage vector stays put. */
+	rotate_integ(&c->cur, (struct foc_sincos){.sin = 0.0f, .cos = -1.0f});
+	c->theta_f = c->pll.theta;
+}
+
+/* Restart the HF measurement window on a new id; add this cycle's response. */
+static void measure(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_hfi_split *r)
+{
+	if (cmd->hf_meas != c->meas_id) {
+		c->meas_id = cmd->hf_meas;
+		c->meas_n = 0U;
+		c->meas_sum = 0.0f;
+	}
+	if (c->meas_id == 0U || r->hf_valid == 0U) {
+		return;
+	}
+
+	/* Along the axis injected in that period, per volt of its amplitude. */
+	float u = fabsf(c->hfi.h[0].u);
+	float x = foc_park(r->hf, c->hfi.h[0].sc).d / u;
+
+	if (u > 0.0f && isfinite(x)) {
+		c->meas_sum += x;
+		c->meas_n++;
+	}
 }
 
 /* Speed part of the HF weight: 1 below w_lo, 0 above w_hi. */
@@ -201,11 +248,18 @@ static float ramp(float x, float target, float step)
 /*
  * Injection level and the speed part of the HF weight for the next cycle,
  * from |omega_f|; \p entered: first cycle of RUN (start without fading).
+ * HF_LOCK and POLARITY (\p hf): full injection, HF error only.
  */
-static void hfi_schedule(struct foc_cycle *c, bool run, bool entered)
+static void hfi_schedule(struct foc_cycle *c, bool run, bool hf, bool entered)
 {
 	float w = fabsf(c->omega_f);
 
+	if (hf) {
+		c->hfi_req = 1U;
+		c->hfi_level = 1.0f;
+		c->hfi_s = 1.0f;
+		return;
+	}
 	if (!run) {
 		c->hfi_req = 0U;
 		c->hfi_level = 0.0f;
@@ -232,16 +286,29 @@ static void hfi_schedule(struct foc_cycle *c, bool run, bool entered)
 
 /*
  * The active-state part of foc_cycle_step() with HF injection configured.
- * Outside RUN the level is 0: no injection, the split passes the samples
- * through and the PLL runs on the EMF only, as in the v1 path.
+ * In ALIGN and IF the level is 0: no injection, the split passes the
+ * samples through and the PLL runs on the EMF only, as in the v1 path.
+ * HF_LOCK and POLARITY run closed loop on the PLL angle like RUN, with
+ * full injection and the HF error only.
  */
 static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, struct foc_abc i_abc,
 			       float vbus)
 {
 	bool run = (c->state == FOC_STATE_RUN);
-	bool entered = run && !c->hfi_run;
+	bool hf = is_hf_state(c->state);
+	bool closed = run || hf;
+	bool entered = closed && c->hfi_run == 0U;
 	float w_f = foc_sanitizef(cmd->w_forced, c->w_max);
+
+	if (cmd->flip != c->flip_seen) {
+		c->flip_seen = cmd->flip;
+		flip(c);
+	}
+
 	struct foc_hfi_split r = foc_hfi_split(&c->hfi, foc_clarke(i_abc));
+
+	measure(c, cmd, &r);
+
 	struct foc_ab v = foc_duty_to_ab(foc_duty_hist_applied(&c->hist), vbus);
 	struct foc_ab u = foc_hfi_applied(&c->hfi);
 
@@ -253,10 +320,10 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 
 	c->theta_f = foc_wrap_pi(c->theta_f + w_f * c->ts);
 	c->hfi_w = 0.0f;
-	if (run || cmd->pll_hold == 0U) {
+	if (closed || cmd->pll_hold == 0U) {
 		float eps = 0.0f;
 
-		if (r.hf_valid != 0U && run) {
+		if (r.hf_valid != 0U && closed) {
 			eps = foc_hfi_error(&c->hfi, r.hf);
 			c->hfi_eps = eps;
 			c->hfi_w = fminf(c->hfi_s, c->hfi_level);
@@ -266,14 +333,14 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
 	c->omega_f += c->k_omega * (omega_avg(c) - c->omega_f);
-	hfi_schedule(c, run, entered);
-	c->hfi_run = run ? 1U : 0U;
+	hfi_schedule(c, run, hf, entered);
+	c->hfi_run = closed ? 1U : 0U;
 
-	if (run) {
+	if (closed) {
 		c->theta_f = c->pll.theta;
 	}
-	float theta = run ? c->pll.theta : c->theta_f;
-	float omega = run ? c->pll.omega : w_f;
+	float theta = closed ? c->pll.theta : c->theta_f;
+	float omega = closed ? c->pll.omega : w_f;
 	struct foc_dq ref = {
 		.d = foc_sanitizef(cmd->i_ref.d, c->i_trip),
 		.q = foc_sanitizef(cmd->i_ref.q, c->i_trip),
@@ -299,10 +366,19 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 				     ? cmd->state
 				     : FOC_STATE_STOP;
 	struct foc_abc duty = zero;
+	bool was_stop = (c->state == FOC_STATE_STOP);
 
 	c->seq++;
 	if (transition(c, req)) {
 		unsigned int f = check(c, i_abc, vbus) | c->ext;
+
+		if (was_stop) {
+			/* A flip count from an earlier run is no request. */
+			c->flip_seen = cmd->flip;
+		}
+		if (is_hf_state(c->state) && c->hfi_on == 0U) {
+			f |= FOC_FAULT_CFG;
+		}
 
 		c->ext = 0U;
 		if (f != 0U) {
