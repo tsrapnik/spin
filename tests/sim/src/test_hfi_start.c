@@ -12,50 +12,15 @@
 #include <pmsm/motors/fit1036.h>
 
 #include "drive.h"
+#include "hfi_cfg.h"
 #include "sim.h"
 
-#define DEG (PLANT_PI / 180.0)
-
-static struct plant_params salient(void)
-{
-	struct plant_params p = sim_motor;
-
-	p.ld = FIT1036_LD;
-	p.lq = FIT1036_LQ;
-	p.dsat = FIT1036_DSAT;
-	p.cross = FIT1036_CROSS;
-	return p;
-}
-
-static struct foc_cycle_cfg cycle_cfg(void)
-{
-	struct foc_cycle_cfg c = drive_cycle_cfg;
-
-	c.hfi_vh = 2.0f;
-	c.hfi_ks = (FIT1036_LQ - FIT1036_LD) / (FIT1036_LQ + FIT1036_LD);
-	c.hfi_w_lo = 100.0f;
-	c.hfi_w_hi = 200.0f;
-	c.hfi_w_off = 300.0f;
-	c.hfi_t_fade = 0.02f;
-	return c;
-}
-
-static struct foc_seq_cfg seq_cfg(void)
-{
-	struct foc_seq_cfg s = drive_seq_cfg;
-
-	s.hfi = 1U;
-	s.t_lock = 0.05f;
-	s.i_pol = 0.5f;
-	s.t_pol_ramp = 0.01f;
-	s.t_pol_meas = 0.02f;
-	return s;
-}
+#define DEG HFI_DEG
 
 static void init(struct drive *d, const struct plant_params *prm, double th0)
 {
-	struct foc_cycle_cfg cc = cycle_cfg();
-	struct foc_seq_cfg sc = seq_cfg();
+	struct foc_cycle_cfg cc = hfi_cycle_cfg();
+	struct foc_seq_cfg sc = hfi_seq_cfg();
 
 	drive_init(d, prm, &cc, &sc);
 	d->i_noise = 2e-3f;
@@ -73,7 +38,7 @@ static double moved(const struct drive *d, double th0)
 
 ZTEST(sim_hfi_start, test_start_from_36_angles)
 {
-	struct plant_params prm = salient();
+	struct plant_params prm = hfi_salient();
 	int ok = 0, flips = 0;
 	double r_min = 10.0, r_max = 0.0, mv_max = 0.0, err_max = 0.0;
 
@@ -120,7 +85,7 @@ ZTEST(sim_hfi_start, test_start_from_36_angles)
 /* Hold 0 rpm, then a load step of about 0.3 A worth of torque. */
 ZTEST(sim_hfi_start, test_hold_zero_with_load_step)
 {
-	struct plant_params prm = salient();
+	struct plant_params prm = hfi_salient();
 	struct drive d;
 	double kt = 1.5 * FIT1036_PP * (double)FIT1036_PSI;
 	double err_max = 0.0;
@@ -151,7 +116,7 @@ ZTEST(sim_hfi_start, test_hold_zero_with_load_step)
 /* Speed steps that cross zero and the blend region, both ways. */
 ZTEST(sim_hfi_start, test_reversal_and_blend)
 {
-	struct plant_params prm = salient();
+	struct plant_params prm = hfi_salient();
 	struct drive d;
 	/* rad/s mechanical: +-50 rpm stays in HF; +-60 rad/s is above hfi_w_off. */
 	const float targets[] = {5.24f, -5.24f, 60.0f, -60.0f, 0.0f};
@@ -180,8 +145,8 @@ ZTEST(sim_hfi_start, test_reversal_and_blend)
 /* Sequencer asks for HF_LOCK, controller has no injection configured: trips. */
 ZTEST(sim_hfi_start, test_hfi_not_configured)
 {
-	struct plant_params prm = salient();
-	struct foc_seq_cfg sc = seq_cfg();
+	struct plant_params prm = hfi_salient();
+	struct foc_seq_cfg sc = hfi_seq_cfg();
 	struct drive d;
 
 	drive_init(&d, &prm, &drive_cycle_cfg, &sc);

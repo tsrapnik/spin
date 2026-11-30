@@ -1,0 +1,57 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Shared settings of the HF-injection sim tests: the salient FIT1036 plant
+ * and the controller and sequencer settings for the zero-speed start.
+ */
+
+#ifndef PMSM_SIM_HFI_CFG_H_
+#define PMSM_SIM_HFI_CFG_H_
+
+#include <pmsm/motors/fit1036.h>
+
+#include "drive.h"
+#include "sim.h"
+
+#define HFI_DEG (PLANT_PI / 180.0)
+
+/* sim_motor with the measured saliency, d saturation and cross-saturation. */
+static inline struct plant_params hfi_salient(void)
+{
+	struct plant_params p = sim_motor;
+
+	p.ld = FIT1036_LD;
+	p.lq = FIT1036_LQ;
+	p.dsat = FIT1036_DSAT;
+	p.cross = FIT1036_CROSS;
+	return p;
+}
+
+/* 2 V injection, blend 100..200 rad/s el, off above 300, 20 ms fade. */
+static inline struct foc_cycle_cfg hfi_cycle_cfg(void)
+{
+	struct foc_cycle_cfg c = drive_cycle_cfg;
+
+	c.hfi_vh = 2.0f;
+	c.hfi_ks = (FIT1036_LQ - FIT1036_LD) / (FIT1036_LQ + FIT1036_LD);
+	c.hfi_w_lo = 100.0f;
+	c.hfi_w_hi = 200.0f;
+	c.hfi_w_off = 300.0f;
+	c.hfi_t_fade = 0.02f;
+	return c;
+}
+
+/* Lock 50 ms, polarity 0.5 A with 20 ms windows and 10 ms ramps: RUN after 120 ms. */
+static inline struct foc_seq_cfg hfi_seq_cfg(void)
+{
+	struct foc_seq_cfg s = drive_seq_cfg;
+
+	s.hfi = 1U;
+	s.t_lock = 0.05f;
+	s.i_pol = 0.5f;
+	s.t_pol_ramp = 0.01f;
+	s.t_pol_meas = 0.02f;
+	return s;
+}
+
+#endif /* PMSM_SIM_HFI_CFG_H_ */

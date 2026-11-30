@@ -13,38 +13,15 @@
 #include <pmsm/motors/fit1036.h>
 
 #include "drive.h"
+#include "hfi_cfg.h"
 #include "sim.h"
 
-#define DEG (PLANT_PI / 180.0)
-
-static struct plant_params salient(void)
-{
-	struct plant_params p = sim_motor;
-
-	p.ld = FIT1036_LD;
-	p.lq = FIT1036_LQ;
-	p.dsat = FIT1036_DSAT;
-	p.cross = FIT1036_CROSS;
-	return p;
-}
-
-static struct foc_cycle_cfg hfi_cfg(void)
-{
-	struct foc_cycle_cfg c = drive_cycle_cfg;
-
-	c.hfi_vh = 2.0f;
-	c.hfi_ks = (FIT1036_LQ - FIT1036_LD) / (FIT1036_LQ + FIT1036_LD);
-	c.hfi_w_lo = 100.0f;
-	c.hfi_w_hi = 200.0f;
-	c.hfi_w_off = 300.0f;
-	c.hfi_t_fade = 0.02f;
-	return c;
-}
+#define DEG HFI_DEG
 
 /* Salient plant with sense noise, rotor at th0 (el), command RUN with i_ref. */
 static void start(struct drive *d, const struct plant_params *prm, double th0, float id, float iq)
 {
-	struct foc_cycle_cfg cc = hfi_cfg();
+	struct foc_cycle_cfg cc = hfi_cycle_cfg();
 
 	drive_init(d, prm, &cc, &drive_seq_cfg);
 	d->manual = true;
@@ -68,7 +45,7 @@ static double max_err(struct drive *d, float t)
 ZTEST(sim_hfi, test_lock_at_standstill)
 {
 	const double th0[] = {0.7, -1.2, 2.5, -2.9};
-	struct plant_params prm = salient();
+	struct plant_params prm = hfi_salient();
 
 	for (size_t k = 0; k < ARRAY_SIZE(th0); k++) {
 		struct drive d;
@@ -96,7 +73,7 @@ ZTEST(sim_hfi, test_lock_at_standstill)
 /* Rotor clamped (huge inertia): the HF axis moves with i_q by cross-saturation. */
 ZTEST(sim_hfi, test_angle_under_load)
 {
-	struct plant_params prm = salient();
+	struct plant_params prm = hfi_salient();
 	const float iq[] = {0.4f, 0.8f, -0.8f};
 
 	prm.j = 1.0f;
@@ -124,7 +101,7 @@ ZTEST(sim_hfi, test_angle_under_load)
  */
 ZTEST(sim_hfi, test_torque_through_blend_and_zero)
 {
-	struct plant_params prm = salient();
+	struct plant_params prm = hfi_salient();
 	struct drive d;
 	const double w_turn = 600.0; /* rad/s el */
 	const float iq = 0.03f;
@@ -176,8 +153,8 @@ ZTEST(sim_hfi, test_torque_through_blend_and_zero)
 /* Injection configured, v1 start: ALIGN, IF, handover above hfi_w_off, no injection. */
 ZTEST(sim_hfi, test_v1_start_with_hfi_configured)
 {
-	struct plant_params prm = salient();
-	struct foc_cycle_cfg cc = hfi_cfg();
+	struct plant_params prm = hfi_salient();
+	struct foc_cycle_cfg cc = hfi_cycle_cfg();
 	struct drive d;
 
 	drive_init(&d, &prm, &cc, &drive_seq_cfg);

@@ -717,3 +717,26 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - Device: `motor.c` counts the two states as on, the shell names them (`hf-lock`, `polarity`). Binding and status
   fields follow in Z4.
 
+#### Z3.4 robustness
+
+- 2026-11-30 (Z3.4): most Z3.4 scenarios came with Z3.2/Z3.3 (36 start angles, hold with load step, ±50 rpm
+  reversal, blend region both ways, noise on, v1 unchanged). New `tests/sim/src/test_hfi_robust.c`: the plant off
+  the controller by ±30 % in L (L_d and L_q together), k_s (L_q moved), d saturation (polarity contrast) and Rs, plus
+  one corner with all four in the weak direction (L +30 %, k_s −30 %, saturation −30 %, Rs +30 %); each: 12 start
+  angles, then +5.24 / −5.24 / +60 / −60 / 0 rad/s mech. Shared settings moved to `tests/sim/src/hfi_cfg.h`.
+
+  | Variant | Contrast | Start err (° el) | Motion before RUN (° mech) | Run err (° el) | Speed err / tolerance |
+  |---|---|---|---|---|---|
+  | L −30 % / +30 % | 1.090 / 1.092 | 0.70 / 1.28 | 0.010 / 0.015 | 1.93 / 2.90 | 0.29 / 0.59 |
+  | k_s −30 % / +30 % | 1.092 / 1.092 | 1.37 / 0.77 | 0.015 / 0.011 | 2.87 / 2.07 | 0.58 / 0.37 |
+  | saturation −30 % / +30 % | 1.063 / 1.121 | 0.99 / 0.99 | 0.012 | 2.37 | 0.44 |
+  | Rs −30 % / +30 % | 1.092 | 0.98 / 1.00 | 0.013 / 0.012 | 2.37 / 2.38 | 0.42 / 0.46 |
+  | worst corner | 1.063 | 1.79 | 0.018 | 3.43 | 0.83 |
+
+  All 108 starts correct. A k_s mismatch only scales the HF loop gain (ε slope (1 + k_s)/(2k_s) of the controller vs
+  the plant's), Rs hardly matters at these currents; the weakest point is the polarity contrast, still 6× the 1 %
+  threshold at −30 % saturation. Not modelled: k_s varying with rotor position (bench 22–36 %), dead time, the
+  position dependence of the polarity contrast: those are for Z5.1 on hardware.
+- The sim suite now runs ~75 s on native_sim (twister) and ~60 s under ASan, over twister's 60 s default:
+  `timeout: 900` in `tests/sim/testcase.yaml`.
+

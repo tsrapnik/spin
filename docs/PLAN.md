@@ -134,9 +134,10 @@ Patents dates are estimates.
 - [x] Z3.3 Polarity test and start path: states HF_LOCK and POLARITY in `foc_cycle`/`foc_seq`, speed reference through
   zero, method selected by `foc_seq_cfg.hfi` (DT property in Z4.1). Claims of US10784805, US11894740 and US11251734
   read and recorded in the IP table; polarity test made one-sided because of US10784805 (LOG.md, Z3.3 start path)
-- [ ] Z3.4 Sim scenarios (CI): start from 36 rotor angles with rotor motion < 5° mechanical before RUN and correct
+- [x] Z3.4 Sim scenarios (CI): start from 36 rotor angles with rotor motion < 5° mechanical before RUN and correct
   polarity; hold 0 rpm with load steps; slow reversal ±50 rpm; ramp through the blend region both ways; L_d/L_q/k_s
-  ±30 %, Rs ±30 %, noise on; v1 scenarios unchanged
+  ±30 %, Rs ±30 %, noise on; v1 scenarios unchanged. `tests/sim/src/test_hfi_{cycle,start,robust}.c`; d saturation
+  ±30 % and an all-worst corner added (LOG.md, Z3.4 robustness)
 
 ### Z4 Device and shell
 - [ ] Z4.1 Binding: `zero-speed`, `hfi-voltage-millivolts`, `saliency-permille` (L_d/L_q via the motor dtsi), blend speeds,

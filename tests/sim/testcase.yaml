@@ -2,6 +2,8 @@ common:
   tags:
     - pmsm
     - sim
+  # The HFI scenarios (36 starts, the +-30 % matrix) take ~50 s natively, several times that under ASan.
+  timeout: 900
 # Host only: the plant runs in double precision and has no target use.
 tests:
   pmsm.sim:
