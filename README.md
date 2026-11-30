@@ -3,7 +3,8 @@
 Sensorless field-oriented control (FOC) for PMSMs, as an out-of-tree Zephyr module.
 Textbook algorithms, float32, MCU-agnostic except for one power-stage driver.
 
-Status, decisions and milestones: [docs/PLAN.md](docs/PLAN.md) · hardware: [docs/HARDWARE.md](docs/HARDWARE.md)
+Current plan: [docs/PLAN.md](docs/PLAN.md) · design decisions: [docs/DESIGN.md](docs/DESIGN.md) · engineering log:
+[docs/LOG.md](docs/LOG.md) · hardware: [docs/HARDWARE.md](docs/HARDWARE.md)
 · bring-up method and measurements: [docs/BRINGUP.md](docs/BRINGUP.md) · backlog: [docs/FEATURES.md](docs/FEATURES.md).
 Runs on a NUCLEO-C542RC + X-NUCLEO-IHM16M1 + DFRobot FIT1036, and on `native_sim` against a motor model.
 

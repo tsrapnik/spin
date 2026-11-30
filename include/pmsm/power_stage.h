@@ -3,7 +3,7 @@
  *
  * Power-stage driver class: a three-phase bridge with synchronised PWM and
  * current/bus-voltage sampling. This is the only per-MCU part of the motor
- * stack (see docs/PLAN.md, "Abstraction boundary").
+ * stack (see docs/DESIGN.md, "Abstraction boundary").
  *
  * Timing contract, per PWM period k:
  *

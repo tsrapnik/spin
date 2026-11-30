@@ -98,7 +98,7 @@ properties:
     description: |
       Switch from I/f to the observer; also the lowest running speed. Must
       be well above the speed where the back-EMF equals R * start-current
-      (see docs/PLAN.md, insights M3.2).
+      (see docs/LOG.md, M3.2–M3.4).
 
   align-time-ms:
     type: int

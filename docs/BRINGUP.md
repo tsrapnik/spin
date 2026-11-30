@@ -3,7 +3,7 @@
 How this project went from an empty repository to a sensorless FOC drive spinning a real motor, written as a
 method to repeat on the next board, motor or MCU. Each stage below has the setup, what to measure, the
 go/no-go criteria and what actually happened here (NUCLEO-C542RC + X-NUCLEO-IHM16M1 + DFRobot FIT1036, 12 V).
-Details and raw numbers are in the insights log of [PLAN.md](PLAN.md); the pin map and board mods are in
+Details and raw numbers are in the engineering log [LOG.md](LOG.md); the pin map and board mods are in
 [HARDWARE.md](HARDWARE.md).
 
 ## Principles
@@ -18,7 +18,7 @@ Details and raw numbers are in the insights log of [PLAN.md](PLAN.md); the pin m
    behaviour it believes in. Measure each, feed the numbers back into one parameter set, rerun the sim.
 5. **Build the instruments into the firmware.** A debug pin, a timing counter, a trace buffer and a status
    command cost little and replace guessing. Every one of them found a bug here.
-6. **Write down every finding** (the PLAN insights log): numbers, the cause, the fix. Half of this document is
+6. **Write down every finding** (the engineering log, [LOG.md](LOG.md)): numbers, the cause, the fix. Half of this document is
    that log, reordered.
 
 ## Equipment

@@ -7,7 +7,7 @@
  * \brief DFRobot FIT1036 on the X-NUCLEO-IHM16M1: one parameter set for the
  * devicetree (integers with unit suffixes) and for C (floats, SI units).
  *
- * Measured values, docs/HARDWARE.md and the PLAN insights (M5.1, M5.2):
+ * Measured values, docs/HARDWARE.md and docs/LOG.md (M5.1, M5.2):
  * - Resistance: 1.93 ohm winding plus about 0.6 ohm per bridge leg
  *   (STSPIN830 on-resistance and shunt). The controller computes voltages
  *   from duties, so it sees the sum; the sim lumps the bridge into the

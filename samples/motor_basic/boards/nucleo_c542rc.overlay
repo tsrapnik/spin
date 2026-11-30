@@ -33,7 +33,7 @@
 			       <&gpiob 15 GPIO_ACTIVE_HIGH>;
 		standby-gpios = <&gpioc 1 GPIO_ACTIVE_LOW>;
 		break-input = "active-low";
-		/* STSPIN830 break-before-make (PLAN insights M5.2). */
+		/* STSPIN830 break-before-make (docs/LOG.md, M5.2 dead time). */
 		dead-time-ns = <200>;
 		adc = <&adc1>;
 		adc-channels = <1 7 6 0>; /* I_U PA1, I_V PB1, I_W PB0, VBUS PA0 */

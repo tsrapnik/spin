@@ -5,25 +5,27 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 ## Deferred from v1 scope
 - Auto-restart after fault (configurable retries/back-off)
 - Stall / observer-loss detection (inputs exist: `foc_pll.err`, `foc_pll.f_err`, `|ê|` vs ψ·ω̂)
-- Sensorless reversal through zero speed (v1: the observer is unreliable near standstill; stop and restart instead)
+- Sensorless reversal through zero speed for motors **without** saliency (HFI motors: PLAN v2): I/f through zero with a
+  stabilising loop (torque without position; recorded as not chosen for v2 in PLAN.md)
 - Smooth angle-error blend from forced angle to observer (v1: hard switch)
 - Lower handover speed: reduce i_d before the switch, or compensate the Rs error in I/f (v1 switches at 30 rad/s
-  because ΔR·i_d reads as EMF, see PLAN insights M3.2)
+  because ΔR·i_d reads as EMF, see LOG.md, M3.2–M3.4)
 - Report voltage saturation in `motor_status` (and `motor status`): at the voltage limit the speed silently
   settles below the target (sample at 24 V with 1 mNm·s/rad friction tops out at ≈ 980 rpm); SPMSM field weakening
   to go beyond it
 - Active damping of the align/I/f swing (q current from the EMF in the forced frame), if the hardware needs it
-- Minimum running speed below the handover speed (the observer tracks down to ≈ 5 rad/s once locked)
+- Minimum running speed below the handover speed on the v1 (I/f) path (the observer tracks down to ≈ 5 rad/s once
+  locked); HFI motors get it from PLAN v2
 - Runtime parameter override (API + shell `motor params`)
 - Gain/parameter persistence via Zephyr settings
 - Fault callback in the public API
 - Multi-motor validation (two instances on one MCU, ISR budget)
 
 ## Control & estimation
-- Angle wobble from back-EMF harmonics (≈ 1.35° at 6·f_e, PLAN insights speed noise): the speed feedback is
+- Angle wobble from back-EMF harmonics (≈ 1.35° at 6·f_e, LOG.md, speed noise): the speed feedback is
   averaged, but the current loop still runs in the wobbling frame (≈ 22 mA of 6·f_e in i_q). Harmonic-aware observer
   (EMF model with 5th/7th terms) or angle correction from a measured EMF shape
-- Residual speed-estimate ripple (≈ 9 rpm sd at 400 rpm, PLAN insights 2·f_e ripple): the 24-slot line at
+- Residual speed-estimate ripple (≈ 9 rpm sd at 400 rpm, LOG.md, 2·f_e ripple): the 24-slot line at
   24·f_m (≈ 2 % EMF ripple, constant with speed) needs a slot-harmonic term in the observer or a slower speed loop;
   the exact-2·f_e line (falls with speed, cause open) needs a per-phase current-gain calibration and a d-current
   step at constant speed to tell sensing from motor asymmetry
@@ -34,7 +36,6 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - Faster per-cycle code: 14 µs mean / 18–20 µs max in the ADC interrupt while running (≈ 2000 cycles at 144 MHz,
   28 % CPU); profile `foc_cycle_step` (observer, PLL, sincos) with the DWT counter
 - Measure phase voltages (resistor dividers) → better observer at low speed, dead-time-free voltage
-- Closed-loop startup (HFI / signal injection, initial position detection, zero-speed operation)
 - Current-loop decoupling feed-forward (−ωL·iq on d, +ω(L·id + ψ) on q): faster disturbance rejection at
   high speed; v1 relies on the PI integrators
 - Half-period duty latch: TIM1 update at both peak and valley (RCR = 0), duty from ISR k latched at the
@@ -68,6 +69,13 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - More static checks: CodeChecker/clang-tidy and sparse (`ZEPHYR_SCA_VARIANT`), MISRA C:2012 checking
   of the Zephyr guideline subset (ECLAIR/Coverity, commercial). Only if safety-style compliance is wanted
 - Real-time data logging (ring buffer → RTT/shell), scope/tuning host tool
-- Non-ideal inverter in sim (dead-time, switch drops, ADC quantisation/noise); the sim power stage reports
-  `dead-time-ns` but does not model it
+- Non-ideal inverter in sim (dead-time, switch drops); the sim power stage reports `dead-time-ns` but does not model
+  it. ADC quantisation/noise: PLAN v2, Z2.2
 - Userspace access to the power-stage API (syscalls); v1 calls it from the kernel only (ISR + motor thread)
+
+## Documentation
+- Short README as a signpost: only what the library is, what it runs on and its status, then one line per reader
+  pointing to a dedicated doc: API (Doxygen / headers overview), physics and maths behind the library (the current
+  README sections: frames, motor model, gains, observer, timing, diagrams), setting up your own motor (integration
+  guide + BRINGUP.md), playing with the example board (NUCLEO-C542RC + IHM16M1 + FIT1036 guide: HARDWARE.md and
+  the samples), design decisions (DESIGN.md), contributing/tests (build, lint, twister)

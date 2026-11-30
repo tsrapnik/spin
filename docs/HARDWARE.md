@@ -11,7 +11,7 @@ real hardware.
 | Part | Role | Source | Notes |
 |---|---|---|---|
 | NUCLEO-C542RC (MB2213) | Control board, STM32C542RC | Mouser | Same PCB and headers as NUCLEO-C562RE, but only **ADC1**. Fine for v1, which uses only TIM1 + ADC1 |
-| X-NUCLEO-IHM16M1 | Power stage: STSPIN830, 3 low-side shunts, TSV994 op-amps | Mouser | 7–45 V, 1.5 A rms. Morpho-only connection (CN7/CN10). Measured ≈ 0.6 Ω per leg (RDS(on) + shunt) and ≈ 200–250 ns break-before-make on OUTx (PLAN insights M5.2) |
+| X-NUCLEO-IHM16M1 | Power stage: STSPIN830, 3 low-side shunts, TSV994 op-amps | Mouser | 7–45 V, 1.5 A rms. Morpho-only connection (CN7/CN10). Measured ≈ 0.6 Ω per leg (RDS(on) + shunt) and ≈ 200–250 ns break-before-make on OUTx ([LOG.md](LOG.md), M5.2 dead time) |
 | DFRobot FIT1036 (4015 gimbal) | PMSM, 24N22P, AS5600 encoder | Mouser `426-FIT1036` | Sold as "BLDC", but it is a concentrated-winding gimbal outrunner and is meant for FOC (see Motor) |
 | Bench PSU | DC bus | Already owned | 30 V / 5 A, adjustable, with current limit |
 
@@ -26,7 +26,7 @@ Alternative control board: NUCLEO-C5A3ZG (Nucleo-144) connected with jumper wire
 | Speed | 1100 rpm @ 24 V | DFRobot |
 | Max torque | 3500 g·cm ≈ 0.34 Nm (≈ 15 N at the 22.5 mm rim) | DFRobot |
 | Pole pairs | 11 (24 slots, 22 poles) | DFRobot wiki |
-| Resistance | **Rs ≈ 1.93 Ω** per phase: 3.8 / 3.9 / 3.9 Ω line-to-line, halved (the wiki's 4.8 / 7.2 Ω match neither) | measured 2026-11-27, room temperature. The controller uses 2.53 Ω (winding + 0.6 Ω per IHM16M1 leg, PLAN insights M5.2), `include/pmsm/motors/fit1036.h` |
+| Resistance | **Rs ≈ 1.93 Ω** per phase: 3.8 / 3.9 / 3.9 Ω line-to-line, halved (the wiki's 4.8 / 7.2 Ω match neither) | measured 2026-11-27, room temperature. The controller uses 2.53 Ω (winding + 0.6 Ω per IHM16M1 leg, [LOG.md](LOG.md), M5.2 dead time), `include/pmsm/motors/fit1036.h` |
 | Inductance | **Ls ≈ 0.63 mH** per phase: 30 mV pp at 1 kHz line-to-line drives 1.2 mA rms, so \|Z\| = 10.6 mV / 1.2 mA = 8.84 Ω, X = √(8.84² − 3.87²) = 7.95 Ω, L_ll = X / (2π·1 kHz) = 1.27 mH, halved. Small-signal, one rotor position (Ld ≈ Lq assumed for a surface-magnet gimbal motor). Electrical time constant Ls/Rs ≈ 0.33 ms | measured 2026-11-27 |
 | Flux linkage | **ψ ≈ 9.6 mWb**: back-EMF line-to-line 16 V pp at a 13 ms electrical period (hand-turned), so E_ph,peak = 8/√3 = 4.62 V at ωe = 2π/13 ms = 483 rad/s. Predicts ≈ 1260 rpm no-load at 24 V with SVPWM (DFRobot: 1100 rpm) | measured 2026-11-27 |
 | Kt | **≈ 0.16 Nm/A** (1.5·p·ψ, peak phase current) | from ψ |
@@ -102,7 +102,7 @@ check the sign convention in M5.2.
 to PC4 (NTC, IN2) and PC5 (BEMF W, IN5) if they are ever used.
 
 Only ADC1 is available, so the two phase currents per cycle are sampled sequentially, with about 1 µs skew. This matches the
-"ADC1 only" decision in `PLAN.md`.
+"ADC1 only" decision in [DESIGN.md](DESIGN.md).
 
 ### Optional / later
 

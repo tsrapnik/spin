@@ -7,8 +7,12 @@ X-NUCLEO-IHM16M1 + DFRobot FIT1036; CI runs on `native_sim`.
 
 ## Living docs — update after every step
 
-- `docs/PLAN.md`: goal, **decisions table** (binding: read it before designing anything), milestones
-  with status markers, and an **insights log** at the end. Mark progress and append insights as you go.
+- `docs/PLAN.md`: the **current phase** (v2: zero-speed operation by HF injection): goal, decisions (binding),
+  IP rules, backup plan and rejected alternatives, milestones (Z0…) with status markers. Mark progress as you go.
+- `docs/DESIGN.md`: **binding decisions of finished phases** (v1 table), module layout, power-stage contract,
+  verification. Read it and the plan's decisions before designing anything.
+- `docs/LOG.md`: **engineering log**, append-only: findings with numbers, cause and fix after every step, in the
+  current phase's section. Refer to entries as "LOG.md, <heading>".
 - `docs/FEATURES.md`: backlog. Anything not needed for v1 goes here, not into code.
 - `docs/HARDWARE.md`: BOM, board mods, pin map, motor parameters (many marked ⚠ unverified/estimate).
 - `docs/BRINGUP.md`: the staged bring-up method with the measurements (sim → PWM → sampling → motor
@@ -56,7 +60,7 @@ To check codegen, disassemble the twister ARM build:
 
 ## Architecture
 
-Layers (see the module layout and power-stage API in `docs/PLAN.md`):
+Layers (see the module layout and power-stage API in `docs/DESIGN.md`):
 
 1. **Math core** — `include/pmsm/foc.h` + `lib/foc/` (`CONFIG_PMSM_FOC`). Plain C99, float32,
    **no Zephyr includes**, so it is portable and testable as-is. Contains the current loop (`foc.c`),

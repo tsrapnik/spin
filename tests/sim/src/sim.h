@@ -3,7 +3,7 @@
  *
  * Closed-loop harness: plant + FOC core. The current loop runs every PWM
  * cycle, the speed PI every speed_div cycles (the 1 kHz motor thread), as
- * decided in docs/PLAN.md. The observer and PLL run every cycle on the
+ * decided in docs/DESIGN.md. The observer and PLL run every cycle on the
  * sampled current and the applied duty; with sensorless = false the loops
  * use the true angle and speed, otherwise the estimates.
  */

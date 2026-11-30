@@ -3,7 +3,7 @@
 Power-stage check
 #################
 
-Milestones M5.1 and M5.2 (``docs/PLAN.md``) on nucleo_c542rc + X-NUCLEO-IHM16M1:
+v1 milestones M5.1 and M5.2 (``docs/LOG.md``) on nucleo_c542rc + X-NUCLEO-IHM16M1:
 the ``pmsm,stm32-power-stage`` driver runs TIM1 at 20 kHz and samples the three
 shunt currents and the bus voltage every period.
 
