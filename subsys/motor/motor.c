@@ -144,6 +144,8 @@ static void on_sample(const struct device *ps, const struct power_stage_sample *
 			.e_mag = st->e_mag,
 			.id = st->i.d,
 			.iq = st->i.q,
+			.hf_eps = st->hf_eps,
+			.hf_w = st->hf_w,
 		};
 		atomic_dec(&d->tr_left);
 	}
@@ -279,6 +281,11 @@ int motor_get_status(const struct device *dev, struct motor_status *st)
 		.vbus = d->st.vbus,
 		.emf = d->st.e_mag,
 		.late = d->late,
+		.hfi = d->seq.hfi != 0U,
+		.hfi_level = is_on(d->st.state) ? d->st.hf_level : 0.0f,
+		.hfi_weight = is_on(d->st.state) ? d->st.hf_w : 0.0f,
+		.pol_ratio = d->seq.pol_ratio,
+		.pol_flipped = d->seq.pol_flipped != 0U,
 	};
 	k_mutex_unlock(&d->lock);
 	return 0;

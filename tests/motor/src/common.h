@@ -13,6 +13,12 @@
 #include <pmsm/motor.h>
 #include <pmsm/plant.h>
 
+/*
+ * The motor under test uses zero-speed = "hfi" (scenario pmsm.motor.hfi,
+ * hfi.overlay): the align/I-f suites are left out, test_hfi.c runs.
+ */
+#define MOTOR_HFI DT_ENUM_IDX(DT_NODELABEL(motor0), zero_speed)
+
 extern const struct device *const motor;
 extern const struct device *const ps;
 

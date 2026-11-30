@@ -13,10 +13,16 @@
 const struct device *const motor = DEVICE_DT_GET(DT_NODELABEL(motor0));
 const struct device *const ps = DEVICE_DT_GET(DT_NODELABEL(ps));
 
-/* As app.overlay. */
+/* As app.overlay (and hfi.overlay: saturation saliency on the power stage). */
 static const struct plant_params plant_prm = {
 	.rs = FIT1036_RS,
 	.ls = FIT1036_LS,
+#if DT_NODE_HAS_PROP(DT_NODELABEL(ps), d_inductance_nano_henries)
+	.ld = FIT1036_LD,
+	.lq = FIT1036_LQ,
+	.dsat = FIT1036_DSAT,
+	.cross = FIT1036_CROSS,
+#endif
 	.psi = FIT1036_PSI,
 	.pole_pairs = FIT1036_PP,
 	.j = FIT1036_J,

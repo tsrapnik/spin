@@ -15,6 +15,9 @@
 
 #include "common.h"
 
+/* align/I-f motor only (see MOTOR_HFI). */
+#if !MOTOR_HFI
+
 #define RPM (6.28318530718 / 60.0)
 
 static const char *out;
@@ -160,3 +163,5 @@ ZTEST(motor_shell, test_bad_args)
 }
 
 ZTEST_SUITE(motor_shell, NULL, setup, motor_test_before, NULL, NULL);
+
+#endif /* !MOTOR_HFI */

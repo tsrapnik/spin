@@ -26,3 +26,31 @@ tests:
       - nucleo_c542rc
     integration_platforms:
       - nucleo_c542rc
+  pmsm.motor.hfi:
+    # zero-speed = "hfi" on the salient, noisy sim motor (src/test_hfi.c).
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=hfi.overlay
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+  pmsm.motor.hfi.sanitize:
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=hfi.overlay
+    platform_allow:
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim/native/64
+    extra_configs:
+      - CONFIG_ASAN=y
+      - CONFIG_ASAN_RECOVER=n
+      - CONFIG_UBSAN=y
+  pmsm.motor.hfi.build:
+    build_only: true
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=hfi.overlay
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc
+

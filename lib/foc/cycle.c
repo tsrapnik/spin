@@ -188,6 +188,8 @@ static void fill_status(const struct foc_cycle *c, struct foc_status *st, float 
 	st->hf_par =
 		(c->meas_n > 0U) ? foc_sanitizef(c->meas_sum / (float)c->meas_n, FLT_MAX) : 0.0f;
 	st->hf_w = c->hfi_w;
+	st->hf_level = c->hfi_level;
+	st->hf_eps = c->hfi_eps;
 }
 
 static bool is_hf_state(enum foc_state s)

@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * Scenario pmsm.motor.hfi: the same motor with zero-speed = "hfi". The
+ * simulated FIT1036 gets its saturation saliency and the IHM16M1 sense
+ * noise; the controller gets the small-signal inductances.
+ */
+
+&ps {
+	FIT1036_DT_SALIENCY;
+	IHM16M1_DT_SENSE_NOISE;
+	noise-seed = <12345>;
+};
+
+&motor0 {
+	zero-speed = "hfi";
+	FIT1036_DT_HFI;
+};

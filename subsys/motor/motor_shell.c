@@ -203,11 +203,13 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 
 	shell_print(sh, "%s: %s", dev->name, state_name(st.state));
 	if (st.state == FOC_STATE_FAULT) {
-		shell_print(sh, "  faults  0x%x%s%s%s%s", st.faults,
+		shell_print(sh, "  faults  0x%x%s%s%s%s%s%s", st.faults,
 			    (st.faults & FOC_FAULT_OC) ? " over-current" : "",
 			    (st.faults & FOC_FAULT_OV) ? " over-voltage" : "",
 			    (st.faults & FOC_FAULT_UV) ? " under-voltage" : "",
-			    (st.faults & FOC_FAULT_EXT) ? " break" : "");
+			    (st.faults & FOC_FAULT_EXT) ? " break" : "",
+			    (st.faults & FOC_FAULT_CFG) ? " config" : "",
+			    (st.faults & FOC_FAULT_HFI) ? " polarity" : "");
 	}
 	shell_print(sh, "  speed   %s rpm (ref %s, target %s), pll %s",
 		    fmt(b[0], sizeof(b[0]), st.speed / RPM, 1),
@@ -220,6 +222,15 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 		    fmt(b[1], sizeof(b[1]), st.v.q, 2));
 	shell_print(sh, "  vbus    %s V, emf %s V", fmt(b[0], sizeof(b[0]), st.vbus, 2),
 		    fmt(b[1], sizeof(b[1]), st.emf, 2));
+	if (st.hfi) {
+		shell_print(sh, "  hfi     level %s, weight %s, polarity %s%s",
+			    fmt(b[0], sizeof(b[0]), st.hfi_level, 2),
+			    fmt(b[1], sizeof(b[1]), st.hfi_weight, 2),
+			    fmt(b[2], sizeof(b[2]), st.pol_ratio, 3),
+			    (st.pol_ratio <= 0.0f) ? " (not tested)"
+			    : st.pol_flipped       ? " (flipped)"
+						   : " (kept)");
+	}
 	shell_print(sh, "  late    %u", st.late);
 	return 0;
 }
@@ -242,15 +253,18 @@ static int cmd_trace(const struct shell *sh, size_t argc, char **argv)
 			shell_error(sh, "%s: no complete trace (%d)", dev->name, ret);
 			return ret;
 		}
-		shell_print(sh, "omega,omega_f,e_mag,id,iq");
+		shell_print(sh, "omega,omega_f,e_mag,id,iq,hf_eps,hf_w");
 		for (size_t k = 0; k < n; k++) {
-			char b[5][32];
+			char b[7][32];
 
-			shell_print(sh, "%s,%s,%s,%s,%s", fmt(b[0], sizeof(b[0]), s[k].omega, 2),
+			shell_print(sh, "%s,%s,%s,%s,%s,%s,%s",
+				    fmt(b[0], sizeof(b[0]), s[k].omega, 2),
 				    fmt(b[1], sizeof(b[1]), s[k].omega_f, 2),
 				    fmt(b[2], sizeof(b[2]), s[k].e_mag, 3),
 				    fmt(b[3], sizeof(b[3]), s[k].id, 4),
-				    fmt(b[4], sizeof(b[4]), s[k].iq, 4));
+				    fmt(b[4], sizeof(b[4]), s[k].iq, 4),
+				    fmt(b[5], sizeof(b[5]), s[k].hf_eps, 3),
+				    fmt(b[6], sizeof(b[6]), s[k].hf_w, 2));
 		}
 		return 0;
 	}

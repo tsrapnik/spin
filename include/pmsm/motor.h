@@ -22,6 +22,7 @@
 #ifndef PMSM_MOTOR_H_
 #define PMSM_MOTOR_H_
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/device.h>
 #include <pmsm/foc.h>
@@ -56,6 +57,16 @@ struct motor_status {
 	float emf;          /**< Back-EMF estimate magnitude, V. */
 	/** Motor-thread periods missed since init (the thread ran late). */
 	uint32_t late;
+	/** zero-speed = "hfi": the fields below are valid. */
+	bool hfi;
+	float hfi_level;  /**< Injection level 0..1 (amplitude = level * hfi-voltage). */
+	float hfi_weight; /**< Weight of the HF angle in the PLL, 0..1 (1 - observer weight). */
+	/**
+	 * Last polarity test: HF response with the bias / without; > 1 kept,
+	 * < 1 flipped; 0 before the first test.
+	 */
+	float pol_ratio;
+	bool pol_flipped; /**< The last polarity test turned the angle by pi. */
 };
 
 /**
@@ -113,6 +124,8 @@ struct motor_trace_sample {
 	float omega_f; /**< Low-passed PLL speed, rad/s electrical. */
 	float e_mag;   /**< Back-EMF estimate magnitude, V. */
 	float id, iq;  /**< Measured current in the control frame, A. */
+	float hf_eps;  /**< HF angle error of the last valid sample (~ rad); hfi only. */
+	float hf_w;    /**< Weight of the HF angle in the PLL, 0..1; hfi only. */
 };
 
 /**

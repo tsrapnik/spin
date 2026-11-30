@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-SAMPLE_FLOATS = 5  # omega, omega_f, e_mag, id, iq (struct motor_trace_sample)
+SAMPLE_FLOATS = 7  # omega, omega_f, e_mag, id, iq, hf_eps, hf_w (struct motor_trace_sample)
 F_PWM = 20000.0
 
 
@@ -75,7 +75,7 @@ def analyse(args):
     rpm = 2.0 * np.pi / 60.0
     for fn in args.files:
         a = np.fromfile(fn, dtype="<f4").reshape(-1, SAMPLE_FLOATS)
-        om, omf, e, i_d, i_q = a.T
+        om, omf, e, i_d, i_q, _eps, _hw = a.T
         pp = args.pole_pairs
         fe = om.mean() / (2.0 * np.pi)
         fm = fe / pp

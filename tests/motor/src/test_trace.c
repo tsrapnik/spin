@@ -8,6 +8,9 @@
 
 #include "common.h"
 
+/* align/I-f motor only (see MOTOR_HFI). */
+#if !MOTOR_HFI
+
 ZTEST(motor_trace, test_trace_running)
 {
 	const struct motor_trace_sample *s;
@@ -35,3 +38,5 @@ ZTEST(motor_trace, test_trace_running)
 }
 
 ZTEST_SUITE(motor_trace, NULL, NULL, motor_test_before, NULL, NULL);
+
+#endif /* !MOTOR_HFI */

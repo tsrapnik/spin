@@ -14,6 +14,9 @@
 
 #include "common.h"
 
+/* align/I-f motor only (see MOTOR_HFI). */
+#if !MOTOR_HFI
+
 ZTEST(motor, test_start_run_speed)
 {
 	zassert_ok(motor_start(motor, 50.0f));
@@ -141,3 +144,5 @@ ZTEST(motor, test_bad_args)
 }
 
 ZTEST_SUITE(motor, NULL, NULL, motor_test_before, NULL, NULL);
+
+#endif /* !MOTOR_HFI */

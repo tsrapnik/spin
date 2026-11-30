@@ -756,3 +756,21 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   `motor_start`/`motor_set_speed` needed no code change (the sequencer clamps); their docs describe both methods.
   An HFI build in CI comes with the Z4.2 device tests.
 
+#### Z4.2 status, shell, device tests
+
+- 2026-11-30 (Z4.2): `foc_status` gets `hf_level` and `hf_eps`; `motor_status` gets `hfi` (method), `hfi_level`,
+  `hfi_weight` (0 while off), `pol_ratio` and `pol_flipped` (the last polarity test, kept in STOP). `motor status`
+  prints `hfi     level 1.00, weight 1.00, polarity 1.091 (kept|flipped|not tested)` for HFI motors and names the
+  two new states (`hf-lock`, `polarity`) and fault bits (`config`, `polarity`). `motor_trace_sample` gets `hf_eps`
+  and `hf_w` (7 floats, 28 bytes); `trace dump` and `scripts/motor_trace.py` (`SAMPLE_FLOATS`) follow.
+- Bug found by the new shell test: the polarity ratio was printed with 4 decimals, but the shell's `fmt()` supports
+  0…3 (its scale table has four entries), so it read past the table ("1.12449759"). Now 3 decimals.
+- `tests/motor`: new scenarios `pmsm.motor.hfi` (+ `.sanitize`, `.build` for nucleo_c542rc) with `hfi.overlay`:
+  the sim power stage gets the FIT1036 saliency and the IHM16M1 sense noise, the motor `zero-speed = "hfi"`. The
+  align/I-f suites compile out (`MOTOR_HFI` in `common.h`), `src/test_hfi.c` runs instead: start at 0 through
+  HF_LOCK and POLARITY (no ALIGN/IF; ratio 1.09, not flipped, rotor still), start 160° off (flipped, ratio 0.917,
+  then +10 rad/s turns the rotor forwards), ±5 rad/s through zero and ±60 rad/s above hfi-off (level and weight 1
+  resp. 0, speed within 5 %), hardware break during HF_LOCK (FAULT, `-EIO` on start, stop clears, restart works),
+  shell status lines in all states and with negative and zero targets, trace at standstill (`hf_w` 1, |ε| < 0.15).
+  A first try at ±10 rad/s failed on the weight: 10 rad/s = 95 rpm is already inside the blend (low end 90 rpm).
+

@@ -937,6 +937,8 @@ struct foc_status {
 	unsigned int hf_n;     /**< Valid HF samples in the window. */
 	float hf_par;          /**< Mean along-axis HF response per volt, A/V; 0 if none. */
 	float hf_w;            /**< Weight of the HF error in the PLL, 0..1. */
+	float hf_level;        /**< Injection level 0..1 (amplitude = level * hfi_vh). */
+	float hf_eps;          /**< HF angle error of the last valid sample, [-1, 1] (~ rad). */
 };
 
 /**

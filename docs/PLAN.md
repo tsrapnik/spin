@@ -144,8 +144,9 @@ Patents dates are estimates.
   `FIT1036_DT_HFI` in the dtsi) instead of `saliency-permille`, blend speeds, fade, lock time, polarity current,
   ramp and window; BUILD_ASSERTs; `motor_start`/`motor_set_speed` accept 0 and sign changes for HFI motors (LOG.md,
   Z4.1 binding)
-- [ ] Z4.2 `motor_status` / `motor status`: method state (lock, polarity, blend weight), HF amplitude; trace fields for
-  ε_HF; `tests/motor` scenarios (start, hold, reversal, fault during HF_LOCK)
+- [x] Z4.2 `motor_status` / `motor status`: method state (lock, polarity, blend weight), HF amplitude; trace fields for
+  ε_HF; `tests/motor` scenarios (start, hold, reversal, fault during HF_LOCK): scenario `pmsm.motor.hfi`
+  (`hfi.overlay`, `src/test_hfi.c`) (LOG.md, Z4.2 status, shell, device tests)
 
 ### Z5 Hardware
 - [ ] Z5.1 Standstill: HF lock and polarity vs the encoder over ≥ 36 start angles (success rate, angle error)
