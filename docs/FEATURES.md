@@ -47,12 +47,58 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   Decide after M5.2/M5.5
 - Dead-time & switch voltage-drop compensation
 - Flying start / catch spinning motor (observer pre-sync with PWM off)
-- Motor parameter identification (Rs, Ls, Ld/Lq, flux, inertia) + auto-tuning
+- Motor parameter identification + auto-tuning (`motor identify`; reuses `foc_hfi` from PLAN v2, so after Z3). The
+  gains are pole cancellation (Kp = L·ωc, Ki = R·ωc), so standstill tests cover the current loop:
+  - L_d, L_q from the square-wave HF response, L = V_h·T_s/Δi along d̂ and q̂ (as Z1.2); also gives k_s, so
+    `saliency-permille` need not be set in DT. Measure with a DC bias so the current does not cross zero (dead time
+    eats into V_h there), use the measured Vbus. Incremental L at 10 kHz (eddy currents lower it slightly): fine for
+    PI gains
+  - R not from the HF signal (ωL ≫ R at 10 kHz; R is a T_s/τ correction and the HF resistance ≠ DC): from the
+    d-axis PI output at standstill with a DC d-bias, v_d = R·i_d (POLARITY applies the bias already). Two currents
+    of the **same sign**, R = Δv/Δi: the dead-time error flips with the current sign, so ±I_p does not cancel it.
+    Measures Rs + ≈ 0.6 Ω bridge (LOG.md, M5.2 dead time): right for PI/observer, not for temperature
+  - Flux linkage ψ = |ê|/ω during a short spin (HFI or I/f); inertia and friction from a torque step (dω/dt) for
+    the speed loop; pole pairs need the encoder or counting
+  - IP: HF inductance identification for commissioning is old prior art, but check active patents before scheduling
 - IPMSM: MTPA, Ld≠Lq observer, field weakening
 - Overmodulation, 6-step at high speed
-- Adaptive observer gains / online Rs estimation (temperature)
+- Adaptive observer gains / online Rs estimation
+- Winding temperature from resistance: copper +0.39 %/K, so 1 °C needs R to ≈ 0.4 %. Limits: ≈ 24 % of the
+  measured R is the bridge (RDS(on) has its own +0.4…0.7 %/K; subtract with a model or the driver temperature),
+  dead-time error and ADC resolution at small currents. Expect ±5–10 °C per measurement, at standstill or with a
+  short d-current injection while running (extra loss; keep the observer's Rs consistent)
+- Thermal state estimator: Kalman filter fusing a thermal model with the intermittent R measurement. Model
+  C·dT/dt = P − (T − T_amb)/R_th, P = 3/2·R(T̂)·|i|² (amplitude-invariant) + speed-dependent iron/friction loss;
+  measurement z = R_bridge + R_0·(1 + α·(T − T_0)), linear in T. State [T_w, T_amb] (T_amb as random walk absorbs
+  the model bias); optionally a second node (rotor/magnet) observed through ψ̂ at speed (NdFeB ≈ −0.1 %/K). Predict
+  only when no measurement is available. Runs in the motor thread at ≤ 1 kHz, a few flops. C and R_th from a
+  commissioning heat-up/cool-down with a DC current (same R measurement). The filter averages noise, **not** the
+  systematic error of z (bridge, dead time): that bias sets the accuracy floor. Gives the average winding
+  temperature, not the hot spot. Use: derating, overtemperature fault, Rs feed to the observer
 - Torque mode, position control layer, Zephyr `sensor`-based encoder/Hall fallback
 - Regenerative braking / DC-bus over-voltage chopper control
+
+## Zero speed: options beyond PLAN v2
+
+- **Micro-motion estimation for motors without saliency** (extends backup B1 in PLAN.md): a deliberate
+  small rotor oscillation, angle from the correlated motional EMF in the observer. Works on ironless/slotless motors
+  where HFI cannot. Limits: stiction, stiff or clamped loads, buzz. IP: US10992245 (see PLAN)
+- **d-bias saturation boost for HFI**: add a constant +i_d while injecting to deepen the stator saturation if Z1 finds
+  |k_s| marginal. FIT1036: L·i_max ≈ 0.63 mH · 2 A ≈ 1.3 mWb against ψ = 9.6 mWb (≈ 13 %), so expect a modest gain
+  for extra copper loss; measure k_s vs i_d in Z1.2 before scheduling
+- **Commissioning of the cross-saturation map**: identify θ_c(i_q) automatically (clamped rotor, encoder or
+  HF-lock-vs-load sweep) instead of hand-entered DT points (PLAN Z5 uses DT points)
+- **PWM-ripple impedance tracking** (US6552509, expired per Google Patents 2021; check legal status): angle from
+  the winding impedance seen in the switching ripple, no injection, no noise. Needs ≥ 2 current samples per period
+  (peak and valley), which the IHM16M1 low-side shunts and the C542's single ADC cannot give; a 2-ADC MCU (C562+) and
+  in-line shunts or phase-voltage sensing would be required
+- **Pulsed-off EMF measurement near zero speed** (also US6552509): briefly stop the PWM, read the induced voltage on the
+  IHM16M1 BEMF dividers (PC0/PC3/PC5). Lowers the observer's minimum speed but gives nothing at true standstill
+- **CPU note** for all of the above: v1 ISR is ≈ 2000 cycles (28 % at 20 kHz, 144 MHz). Square-wave HFI and EMF
+  correlation add only tens to a few hundred cycles; sinusoidal injection with heterodyne filters adds ~300–1500
+  (5–15 %); the binding limits are current-sense resolution, ADC timing and audible noise, not the core
+- **FTO candidates not yet in the PLAN IP table**: US11456687 and US11722082 (sensorless control by one-to-one
+  assignment of admittance / flux linkage to rotor position; assignee not checked)
 
 ## Hardware
 - Single-shunt / 2-shunt topologies (mind patents)
