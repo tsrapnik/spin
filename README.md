@@ -102,7 +102,7 @@ $$
 \begin{aligned}
 L\,\dot i_d &= v_d - R\,i_d + \omega L\, i_q \\
 L\,\dot i_q &= v_q - R\,i_q - \omega L\, i_d - \omega\psi \\
-J\,\dot\omega_m &= \tfrac32\,p\,\psi\,i_q - B\,\omega_m - T_c\operatorname{sgn}(\omega_m) - T_{load}, \qquad \omega = p\,\omega_m
+J\,\dot\omega_m &= \tfrac32\,p\,\psi\,i_q - B\,\omega_m - T_c\,\mathrm{sgn}(\omega_m) - T_{load}, \qquad \omega = p\,\omega_m
 \end{aligned}
 $$
 
@@ -171,7 +171,7 @@ at i_d = 0); errors in L and in the assumed delay act across it and show up as a
 The PLL rotates ê into the estimated rotor frame and normalises:
 
 $$
-\varepsilon = \frac{-\hat e_d\,\operatorname{sign}(\hat\omega)}{\max(|\hat e|, e_{min})} \approx \sin(\theta-\hat\theta)
+\varepsilon = \frac{-\hat e_d\,\mathrm{sign}(\hat\omega)}{\max(|\hat e|, e_{min})} \approx \sin(\theta-\hat\theta)
 \;\xrightarrow{\text{PI}}\; \hat\omega \;\xrightarrow{\int}\; \hat\theta
 $$
 

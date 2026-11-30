@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.1] - 2026-11-30
+
+### Changed
+
+- `samples/motor_basic`: the NUCLEO overlay runs at 24 V and 1000 rpm (`max-speed-rpm` 500 → 1000,
+  `vbus-min` 9 → 20 V). On hardware, unloaded, 1000 rpm holds at 991–1020 rpm.
+
+### Fixed
+
+- README: the motor-model and PLL equations render on GitHub (`\operatorname` replaced by `\mathrm`).
+
+## [0.1.0] - 2026-11-29
+
+First release: sensorless PMSM field-oriented control as an out-of-tree Zephyr module, running on
+`native_sim` and on nucleo_c542rc + X-NUCLEO-IHM16M1 + DFRobot FIT1036.
+
+### Added
+
+- Math core (`lib/foc`, `CONFIG_PMSM_FOC`): Clarke/Park, fast sin/cos, SVPWM with voltage-circle
+  limit, PI with anti-windup, gains from motor parameters, and a non-finite input policy.
+- Sensorless control: Luenberger back-EMF observer with duty-delay compensation, PLL (speed averaged
+  over 60° electrical), startup sequencer (align → I/f → handover → closed loop), and per-cycle
+  over-current, over-voltage and under-voltage faults.
+- PMSM plant model with Coulomb friction (`lib/plant`, `CONFIG_PMSM_PLANT`) and closed-loop sim
+  scenarios in CI: start-up, speed steps, load steps, faults.
+- `pmsm,motor` device (`CONFIG_PMSM_MOTOR`): motor thread, lock-free cmd/status exchange, and the
+  `motor start|stop|speed|status` shell commands.
+- Power-stage driver class (`CONFIG_PMSM_POWER_STAGE`) with two drivers:
+  - `pmsm,sim-power-stage`, which wraps the plant.
+  - `pmsm,stm32-power-stage`: TIM1 centre-aligned PWM, ADC injected sampling of the phase currents
+    and Vbus, TIM1 break input on the STSPIN830 EN/FAULT, and optional ISR timing measurement.
+- Samples `motor_basic` and `power_stage_pwm`.
+- FIT1036 parameter set, measured and defined once for C and DT.
+- Docs: README (physics, control strategy, diagrams, integration guide), `docs/BRINGUP.md`, and
+  `scripts/motor_trace.py`.
+
+[Unreleased]: ../../compare/v0.1.1...HEAD
+[0.1.1]: ../../compare/v0.1.0...v0.1.1
+[0.1.0]: ../../releases/tag/v0.1.0
