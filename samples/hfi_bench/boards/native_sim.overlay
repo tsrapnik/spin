@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: MIT */
+
+#include <pmsm/fit1036.dtsi>
+
+/ {
+	/* Simulated FIT1036 on a 24 V, 20 kHz bridge (round rotor: L_d = L_q). */
+	ps: power-stage {
+		compatible = "pmsm,sim-power-stage";
+		FIT1036_DT_MOTOR;
+	};
+};

@@ -334,6 +334,25 @@ reference for the bench, never in the loop.
    torque) doubles at half the current. Here it found a detent torque of 8 mNm at 2 per electrical period, the
    likely cause of the 2·f_e speed ripple of stage 10, which a running-motor spectrum could not explain.
 
+## Stage 12: HF response — is the motor salient? (v2, Z1.2)
+
+**Setup:** stage 11 done (calibrated encoder), `samples/hfi_bench`, 24 V. First the sim: the native_sim build checks
+itself against the round-rotor plant (step = V_h·T_s/L_s within 1 %, k_s ≈ 0), which proves the sign pairing of
+sample differences and injection before any hardware run.
+
+1. **Sweep the injection axis, not the rotor:** `hfi sweep 2000` holds ±2 V along 36 axes over one electrical turn,
+   100 ms each, rotor still. The fit gives L_d, L_q, k_s, the low-L axis against the encoder d axis, and the angle
+   noise from 1 ms of averaging. Repeat at 1 and 4 V (noise ∝ 1/V_h) and with ±0.3 A on d.
+2. **Polarity:** `hfi pol 2000 250 500 800`: injection on d with ±I_p on d. Saturation saliency shows as a lower L_d
+   with +I_p than with −I_p.
+3. **Cross-saturation:** sweeps with i_q up to the max current, rotor clamped (it makes torque); the axis shift per A.
+4. **Prove it is the rotor:** `hfi turn 12` with the rotor free. The low-L axis must stay on the encoder d axis at
+   every rotor position; a stator-fixed artefact (current-gain mismatch, phase asymmetry) would stay put instead.
+
+Here: k_s 26 % (L_d 0.47, L_q 0.81 mH) where a surface-magnet gimbal motor was expected to be nearly round — the
+magnet flux saturates the iron along d. Noise 0.35° el from 1 ms at 2 V, polarity contrast 4–14 % at 0.25–0.8 A,
+≈ 9° el axis shift per A of i_q, axis within ±7° el of the encoder over a turn, k_s 22–36 % with position.
+
 ## Checklist for the next project
 
 | # | Stage | Power | Go/no-go |

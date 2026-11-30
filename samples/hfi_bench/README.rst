@@ -42,6 +42,24 @@ Encoder (``enc``):
   range over 2 s) and the magnet status, for setting the sensor's gap and
   centring it.
 
+HF injection (``hfi``), square wave +-V_h flipping every PWM period:
+
+- ``hfi sweep <Vh mV> [id mA] [iq mA] [ms] [steps]``: steps the injection axis
+  through one electrical turn (default 36 axes, 100 ms each) with the current
+  loop holding id/iq on the encoder's d axis. Prints each point
+  (``hfi,...``) and the fit: L_d, L_q, saliency k_s, the low-inductance axis
+  against the encoder d axis, the polarity term and the angle noise from 1 ms.
+- ``hfi pol <Vh mV> <Ip mA> [...]``: injection on the encoder d axis with +-Ip
+  on d; incremental L_d and the polarity contrast per Ip.
+- ``hfi turn [n [Vh mV]]``: sweeps at n rotor positions over one mechanical
+  turn (the rotor is moved by a ramped 1 A hold and released). Rotor free.
+
+The encoder calibration (``src/enc_cal.h``) is loaded at boot; ``enc map``
+prints new lines for it.
+
+On ``native_sim`` the plant angle replaces the encoder and ``main()`` first
+checks a sweep against the round-rotor plant (``hfi self-check: ok``).
+
 Current hold (``drive``):
 
 - ``drive hold <deg el> <mA>``: the current loop holds a d current on a

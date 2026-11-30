@@ -12,7 +12,12 @@
  *   (STSPIN830 on-resistance and shunt). The controller computes voltages
  *   from duties, so it sees the sum; the sim lumps the bridge into the
  *   winding, so plant and controller use the same value.
- * - Inductance 0.63 mH, flux linkage 9.6 mWb, 11 pole pairs.
+ * - Inductance 0.63 mH (LCR, one rotor position), flux linkage 9.6 mWb,
+ *   11 pole pairs.
+ * - Incremental inductances at 10 kHz and i = 0 (HF injection, LOG.md,
+ *   Z1.2 HF response): L_d 0.47 mH, L_q 0.81 mH, saliency ratio 26 % at
+ *   one position, 22-36 % over a turn. Saturation saliency: L_d falls
+ *   with +i_d (polarity), the axis moves about 9 degrees el per A of i_q.
  * - Inertia: estimate (rotor ring), not measured yet.
  *
  * Devicetree: include <pmsm/fit1036.dtsi> and expand FIT1036_DT_MOTOR in a
@@ -31,6 +36,10 @@
 #define FIT1036_RESISTANCE_MICRO_OHMS     2530000
 /** \brief Phase inductance, nano-henry. */
 #define FIT1036_INDUCTANCE_NANO_HENRIES   630000
+/** \brief Incremental d inductance at i = 0 and 10 kHz, nano-henry (HF injection). */
+#define FIT1036_LD_NANO_HENRIES           472000
+/** \brief Incremental q inductance at i = 0 and 10 kHz, nano-henry (HF injection). */
+#define FIT1036_LQ_NANO_HENRIES           807000
 /** \brief Permanent-magnet flux linkage, micro-weber. */
 #define FIT1036_FLUX_LINKAGE_MICRO_WEBERS 9600
 /** \brief Pole pairs. */
@@ -42,6 +51,10 @@
 #define FIT1036_RS  (FIT1036_RESISTANCE_MICRO_OHMS * 1e-6f)
 /** \brief Phase inductance, H. */
 #define FIT1036_LS  (FIT1036_INDUCTANCE_NANO_HENRIES * 1e-9f)
+/** \brief Incremental d inductance, H. */
+#define FIT1036_LD  (FIT1036_LD_NANO_HENRIES * 1e-9f)
+/** \brief Incremental q inductance, H. */
+#define FIT1036_LQ  (FIT1036_LQ_NANO_HENRIES * 1e-9f)
 /** \brief Flux linkage, Wb. */
 #define FIT1036_PSI (FIT1036_FLUX_LINKAGE_MICRO_WEBERS * 1e-6f)
 /** \brief Pole pairs. */

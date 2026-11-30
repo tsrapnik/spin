@@ -17,6 +17,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/sensor.h>
+#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/byteorder.h>
@@ -26,6 +27,7 @@
 #include <pmsm/motors/fit1036.h>
 
 #include "bench.h"
+#include "enc_cal.h"
 
 /* AS5600 registers (datasheet, register map). */
 #define REG_CONF_H    0x07U /* WD [5], FTH [4:2], SF [1:0] */
@@ -47,18 +49,23 @@ static const char *const sf_name[] = {"16x, 2.2 ms", "8x, 1.1 ms", "4x, 0.55 ms"
 static const struct device *const enc_dev = DEVICE_DT_GET(DT_NODELABEL(enc));
 static const struct i2c_dt_spec enc_i2c = I2C_DT_SPEC_GET(DT_NODELABEL(enc));
 
-/* Electrical offset in counts of an electrical turn, set by "enc align". */
-static float el_off = NAN;
-static int el_dir = 1;
+/*
+ * Electrical offset in counts of an electrical turn and direction: from
+ * enc_cal.h at boot, replaced by "enc align" or "enc map".
+ */
+#define DEG_TO_COUNTS(x) ((x) * ((float)ENC_COUNTS / 360.0f))
+static float el_off = DEG_TO_COUNTS(ENC_CAL_OFFSET_DEG);
+static int el_dir = ENC_CAL_DIR;
 
 /*
  * Encoder error vs mechanical angle from "enc map", in counts of an
  * electrical turn: sum of corr_a[n] cos((n + 1) phi) + corr_b[n] sin((n + 1) phi),
- * phi the mechanical angle from the raw reading. Zero until mapped.
+ * phi the mechanical angle from the raw reading. Initialised in degrees
+ * from enc_cal.h, scaled to counts by enc_cal_init().
  */
 #define CORR_HARM 4U
-static float corr_a[CORR_HARM];
-static float corr_b[CORR_HARM];
+static float corr_a[CORR_HARM] = ENC_CAL_A_DEG;
+static float corr_b[CORR_HARM] = ENC_CAL_B_DEG;
 
 int enc_read(struct enc_sample *s)
 {
@@ -105,13 +112,13 @@ static float corr(float raw)
 	return c;
 }
 
-float enc_theta_el(uint16_t raw)
+float enc_theta_el(float raw)
 {
 	if (isnan(el_off)) {
 		return NAN;
 	}
 
-	float e = el_counts((float)raw) - el_off - corr((float)raw);
+	float e = el_counts(raw) - el_off - corr(raw);
 
 	return foc_wrap_pi(e * (FOC_2PI_F / (float)ENC_COUNTS));
 }
@@ -149,6 +156,28 @@ static int read_mean(unsigned int n, float *mean)
 	return 0;
 }
 
+static int enc_cal_init(void)
+{
+	for (unsigned int n = 0; n < CORR_HARM; n++) {
+		corr_a[n] = DEG_TO_COUNTS(corr_a[n]);
+		corr_b[n] = DEG_TO_COUNTS(corr_b[n]);
+	}
+	return 0;
+}
+
+SYS_INIT(enc_cal_init, APPLICATION, 0);
+
+int bench_rotor_theta(float *theta)
+{
+	float raw;
+	int ret = read_mean(16U, &raw);
+
+	if (ret == 0) {
+		*theta = enc_theta_el(raw);
+	}
+	return ret;
+}
+
 /* enc angle: one reading, electrical angle, magnet status. */
 static int cmd_angle(const struct shell *sh, size_t argc, char **argv)
 {
@@ -167,7 +196,7 @@ static int cmd_angle(const struct shell *sh, size_t argc, char **argv)
 		return -EIO;
 	}
 
-	float el = enc_theta_el(s.raw);
+	float el = enc_theta_el((float)s.raw);
 
 	shell_print(sh, "raw %u, mech %.2f deg", s.raw, (double)counts_to_deg((float)s.raw));
 	if (isnan(el)) {
@@ -391,35 +420,18 @@ static int cmd_align(const struct shell *sh, size_t argc, char **argv)
  * at bin 264 mod 120 = 24; harmonics 1..CORR_HARM of the rest become the
  * correction used by enc_theta_el().
  */
-#define MAP_N        120U
-#define MAP_COGGING  264U /* Cogging periods per turn: lcm(24 slots, 22 poles). */
-#define MAP_READS    32U
-#define MAP_RAMP_MAX (3.0f * FOC_PI_F / 180.0f) /* Largest angle step while moving, rad el. */
-#define MAP_RAMP_MS  2
+#define MAP_N       120U
+#define MAP_COGGING 264U /* Cogging periods per turn: lcm(24 slots, 22 poles). */
+#define MAP_READS   32U
 
 static float map_f[MAP_N];
 static float map_b[MAP_N];
-
-/* Move the held angle from *theta to \p to in small steps. */
-static int map_move(float *theta, float to, float amps)
-{
-	unsigned int steps = (unsigned int)ceilf(fabsf(to - *theta) / MAP_RAMP_MAX);
-	float from = *theta;
-	int ret = 0;
-
-	for (unsigned int k = 1; k <= steps && ret == 0; k++) {
-		ret = drive_hold(from + (to - from) * (float)k / (float)steps, amps);
-		k_msleep(MAP_RAMP_MS);
-	}
-	*theta = to;
-	return ret;
-}
 
 static int map_point(const struct shell *sh, float *theta, float to, float amps,
 		     unsigned int settle, const char *pass, unsigned int k, float *raw)
 {
 	struct drive_stat st;
-	int ret = map_move(theta, to, amps);
+	int ret = drive_ramp(theta, to, amps);
 
 	if (ret != 0) {
 		return ret;
@@ -471,7 +483,7 @@ static int cmd_map(const struct shell *sh, size_t argc, char **argv)
 	}
 	/* Overshoot by two points, then come back: every point approached from above. */
 	if (ret == 0) {
-		ret = map_move(&theta, (float)(MAP_N + 2U) * step, amps);
+		ret = drive_ramp(&theta, (float)(MAP_N + 2U) * step, amps);
 	}
 	for (unsigned int k = MAP_N; k > 0U && ret == 0; k--) {
 		unsigned int i = k % MAP_N;
@@ -563,8 +575,16 @@ static int cmd_map(const struct shell *sh, size_t argc, char **argv)
 	}
 	shell_print(sh, "residual rms %.2f, peak %.2f deg el",
 		    (double)counts_to_deg(sqrtf(rms / (float)MAP_N)), (double)counts_to_deg(peak));
-	el_off = off;
-	shell_print(sh, "offset and correction set for enc angle");
+	el_off = off - (float)ENC_COUNTS * floorf(off / (float)ENC_COUNTS);
+	shell_print(sh, "offset and correction set for enc angle; for enc_cal.h:");
+	shell_print(sh, "#define ENC_CAL_DIR        %d", el_dir);
+	shell_print(sh, "#define ENC_CAL_OFFSET_DEG %.3ff", (double)counts_to_deg(el_off));
+	shell_print(sh, "#define ENC_CAL_A_DEG      {%.3ff, %.3ff, %.3ff, %.3ff}",
+		    (double)counts_to_deg(corr_a[0]), (double)counts_to_deg(corr_a[1]),
+		    (double)counts_to_deg(corr_a[2]), (double)counts_to_deg(corr_a[3]));
+	shell_print(sh, "#define ENC_CAL_B_DEG      {%.3ff, %.3ff, %.3ff, %.3ff}",
+		    (double)counts_to_deg(corr_b[0]), (double)counts_to_deg(corr_b[1]),
+		    (double)counts_to_deg(corr_b[2]), (double)counts_to_deg(corr_b[3]));
 	return 0;
 }
 

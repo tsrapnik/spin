@@ -1,6 +1,6 @@
 sample:
   name: HFI bench
-  description: AS5600 reference encoder and fixed-angle current hold for the v2 bench measurements (Z1)
+  description: AS5600 reference encoder, fixed-angle current loop and HF injection measurements (v2, Z1)
 common:
   tags:
     - pmsm
@@ -13,3 +13,15 @@ tests:
       - nucleo_c542rc
     integration_platforms:
       - nucleo_c542rc
+  pmsm.sample.hfi_bench.sim:
+    # Round-rotor plant: the sweep must find L_d = L_q = L_s and the step V_h T_s / L_s.
+    platform_allow:
+      - native_sim
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim
+    harness: console
+    harness_config:
+      type: one_line
+      regex:
+        - "hfi self-check: ok"

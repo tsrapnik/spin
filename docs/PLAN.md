@@ -96,7 +96,8 @@ Patents dates are estimates.
 ### Z1 Bench measurement and go/no-go (hardware)
 - [x] Z1.1 AS5600 reference: `ams,as5600` on I2C1 in a bench sample (`samples/hfi_bench`, nucleo_c542rc); read rate and
   latency; mechanical → electrical offset (`enc map`, not one align); angle noise at standstill
-- [ ] Z1.2 HF response vs angle: pulsating ±V_h along a commanded αβ axis (fixed for many periods, current loop holding
+- [x] Z1.2 HF response vs angle (`hfi sweep/pol/turn` in `samples/hfi_bench`; the injection axis is stepped instead of turning
+  the rotor by hand; LOG.md, Z1.2 HF response): pulsating ±V_h along a commanded αβ axis (fixed for many periods, current loop holding
   i = 0 or a d bias), Δi averaged per axis and logged with the encoder angle while the rotor is turned slowly by hand.
   Gives L_d, L_q, k_s (and its harmonics over one electrical turn), noise σ of Δi, and the V_h needed. Then with the
   rotor clamped: k_s and the axis shift vs i_q up to max current (cross-saturation); polarity contrast
@@ -139,8 +140,10 @@ Patents dates are estimates.
 - [ ] Z5.3 ISR timing re-measured (< 50 %), V_h tuned against audible noise and angle noise
 
 ### Z6 Docs
-- [ ] Z6.1 README (HFI section + diagram of the injection/sampling timing, start states), integration guide properties,
-  BRINGUP stage, DESIGN.md gets the v2 decisions, FEATURES cleaned up
+- [ ] Z6.1 README (HFI section + diagram of the injection/sampling timing, start states; the physics of **saturation
+  saliency**: incremental vs apparent inductance, why a round SPMSM rotor is salient for HF, polarity from the ±i_d
+  asymmetry, cross-saturation; derivation of the square-wave response and ε, from LOG.md, Z1.2 HF response),
+  integration guide properties, BRINGUP stage, DESIGN.md gets the v2 decisions, FEATURES cleaned up
 
 ## Verification
 

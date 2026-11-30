@@ -99,6 +99,15 @@ $$
 
 Surface PMSM (L_d = L_q = L), rotor frame. Used by the simulation plant ([lib/plant/](lib/plant/)), behind the simulated power stage.
 
+The real FIT1036 is round only for the fundamental: its **incremental** inductances differ, L_d ≈ 0.47 mH and
+L_q ≈ 0.81 mH at i = 0 (k_s ≈ 26 %; [docs/LOG.md](docs/LOG.md), Z1.2 HF response). The magnets are magnetically
+almost air and the rotor iron is round, so this is **saturation saliency**, not geometry: the magnet flux loads the
+iron on the d path (stator teeth, yoke, rotor back-iron) towards saturation, so a small current change along d sees a
+lower incremental inductance than along q, where the iron carries no magnet flux. It turns with the rotor, depends on
+i_d (+i_d lowers L_d further, −i_d raises it: the polarity signal) and moves with i_q (cross-saturation, ≈ 9° el per A).
+Zero-speed operation by HF injection (PLAN v2) relies on it; the plant gets L_d ≠ L_q with flux-linkage states and a
+saturation curve in Z2.1.
+
 $$
 \begin{aligned}
 L\,\dot i_d &= v_d - R\,i_d + \omega L\, i_q \\

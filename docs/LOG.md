@@ -554,3 +554,50 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   The bin-2 encoder value still holds ≈ 0.4° of a 1/I part; extrapolating both maps to infinite current
   (2·X(1 A) − X(0.5 A)) would remove it, not needed at this size. Offset and correction live in RAM: rerun `enc map`
   after each reset (≈ 70 s), or store them once Z1.2 needs them on every boot.
+
+#### Z1.2 HF response
+
+- 2026-11-30 (Z1.2, method): `samples/hfi_bench` gained the injection path in its own power-stage callback: ±V_h along
+  a commanded axis θ_h, sign flipping every PWM period (10 kHz), added after the d/q current PIs (voltage limit reduced
+  by V_h); the PIs see the mean of the last two samples; Δi = s·(i[k] − i[k−1]) with s the sign written `duty_delay`
+  + 1 cycles earlier, summed in αβ (with second moments) over N periods. `hfi sweep <Vh> [id] [iq] [ms] [steps]` keeps
+  the rotor still and steps θ_h through one electrical turn (36 axes, 100 ms each); model par = V_hT_s(S + D cos
+  2(φ − δ)), perp = −V_hT_s D sin 2(φ − δ), S, D the mean and half-difference of 1/L_d, 1/L_q, k_s = D/S, δ the
+  low-L axis from the encoder d. `hfi pol` injects on the encoder d axis with ±I_p on d; `hfi turn n` repeats the sweep
+  at n rotor positions over a turn (ramped 1 A hold, released into a detent). The encoder calibration of Z1.1 is now in
+  `src/enc_cal.h` and loaded at boot. native_sim self-check (round-rotor plant, twister scenario
+  `pmsm.sample.hfi_bench.sim`): step −0.29 % from V_hT_s/L_s (R drop), k_s 0.10 %, so the sign pairing and the fit are
+  right. Float second moments leave ≈ 0.1 mA of numerical noise floor on the per-period σ (hardware noise is ≈ 2.4 mA).
+- 2026-11-30 (Z1.2, clamped rotor at 50.5° el, 24.2 V): the FIT1036 is strongly salient.
+
+  | Run | L_d µH | L_q µH | k_s | Axis vs enc d | Angle σ from 1 ms |
+  |---|---|---|---|---|---|
+  | V_h 1 V | 459 | 791 | 26.5 % | −4.0° | 0.69° |
+  | V_h 2 V | 472 | 807 | 26.3 % | −4.1° | 0.35° |
+  | V_h 4 V | 482 | 824 | 26.3 % | −4.2° | 0.18° |
+  | 2 V, i_d +0.3 A | 445 | 789 | 27.9 % | −5.2° | 0.28° |
+  | 2 V, i_d −0.3 A | 496 | 828 | 25.1 % | −4.2° | 0.38° |
+  | 2 V, i_q +0.2 / +0.4 / +0.6 / +0.8 A | 477 / 478 / 477 / 476 | 806 / 802 / 800 / 794 | 25.7 / 25.4 / 25.3 / 25.1 % | −2.6 / −0.9 / +1.4 / +3.3° | 0.34–0.39° |
+  | 2 V, i_q −0.4 / −0.8 A | 459 / 444 | 810 / 835 | 27.6 / 30.6 % | −8.2 / −10.8° | 0.28–0.30° |
+
+  Per-period noise across the axis ≈ 2.4 mA (≈ 1.5 ADC LSB) independent of V_h, so the angle σ ∝ 1/V_h. Apparent L
+  rises ≈ 5 % from 1 to 4 V (dead time while the ripple crosses zero current, not separated), k_s does not. Least
+  squares on the points (numpy) agrees; the cross-axis amplitude equals the along-axis 2θ term (44.3 vs 44.1 mA) as the
+  model requires, residual < 1 %. Cross-saturation: the axis moves ≈ 9° el per A of i_q (−10.8° at −0.8 A, +3.3° at
+  +0.8 A, rotor moved ≤ 2.9° el in the clamp, accounted for). Polarity (`hfi pol 2000`, injection on d): L_d,incr
+  472 µH at 0; 452 / 493 µH at ±0.25 A, 433 / 519 µH at ±0.5 A, 414 / 551 µH at ±0.8 A; contrast (Δi₊ − Δi₋)/(Δi₊ +
+  Δi₋) 4.4 / 9.1 / 14.1 %, larger Δi with +i_d as expected (the magnet's flux saturates further).
+- 2026-11-30 (Z1.2, `hfi turn 12`, rotor free): rotor rested at 12 electrical angles spread over the whole turn; the
+  low-L axis stayed within −5.3…+6.7° el of the encoder d axis, so the saliency is fixed to the rotor (a stator-fixed
+  artefact such as a current-gain mismatch would not follow it). k_s varies 22.6–35.7 % (L_d 409–492, L_q 778–872 µH)
+  from position to position, repeatable at one position (26.25 / 26.53 / 26.25 %). Not a stator-fixed 2θ term (fit:
+  2.1 %, leaves 5.8 % rms) nor a low harmonic of the mechanical angle (1/2/3/6 per turn leave 4.7–6 %); probably the
+  rotor's detent position against the 24 slots. Resolving it needs a dense map (e.g. `hfi turn 72`). For the estimator
+  the ±6° el axis scatter is the larger error, not the noise.
+- Cause of the saliency: the magnets are ≈ air (μ_r ≈ 1.05) and the rotor iron is round, so there is no geometric
+  saliency. The magnet flux runs through the stator teeth and yoke and the thin rotor back-iron along d and loads that
+  iron towards saturation; the incremental (small-signal) inductance along d is therefore lower than along q, where the
+  iron carries no magnet flux. The polarity data confirm it: +i_d (adding to the magnet flux) lowers L_d further, −i_d
+  raises it; a geometric saliency would be symmetric in ±i_d. Eddy currents in the magnets and the rotor ring at 10 kHz
+  could add to it (they shield the d path differently); a second injection frequency (sign held for 2 periods, 5 kHz)
+  would separate them.
