@@ -429,12 +429,61 @@ static int cmd_pol(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
+/*
+ * zs prof <rpm> [<rpm> ...]: HFI start, then each target for 2 s (first 0 for
+ * 1 s), sampled every 10 ms against the encoder (one read, ~0.14 ms; set a fast
+ * encoder filter first, its lag shows as a speed-proportional error). Stops at
+ * the end or on a fault.
+ */
+static int cmd_prof(const struct shell *sh, size_t argc, char **argv)
+{
+	int ret = zs_start(0.0f);
+
+	if (ret != 0 || !wait_run(1000, &(float){0.0f})) {
+		shell_error(sh, "start failed (%d)", ret);
+		zs_stop();
+		return ret != 0 ? ret : -EIO;
+	}
+	shell_print(sh, "zp,t_ms,target_rpm,speed_rpm,pll_deg,enc_deg,err_deg,iq_A,hf_w,level");
+
+	int64_t t0 = k_uptime_get();
+
+	for (size_t k = 0; k < argc && ret == 0; k++) {
+		float rpm = (k == 0U) ? 0.0f : strtof(argv[k], NULL);
+		int64_t t_end = k_uptime_get() + ((k == 0U) ? 1000 : 2000);
+
+		zs_set_speed(rpm);
+		while (k_uptime_get() < t_end) {
+			struct zs_status zs;
+			float enc = 0.0f;
+			enum foc_state s = zs_get(&zs);
+
+			(void)bench_rotor_theta_fast(&enc);
+			if (s != FOC_STATE_RUN) {
+				shell_error(sh, "state %d, faults 0x%x", (int)s, zs.faults);
+				ret = -EIO;
+				break;
+			}
+			shell_print(sh, "zp,%d,%.0f,%.1f,%.1f,%.1f,%.2f,%.3f,%.2f,%.2f",
+				    (int)(k_uptime_get() - t0), (double)rpm,
+				    (double)(zs.omega_f / RPM_E), (double)(zs.theta * RAD2DEG),
+				    (double)(enc * RAD2DEG), (double)wrap_deg(zs.theta - enc),
+				    (double)zs.i.q, (double)zs.hf_w, (double)zs.hf_level);
+			k_msleep(10);
+		}
+	}
+	zs_stop();
+	return ret;
+}
+
 /* clang-format off */
 SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 	SHELL_CMD_ARG(start, NULL, "HFI start from standstill: start [rpm]", cmd_start, 1, 1),
 	SHELL_CMD_ARG(speed, NULL, "Target speed: speed <rpm> (may cross 0)", cmd_speed, 2, 0),
 	SHELL_CMD_ARG(stop, NULL, "Stop (bridge off)", cmd_stop, 1, 0),
 	SHELL_CMD_ARG(status, NULL, "State, HFI, PLL vs encoder angle", cmd_status, 1, 0),
+	SHELL_CMD_ARG(prof, NULL, "Speed profile vs encoder: prof <rpm> [<rpm> ...] (2 s each)",
+		      cmd_prof, 2, 10),
 	SHELL_CMD_ARG(pol, NULL, "Z5.1: n HFI starts over a turn: pol <n> [hold mA] [Ip mA] [window ms] [ramp ms]", cmd_pol, 2,
 		      4),
 	SHELL_SUBCMD_SET_END);

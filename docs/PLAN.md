@@ -152,8 +152,10 @@ Patents dates are estimates.
 - [x] Z5.1 Standstill: HF lock and polarity vs the encoder over ≥ 36 start angles (success rate, angle error):
   `zs pol` in `samples/hfi_bench`; 72/72 correct, angle error +2.3 ± 4.3° el, motion ≤ 3.0° mech, weakest contrast
   2.2 % near 180° el (LOG.md, Z5.1 standstill on hardware)
-- [ ] Z5.2 Closed loop through zero: hold at 0 rpm with load by hand, reversal ±100 rpm, blend region; angle error vs the
-  encoder from the trace; θ_c(i_q) compensation if Z1 required it
+- [x] Z5.2 Closed loop through zero: hold at 0 rpm with load by hand, reversal ±100 rpm, blend region; angle error vs the
+  encoder from the trace; θ_c(i_q) compensation if Z1 required it: `zs prof`; held through ±0.8 A by hand, error
+  −13…+10° el; ±100 / ±300 rpm through zero and the blend; θ_c(i_q) not needed (≤ 2.6 % torque at 13°) (LOG.md,
+  Z5.2 through zero on hardware)
 - [ ] Z5.3 ISR timing re-measured (< 50 %), V_h tuned against audible noise and angle noise
 
 ### Z6 Docs

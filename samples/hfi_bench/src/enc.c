@@ -167,6 +167,17 @@ static int enc_cal_init(void)
 
 SYS_INIT(enc_cal_init, APPLICATION, 0);
 
+int bench_rotor_theta_fast(float *theta)
+{
+	struct enc_sample s;
+	int ret = enc_read(&s);
+
+	if (ret == 0) {
+		*theta = enc_theta_el((float)s.raw);
+	}
+	return ret;
+}
+
 int bench_rotor_theta(float *theta)
 {
 	float raw;

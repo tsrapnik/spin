@@ -371,6 +371,11 @@ sequencer (`zs ...`), the encoder only watches.
 
 Here: 72/72 correct, angle error +2 ± 4° el (the HF axis offset), motion ≤ 3° mech, RUN 66 ms after the start.
 
+5. **Through zero and by hand** (Z5.2): `zs prof 100 -100 300 -300 0` logs PLL against encoder every 10 ms; set a
+   fast encoder filter first and expect a direction-antisymmetric error from the sampling offset (subtract it
+   by averaging the two directions). Then `zs prof 0 0 0 0 0` and twist the rotor by hand up to the current limit:
+   the lock must hold. Here: no fault, error −13…+10° el at ±0.8 A.
+
 ## Checklist for the next project
 
 | # | Stage | Power | Go/no-go |

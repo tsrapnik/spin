@@ -813,3 +813,31 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   of the rotor speed and failed the worst corner by 6 % once RUN came earlier; it now averages over the last 0.1 s
   of each step (≤ 4 % of the tolerance in every variant).
 
+#### Z5.2 through zero on hardware
+
+- 2026-11-30 (Z5.2): `zs prof <rpm> ...` in `samples/hfi_bench`: HFI start, 1 s at 0, then each target for 2 s,
+  sampled every 10 ms (status, then one encoder read, `bench_rotor_theta_fast`); encoder filter set to 2× (0.29 ms)
+  with `enc filter 3 0`. 24 V, rotor free, no load.
+- `zs prof 100 -100 300 -300 0` (settled part of each 2 s step; ±300 rpm is above hfi-off, EMF only):
+
+  | Target (rpm) | Speed mean / sd | PLL − encoder mean / sd (° el) | HF weight, level |
+  |---|---|---|---|
+  | 0 (after start) | +0.7 / 1.8 | +6.7 / 0.7 | 1, 1 |
+  | +100 / −100 | +100.9 / 34 and −99.9 / 30 | −0.5 / 5.1 and +2.1 / 4.2 | 0.8, 1 |
+  | +300 / −300 | +300.5 / 10 and −300.2 / 12 | −8.2 / 6.2 and +8.0 / 6.1 | 0, 0 |
+  | 0 (end) | +0.4 / 1.5 | −4.2 / 0.6 | 1, 1 |
+
+  The ±300 errors are antisymmetric: a sampling offset of ≈ 0.4 ms (the encoder is read after the status, plus I²C
+  time), not an estimator error; the symmetric part is −0.1° (EMF) and +0.8° (100 rpm, HF weight 0.8). The sd at
+  100 rpm (4–5°) is the HF axis offset changing with the rotor position (Z5.1). Speed ripple at 100 rpm is real: the
+  encoder's own 10 ms speed has sd 19 rpm (the 2·f_e detent torque of v1 at low speed), the estimate adds noise
+  (sd 34). No fault, no lock loss through zero or the blend region in either direction.
+- Hold at 0 by hand (`zs prof 0 0 0 0 0`, 11 s, rotor twisted and held both ways): i_q up to ±0.80 A (the speed
+  loop's limit), rotor pushed ±55° mech, estimated speed ±100 rpm; stayed in RUN and locked. PLL − encoder −13.3…
+  +10.3° el; mean by current: −4.6° near 0 A (rest position), +3.3° at +0.5…0.8 A, −1.6° at −0.5…−0.8 A
+  (cross-saturation plus the position-dependent offset). After release the rotor rests 11.7° mech from the start
+  (speed loop, no position loop).
+- θ_c(i_q): not added. The worst error at full current (13° el) costs cos 13° = 2.6 % torque and does not threaten
+  the lock; the commissioning item stays in FEATURES.md, together with the research item on mapping the HF axis
+  offset from the EMF angle.
+

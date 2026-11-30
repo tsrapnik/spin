@@ -48,6 +48,8 @@ float enc_theta_el(float raw);
  * \retval 0 Done.
  * \retval -EIO Read error.
  */
+/** \brief As bench_rotor_theta() from one read (~0.14 ms), for logging while turning. */
+int bench_rotor_theta_fast(float *theta);
 int bench_rotor_theta(float *theta);
 
 /** \brief Averages of the current loop, low-pass filtered over about 10 ms. */

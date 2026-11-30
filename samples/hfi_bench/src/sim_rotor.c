@@ -10,6 +10,11 @@
 
 #include "bench.h"
 
+int bench_rotor_theta_fast(float *theta)
+{
+	return bench_rotor_theta(theta);
+}
+
 int bench_rotor_theta(float *theta)
 {
 	const struct device *ps = DEVICE_DT_GET(DT_NODELABEL(ps));
