@@ -41,7 +41,8 @@ static inline struct foc_cycle_cfg hfi_cycle_cfg(void)
 	return c;
 }
 
-/* Lock 50 ms, polarity 0.5 A with 20 ms windows and 10 ms ramps: RUN after 120 ms. */
+/* Lock 50 ms, polarity 0.5 A with 5 ms windows and 3 ms ramps (binding defaults): RUN after 66 ms.
+ */
 static inline struct foc_seq_cfg hfi_seq_cfg(void)
 {
 	struct foc_seq_cfg s = drive_seq_cfg;
@@ -49,8 +50,8 @@ static inline struct foc_seq_cfg hfi_seq_cfg(void)
 	s.hfi = 1U;
 	s.t_lock = 0.05f;
 	s.i_pol = 0.5f;
-	s.t_pol_ramp = 0.01f;
-	s.t_pol_meas = 0.02f;
+	s.t_pol_ramp = 0.003f;
+	s.t_pol_meas = 0.005f;
 	return s;
 }
 

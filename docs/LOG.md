@@ -774,3 +774,42 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   shell status lines in all states and with negative and zero targets, trace at standstill (`hf_w` 1, |ε| < 0.15).
   A first try at ±10 rad/s failed on the weight: 10 rad/s = 95 rpm is already inside the blend (low end 90 rpm).
 
+#### Z5.1 standstill on hardware
+
+- 2026-11-30 (Z5.1, firmware): `samples/hfi_bench/src/zs.c` runs the library's `foc_cycle` (it takes over
+  `drive.c`'s power-stage callback while active) and `foc_seq` (1 kHz thread) with HFI, settings as the binding
+  defaults with motor_basic's limits (0.8 A, 2 A trip, 20…30 V). Shell `zs start/speed/stop/status` (status shows
+  the PLL angle against the encoder) and `zs pol <n> [hold mA] [Ip mA] [window ms] [ramp ms]`: n positions over one
+  mechanical turn (pp·360/n ° el steps, held at 0.8 A, released into the detent), at each an HFI start; logged:
+  encoder after release and 300 ms later (settling), at POLARITY entry and at RUN (motion per phase), PLL − encoder
+  50 ms into RUN, ratio, flip. native_sim (`sim_salient`) checks 6 starts at boot (`zs self-check: ok`).
+- First start on the bench: RUN, ratio 1.116, PLL − encoder +4.9° el. `zs pol 36` with the Z3 settings (I_p 0.5 A,
+  windows 20 ms, ramps 10 ms), twice: 36/36 correct both times, contrast ≥ 7.2 %, error ≤ 7.8° el, but **motion
+  up to 6.5° mech** (criterion 5°), repeatable at the same positions. Split by phase: settling after the release 0,
+  HF_LOCK ≈ 0 (one 1.6°), **POLARITY up to 6.5°**, flipped and kept alike. Cause: the HF axis the PLL holds is
+  −5…+8° el off the magnet axis (the error column; Z1.2 found the same scatter), so +I_p on it makes Kt·I_p·sin(off)
+  ≈ 8 mNm at 6°, as large as the detent (8 mNm, Z1.1) and friction (2 mNm). The sim plant has neither the axis
+  offset nor cogging, so the sim showed ≤ 0.03°.
+- Bias vs time under bias (36 positions each; contrast = |ratio − 1| or |1/ratio − 1|):
+
+  | I_p, window, ramp | Correct | Min contrast | Max motion (° mech) | Max error (° el) |
+  |---|---|---|---|---|
+  | 500 mA, 20 ms, 10 ms | 36/36 | 7.0 % | 6.54 | 7.75 |
+  | 300 mA, 10 ms, 5 ms | 36/36 | 1.15 % | 2.87 | 7.72 |
+  | 250 mA, 10 ms, 5 ms | **35/36** | 0.56 % | 2.35 | 7.53 |
+  | 500 mA, 10 ms, 5 ms | 36/36 | 5.5 % | 3.12 | 8.20 |
+  | 500 mA, 5 ms, 3 ms | 36/36 | 4.4 % | 2.40 | 7.90 |
+
+  The contrast scales roughly with I_p, but **depends on the rotor position**: 7–20 % at 0.5 A at most positions,
+  lowest where the rotor rests near 165–180° el (same position, 7.0 / 1.15 / 0.56 % at 500 / 300 / 250 mA; the
+  wrong start at 250 mA was there). So keep 0.5 A and shorten the time under bias: windows 5 ms (100 samples, ratio
+  noise ≈ 0.16 %) and ramps 3 ms, now the binding defaults (were 20/10 ms); RUN 66 ms after the start.
+- Confirmation `zs pol 72 800 500 5 3`: **72/72 correct**, 36 flipped, contrast ≥ 2.2 % (at 179.9° el; next 4.5 %
+  at 166°, then ≥ 7 %), angle error +2.31 ± 4.29° el (−7.1…+8.5), motion before RUN ≤ 2.98° mech. The angle error
+  is the HF axis offset (estimator bias against the magnet, repeatable per position), not noise; correcting it is a
+  research item in FEATURES.md (map from the EMF angle at speed). The 2.2 % spot is 2.2× the 1 % threshold: watch it
+  on other motors; a larger I_p there would also move the rotor more.
+- Sim: shorter windows in `tests/sim/src/hfi_cfg.h` too; all scenarios pass. The robust matrix compared one sample
+  of the rotor speed and failed the worst corner by 6 % once RUN came earlier; it now averages over the last 0.1 s
+  of each step (≤ 4 % of the tolerance in every variant).
+

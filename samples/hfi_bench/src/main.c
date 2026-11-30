@@ -65,6 +65,29 @@ static void self_check(void)
 	       ok ? "ok" : "FAILED", ret, (double)(e_step * 100.0f), (double)(e_ld * 100.0f),
 	       (double)(e_lq * 100.0f), (double)(fit.ks * 100.0f), (double)(ks * 100.0f),
 	       (double)(fit.delta * 57.2958f), (double)(fit.ang_sd_1ms * 57.2958f));
+
+	if (round) {
+		return; /* No polarity contrast: the zero-speed start refuses (FOC_FAULT_HFI). */
+	}
+
+	/*
+	 * Zero-speed starts with the library (Z5.1 method): free rotor with
+	 * some friction, 6 positions; all must lock on d.
+	 */
+	struct zs_pol_result r;
+	k_spinlock_key_t k2;
+	struct plant *p = power_stage_sim_lock(ps, &k2);
+
+	p->j = FIT1036_J;
+	p->t_fric = 0.005;
+	power_stage_sim_unlock(ps, k2);
+	ret = zs_pol(NULL, 6U, 0.8f, &r);
+	ok = ret == 0 && r.ok == r.n && r.n == 6U && r.err_max < 5.0f && r.moved_max < 5.0f &&
+	     r.ratio_min > 0.03f;
+	printk("zs self-check: %s (%d; %u/%u correct, %u flipped, err max %.2f deg el, motion %.3f "
+	       "deg mech, |ratio - 1| >= %.4f)\n",
+	       ok ? "ok" : "FAILED", ret, r.ok, r.n, r.flipped, (double)r.err_max,
+	       (double)r.moved_max, (double)r.ratio_min);
 }
 #endif
 
@@ -86,6 +109,7 @@ int main(void)
 #if defined(CONFIG_PMSM_POWER_STAGE_SIM)
 	self_check();
 #endif
-	printk("hfi bench ready: 'enc angle', 'enc map', 'hfi sweep 2000', 'hfi pol 2000 500'\n");
+	printk("hfi bench ready: 'enc angle', 'enc map', 'hfi sweep 2000', 'hfi pol 2000 500', "
+	       "'zs pol 36'\n");
 	return 0;
 }

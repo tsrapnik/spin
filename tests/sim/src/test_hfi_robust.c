@@ -98,13 +98,17 @@ static void run_variant(const struct variant *v)
 	foc_seq_start(&d.s, 0.0f);
 	zassert_true(drive_until(&d, FOC_STATE_RUN, 0.5f) > 0.0);
 	for (size_t k = 0; k < ARRAY_SIZE(targets); k++) {
+		double w_sum = 0.0;
+
 		foc_seq_set_speed(&d.s, targets[k]);
 		for (int n = 0; n < 10000; n++) {
 			drive_cycle(&d);
 			err_run = fmax(err_run, fabs(drive_angle_err(&d)));
+			/* Mean over the last 0.1 s: the HF noise ripples the speed. */
+			w_sum += (n >= 8000) ? d.p.wm : 0.0;
 		}
 		zassert_equal(d.s.state, FOC_STATE_RUN, "%s", v->name);
-		w_err = fmax(w_err, fabs(d.p.wm - (double)targets[k]) /
+		w_err = fmax(w_err, fabs(w_sum / 2000.0 - (double)targets[k]) /
 					    (0.05 * fabs((double)targets[k]) + 0.3));
 	}
 	printf("%-10s contrast %.3f..%.3f, start err <= %.2f deg el, motion <= %.3f deg mech, "

@@ -119,6 +119,11 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 {
 	ARG_UNUSED(user);
 
+	if (zs_active()) {
+		zs_isr(dev, s);
+		return;
+	}
+
 	avg.vbus = lp(avg.vbus, s->vbus);
 	if ((s->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
 		fault(dev, DRIVE_TRIP_BREAK);

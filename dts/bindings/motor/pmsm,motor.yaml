@@ -240,11 +240,15 @@ properties:
 
   polarity-ramp-ms:
     type: int
-    default: 10
+    default: 3
     description: Ramp time of the polarity bias, up and down each.
 
   polarity-window-ms:
     type: int
-    default: 20
-    description: Each of the two polarity measurement windows.
+    default: 5
+    description: |
+      Each of the two polarity measurement windows. Short on purpose: the
+      bias makes torque wherever the HF axis is off the magnet axis (a few
+      degrees on the FIT1036), and the rotor moves less the shorter it acts
+      (docs/LOG.md, Z5.1). 5 ms is 100 response samples per window.
 

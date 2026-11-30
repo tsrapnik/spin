@@ -36,6 +36,9 @@ tests:
       - EXTRA_DTC_OVERLAY_FILE=salient.overlay
     harness: console
     harness_config:
-      type: one_line
+      # Also the zero-speed starts with the library (zs.c).
+      type: multi_line
+      ordered: true
       regex:
         - "hfi self-check: ok"
+        - "zs self-check: ok"

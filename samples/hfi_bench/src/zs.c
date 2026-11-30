@@ -1,0 +1,443 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Zero-speed drive on the bench (v2, Z5): the library's foc_cycle (in the
+ * power-stage callback, taking it over from drive.c while active) and
+ * foc_seq (1 kHz thread here) with HF injection, settings as the pmsm,motor
+ * defaults for the FIT1036 (samples/motor_basic limits). The encoder is
+ * only read for comparison, never fed in.
+ *
+ * "zs pol <n>" is the Z5.1 test: n start positions spread over one
+ * mechanical turn (held with current, then released into the nearest
+ * detent), at each an HFI start from standstill; PLL angle and polarity
+ * against the encoder, rotor motion before RUN.
+ */
+
+#include <math.h>
+#include <stdlib.h>
+
+#include <zephyr/device.h>
+#include <zephyr/kernel.h>
+#include <zephyr/shell/shell.h>
+#include <zephyr/sys/atomic.h>
+#include <pmsm/foc.h>
+#include <pmsm/motors/fit1036.h>
+#include <pmsm/power_stage.h>
+
+#include "bench.h"
+
+#define RPM     (FOC_2PI_F / 60.0f)
+#define RPM_E   (RPM * (float)FIT1036_PP)
+#define RAD2DEG (180.0f / FOC_PI_F)
+
+static const struct device *const ps = DEVICE_DT_GET(DT_NODELABEL(ps));
+
+/* As the pmsm,motor defaults with samples/motor_basic's limits (24 V, 0.8 A, 2 A trip). */
+static const struct foc_cycle_cfg cycle_cfg = {
+	.rs = FIT1036_RS,
+	.ls = FIT1036_LS,
+	.bw_current_hz = 500.0f,
+	.bw_obs_hz = 2000.0f,
+	.bw_pll_hz = 150.0f,
+	.bw_omega_hz = 0.0f,
+	.omega_avg_angle = FOC_PI_F / 3.0f,
+	.w_max = 2.0f * 1000.0f * RPM_E,
+	.e_min = 0.1f,
+	.i_trip = 2.0f,
+	.vbus_min = 20.0f,
+	.vbus_max = 30.0f,
+	.hfi_vh = 2.0f,
+	.hfi_ks = (FIT1036_LQ - FIT1036_LD) / (FIT1036_LQ + FIT1036_LD),
+	.hfi_w_lo = 90.0f * RPM_E,
+	.hfi_w_hi = 180.0f * RPM_E,
+	.hfi_w_off = 260.0f * RPM_E,
+	.hfi_t_fade = 0.02f,
+};
+
+static struct foc_seq_cfg seq_cfg = {
+	.ts = 1e-3f,
+	.pole_pairs = FIT1036_PP,
+	.j = FIT1036_J,
+	.psi = FIT1036_PSI,
+	.bw_speed_hz = 50.0f,
+	.i_max = 0.8f,
+	.i_start = 0.5f,
+	.t_align = 0.1f,
+	.accel_start = 3000.0f * RPM,
+	.w_handover = 290.0f * RPM,
+	.accel = 5000.0f * RPM,
+	.w_max = 1000.0f * RPM,
+	.hfi = 1U,
+	.t_lock = 0.05f,
+	.i_pol = 0.5f,
+	.t_pol_ramp = 0.003f,
+	.t_pol_meas = 0.005f,
+};
+
+/* Single-writer double buffers, as in subsys/motor/motor.c. */
+static struct foc_cmd cmd_b[2];
+static atomic_t cmd_n;
+static struct foc_status st_b[2];
+static atomic_t st_n;
+
+static struct foc_cycle cyc; /* ISR only (while active). */
+static bool pwm_on;
+static atomic_t active;
+
+static K_MUTEX_DEFINE(lock); /* seq and the API. */
+static struct foc_seq seq;
+static struct foc_status st; /* Latest status seen by the thread. */
+
+static void status_read(struct foc_status *out)
+{
+	atomic_val_t n1, n2;
+
+	do {
+		n1 = atomic_get(&st_n);
+		*out = st_b[n1 & 1];
+		n2 = atomic_get(&st_n);
+	} while ((unsigned long)n2 - (unsigned long)n1 >= 2U);
+}
+
+static void cmd_publish(const struct foc_cmd *c)
+{
+	cmd_b[(atomic_get(&cmd_n) + 1) & 1] = *c;
+	atomic_inc(&cmd_n);
+}
+
+static bool is_on(enum foc_state s)
+{
+	return s != FOC_STATE_STOP && s != FOC_STATE_FAULT;
+}
+
+bool zs_active(void)
+{
+	return atomic_get(&active) != 0;
+}
+
+void zs_isr(const struct device *dev, const struct power_stage_sample *s)
+{
+	struct foc_status *out = &st_b[(atomic_get(&st_n) + 1) & 1];
+	const struct foc_cmd *c = &cmd_b[atomic_get(&cmd_n) & 1];
+
+	if ((s->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
+		foc_cycle_trip(&cyc, FOC_FAULT_EXT);
+	}
+
+	struct foc_abc duty =
+		foc_cycle_step(&cyc, c, (struct foc_abc){s->ia, s->ib, s->ic}, s->vbus, out);
+
+	atomic_inc(&st_n);
+	if (!is_on(out->state)) {
+		power_stage_disable(dev);
+		pwm_on = false;
+		return;
+	}
+	power_stage_set_duty(dev, duty.a, duty.b, duty.c);
+	if (!pwm_on) {
+		pwm_on = power_stage_enable(dev) == 0;
+		if (!pwm_on) {
+			foc_cycle_trip(&cyc, FOC_FAULT_EXT);
+		}
+	}
+}
+
+static void zs_thread(void *a, void *b, void *c)
+{
+	ARG_UNUSED(a);
+	ARG_UNUSED(b);
+	ARG_UNUSED(c);
+
+	struct k_timer t;
+
+	k_timer_init(&t, NULL, NULL);
+	k_timer_start(&t, K_USEC(1000), K_USEC(1000));
+	for (;;) {
+		k_timer_status_sync(&t);
+		if (!zs_active()) {
+			continue;
+		}
+		k_mutex_lock(&lock, K_FOREVER);
+		status_read(&st);
+		cmd_publish(foc_seq_step(&seq, &st));
+		k_mutex_unlock(&lock);
+	}
+}
+
+K_THREAD_DEFINE(zs_tid, 2048, zs_thread, NULL, NULL, NULL, 5, K_FP_REGS, 0);
+
+void zs_set_polarity(float i_pol, float t_ramp, float t_window)
+{
+	seq_cfg.i_pol = i_pol;
+	seq_cfg.t_pol_ramp = t_ramp;
+	seq_cfg.t_pol_meas = t_window;
+}
+
+int zs_start(float rpm)
+{
+	if (zs_active()) {
+		return -EALREADY;
+	}
+	drive_off();
+
+	int ret = power_stage_calibrate_offsets(ps);
+
+	if (ret != 0) {
+		return ret;
+	}
+
+	const struct power_stage_info *info = power_stage_get_info(ps);
+	struct foc_cycle_cfg cc = cycle_cfg;
+
+	cc.ts = info->ts;
+	cc.max_duty = info->max_duty;
+	cc.t_adv = FOC_ADVANCE_PERIODS * info->ts;
+	cc.delay = info->duty_delay;
+
+	k_mutex_lock(&lock, K_FOREVER);
+	foc_cycle_init(&cyc, &cc);
+	foc_seq_init(&seq, &seq_cfg);
+	cmd_publish(&seq.cmd);
+	st = (struct foc_status){.state = FOC_STATE_STOP};
+	st_b[0] = st;
+	st_b[1] = st;
+	pwm_on = false;
+	foc_seq_start(&seq, rpm * RPM);
+	atomic_set(&active, 1);
+	k_mutex_unlock(&lock);
+	return 0;
+}
+
+int zs_set_speed(float rpm)
+{
+	k_mutex_lock(&lock, K_FOREVER);
+	foc_seq_set_speed(&seq, rpm * RPM);
+	k_mutex_unlock(&lock);
+	return 0;
+}
+
+void zs_stop(void)
+{
+	if (!zs_active()) {
+		return;
+	}
+	k_mutex_lock(&lock, K_FOREVER);
+	foc_seq_stop(&seq);
+	k_mutex_unlock(&lock);
+	for (int t = 0; t < 20 && is_on(zs_get(NULL)); t++) {
+		k_msleep(1);
+	}
+	atomic_set(&active, 0);
+	k_msleep(2); /* drive.c's callback takes over and keeps the bridge off. */
+}
+
+enum foc_state zs_get(struct zs_status *out)
+{
+	k_mutex_lock(&lock, K_FOREVER);
+
+	enum foc_state s = seq.state;
+
+	if (out != NULL) {
+		*out = (struct zs_status){
+			.state = s,
+			.faults = seq.faults,
+			.theta = st.theta,
+			.omega_f = st.omega_f,
+			.i = st.i,
+			.vbus = st.vbus,
+			.hf_level = st.hf_level,
+			.hf_w = st.hf_w,
+			.pol_ratio = seq.pol_ratio,
+			.pol_flipped = seq.pol_flipped != 0U,
+		};
+	}
+	k_mutex_unlock(&lock);
+	return zs_active() ? s : FOC_STATE_STOP;
+}
+
+/* Wait for RUN (true) or FAULT/timeout (false); encoder angle when POLARITY begins. */
+static bool wait_run(unsigned int ms, float *th_pol)
+{
+	bool pol = false;
+
+	for (unsigned int t = 0; t < ms; t++) {
+		enum foc_state s = zs_get(NULL);
+
+		if (s == FOC_STATE_POLARITY && !pol) {
+			pol = true;
+			(void)bench_rotor_theta(th_pol);
+		}
+		if (s == FOC_STATE_RUN) {
+			return true;
+		}
+		if (s == FOC_STATE_FAULT) {
+			return false;
+		}
+		k_msleep(1);
+	}
+	return false;
+}
+
+static float wrap_deg(float x)
+{
+	return foc_wrap_pi(x) * RAD2DEG;
+}
+
+int zs_pol(const struct shell *sh, unsigned int n, float i_hold, struct zs_pol_result *res)
+{
+	float th_cmd = 0.0f;
+	/* Over one mechanical turn: pp * 360 / n deg el per step (n = 36: 110 deg). */
+	float step = FOC_2PI_F * (float)FIT1036_PP / (float)n;
+	int ret = 0;
+
+	*res = (struct zs_pol_result){.ratio_min = 10.0f};
+	if (sh != NULL) {
+		shell_print(sh, "zs,k,enc0_deg,settle_mech,lock_mech,pol_mech,moved_mech,err_deg,"
+				"ratio,flipped,state");
+	}
+	for (unsigned int k = 0; k < n && ret == 0; k++) {
+		float tha, th0, thp = 0.0f, th1, th2;
+		struct zs_status zs;
+
+		/* Position: ramp the held current vector, release, settle into a detent. */
+		ret = drive_ramp(&th_cmd, (float)k * step, i_hold);
+		k_msleep(200);
+		drive_off();
+		/* Two readings after the release: has the rotor settled before the start? */
+		k_msleep(200);
+		ret = (ret == 0) ? bench_rotor_theta(&tha) : ret;
+		k_msleep(300);
+		ret = (ret == 0) ? bench_rotor_theta(&th0) : ret;
+		ret = (ret == 0) ? zs_start(0.0f) : ret;
+		if (ret != 0) {
+			break;
+		}
+
+		bool run = wait_run(1000, &thp);
+
+		(void)bench_rotor_theta(&th1);
+		k_msleep(50);
+		(void)zs_get(&zs);
+		(void)bench_rotor_theta(&th2);
+		zs_stop();
+
+		float mech = RAD2DEG / (float)FIT1036_PP;
+		float settle = foc_wrap_pi(th0 - tha) * mech;
+		float m_lock = foc_wrap_pi(thp - th0) * mech;
+		float m_pol = foc_wrap_pi(th1 - thp) * mech;
+		float moved = fabsf(foc_wrap_pi(th1 - th0)) * mech;
+		float err = wrap_deg(zs.theta - th2);
+		bool good = run && fabsf(err) < 90.0f;
+
+		res->n++;
+		res->ok += good ? 1U : 0U;
+		res->flipped += zs.pol_flipped ? 1U : 0U;
+		if (good) {
+			res->err_max = fmaxf(res->err_max, fabsf(err));
+			res->err_sum += err;
+		}
+		res->moved_max = fmaxf(res->moved_max, moved);
+		res->ratio_min = fminf(res->ratio_min, fabsf(zs.pol_ratio - 1.0f));
+		if (sh != NULL) {
+			shell_print(sh, "zs,%u,%.1f,%.3f,%.3f,%.3f,%.3f,%.2f,%.4f,%d,%d", k,
+				    (double)(foc_wrap_pi(th0) * RAD2DEG), (double)settle,
+				    (double)m_lock, (double)m_pol, (double)moved, (double)err,
+				    (double)zs.pol_ratio, zs.pol_flipped ? 1 : 0, (int)zs.state);
+		}
+	}
+	drive_off();
+	return ret;
+}
+
+static int cmd_start(const struct shell *sh, size_t argc, char **argv)
+{
+	float rpm = (argc > 1) ? strtof(argv[1], NULL) : 0.0f;
+	int ret = zs_start(rpm);
+
+	if (ret != 0) {
+		shell_error(sh, "start failed (%d)", ret);
+	}
+	return ret;
+}
+
+static int cmd_speed(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(sh);
+	ARG_UNUSED(argc);
+	return zs_set_speed(strtof(argv[1], NULL));
+}
+
+static int cmd_stop(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(sh);
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	zs_stop();
+	return 0;
+}
+
+static int cmd_status(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	struct zs_status zs;
+	float enc = 0.0f;
+	enum foc_state s = zs_get(&zs);
+	int er = bench_rotor_theta(&enc);
+
+	shell_print(sh, "state %d (faults 0x%x), speed %.1f rpm, i_dq %.3f %.3f A, vbus %.2f V",
+		    (int)s, zs.faults, (double)(zs.omega_f / RPM_E), (double)zs.i.d, (double)zs.i.q,
+		    (double)zs.vbus);
+	shell_print(sh, "hfi level %.2f, weight %.2f, polarity %.4f%s", (double)zs.hf_level,
+		    (double)zs.hf_w, (double)zs.pol_ratio, zs.pol_flipped ? " (flipped)" : "");
+	if (er == 0) {
+		shell_print(sh, "angle pll %.1f, encoder %.1f, error %.2f deg el",
+			    (double)(zs.theta * RAD2DEG), (double)(enc * RAD2DEG),
+			    (double)wrap_deg(zs.theta - enc));
+	}
+	return 0;
+}
+
+/* zs pol <n> [hold mA] */
+static int cmd_pol(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned int n = (unsigned int)strtoul(argv[1], NULL, 10);
+	float ma = (argc > 2) ? strtof(argv[2], NULL) : 800.0f;
+	float ip = (argc > 3) ? strtof(argv[3], NULL) : 500.0f;
+	float win = (argc > 4) ? strtof(argv[4], NULL) : 5.0f;
+	float rmp = (argc > 5) ? strtof(argv[5], NULL) : 3.0f;
+	struct zs_pol_result r;
+
+	if (n < 1U || n > 360U) {
+		shell_error(sh, "n: 1..360");
+		return -EINVAL;
+	}
+
+	zs_set_polarity(ip * 1e-3f, rmp * 1e-3f, win * 1e-3f);
+	shell_print(sh, "polarity bias %.0f mA, windows %.0f ms, ramps %.0f ms", (double)ip,
+		    (double)win, (double)rmp);
+
+	int ret = zs_pol(sh, n, ma * 1e-3f, &r);
+
+	shell_print(
+		sh,
+		"zs pol: %u/%u correct, %u flipped, |ratio - 1| >= %.4f, err max %.2f mean %.2f "
+		"deg el, motion before RUN <= %.3f deg mech (%d)",
+		r.ok, r.n, r.flipped, (double)r.ratio_min, (double)r.err_max,
+		(double)(r.ok > 0U ? r.err_sum / (float)r.ok : 0.0f), (double)r.moved_max, ret);
+	return ret;
+}
+
+/* clang-format off */
+SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
+	SHELL_CMD_ARG(start, NULL, "HFI start from standstill: start [rpm]", cmd_start, 1, 1),
+	SHELL_CMD_ARG(speed, NULL, "Target speed: speed <rpm> (may cross 0)", cmd_speed, 2, 0),
+	SHELL_CMD_ARG(stop, NULL, "Stop (bridge off)", cmd_stop, 1, 0),
+	SHELL_CMD_ARG(status, NULL, "State, HFI, PLL vs encoder angle", cmd_status, 1, 0),
+	SHELL_CMD_ARG(pol, NULL, "Z5.1: n HFI starts over a turn: pol <n> [hold mA] [Ip mA] [window ms] [ramp ms]", cmd_pol, 2,
+		      4),
+	SHELL_SUBCMD_SET_END);
+/* clang-format on */
+
+SHELL_CMD_REGISTER(zs, &zs_cmds, "Zero-speed drive (HF injection) with the library", NULL);

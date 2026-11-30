@@ -11,6 +11,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <pmsm/foc.h>
+
 /** \brief AS5600 counts per mechanical turn. */
 #define ENC_COUNTS 4096U
 
@@ -176,5 +178,59 @@ struct shell;
  * \retval -EIO Drive tripped or encoder error.
  */
 int hfi_sweep(const struct hfi_sweep_cfg *cfg, const struct shell *sh, struct hfi_fit *fit);
+
+/**
+ * \name Zero-speed drive with the library (zs.c, v2 Z5)
+ * \{
+ */
+
+struct device;
+struct power_stage_sample;
+struct shell;
+
+/** \brief Snapshot of the zero-speed drive. */
+struct zs_status {
+	enum foc_state state; /**< Sequencer state. */
+	unsigned int faults;  /**< Fault bits that caused FAULT. */
+	float theta;          /**< PLL angle, rad el. */
+	float omega_f;        /**< Averaged PLL speed, rad/s el. */
+	struct foc_dq i;      /**< Measured current in the PLL frame, A. */
+	float vbus;           /**< Bus voltage, V. */
+	float hf_level;       /**< Injection level 0..1. */
+	float hf_w;           /**< Weight of the HF angle in the PLL. */
+	float pol_ratio;      /**< Last polarity test: response with / without bias. */
+	bool pol_flipped;     /**< The last polarity test flipped the angle. */
+};
+
+/** \brief Result of zs_pol(). */
+struct zs_pol_result {
+	unsigned int n, ok, flipped;
+	float err_max;   /**< Largest |PLL - encoder| of the correct starts, deg el. */
+	float err_sum;   /**< Sum of the signed errors of the correct starts, deg el. */
+	float moved_max; /**< Largest rotor motion from release to RUN, deg mech. */
+	float ratio_min; /**< Smallest polarity contrast |ratio - 1|. */
+};
+
+/** \brief The zero-speed drive owns the power-stage callback (drive.c forwards). */
+bool zs_active(void);
+/** \brief Per PWM cycle while zs_active(), from drive.c's callback. */
+void zs_isr(const struct device *dev, const struct power_stage_sample *s);
+/** \brief Offsets, then HF lock, polarity, RUN towards \p rpm. Switches the hold off. */
+int zs_start(float rpm);
+/** \brief Polarity-test settings for the next zs_start() (A, s, s). */
+void zs_set_polarity(float i_pol, float t_ramp, float t_window);
+/** \brief Target speed, rpm; may cross 0. */
+int zs_set_speed(float rpm);
+/** \brief Stop and hand the callback back to drive.c (bridge off). */
+void zs_stop(void);
+/** \brief Sequencer state (STOP while inactive); fills \p out if not NULL. */
+enum foc_state zs_get(struct zs_status *out);
+/**
+ * \brief Z5.1: \p n HFI starts at positions spread over one mechanical
+ *        turn, each compared with the encoder. Prints CSV to \p sh if set.
+ */
+int zs_pol(const struct shell *sh, unsigned int n, float i_hold, struct zs_pol_result *res);
+
+/** \} */
 
 #endif /* HFI_BENCH_H_ */

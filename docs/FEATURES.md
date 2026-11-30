@@ -89,6 +89,17 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   for extra copper loss; measure k_s vs i_d in Z1.2 before scheduling
 - **Commissioning of the cross-saturation map**: identify θ_c(i_q) automatically (clamped rotor, encoder or
   HF-lock-vs-load sweep) instead of hand-entered DT points (PLAN Z5 uses DT points)
+- **Research (optional): self-calibration of the HFI angle error from the back-EMF angle**. The HF saliency axis is
+  not exactly on the magnet d axis: −5…+8° el against the encoder, repeatable per rotor position (LOG.md, Z1.2 HF
+  response and Z5.1), k_s 22–36 % by position, and the polarity contrast varies too. Idea: above ω_2 the back-EMF
+  observer gives the better angle; while running there (ideally in the blend region, where the injection is still on,
+  or with the injection kept on for a calibration run), log ε_HF against the EMF angle and build a correction map
+  θ_c(θ_e) (per electrical period, or per mechanical position if the error follows the slots/rotor, e.g. 24N22P
+  harmonics) to subtract from the HFI angle at low speed. Questions: is the error a function of the electrical angle
+  only, or of the mechanical position (then a mechanical index is needed, which sensorless does not have); does it
+  depend on i_q (cross-saturation, the θ_c(i_q) item above) and on speed (eddy currents); how accurate is the EMF
+  angle itself (observer lag, 6·f_e ripple, see BRINGUP stage 10); is it covered by any patent (search "saliency
+  error compensation" / "HFI position error map"). Check against the AS5600 before trusting it
 - **PWM-ripple impedance tracking** (US6552509, expired per Google Patents 2021; check legal status): angle from
   the winding impedance seen in the switching ripple, no injection, no noise. Needs ≥ 2 current samples per period
   (peak and valley), which the IHM16M1 low-side shunts and the C542's single ADC cannot give; a 2-ADC MCU (C562+) and

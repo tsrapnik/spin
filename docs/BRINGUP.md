@@ -353,6 +353,24 @@ Here: k_s 26 % (L_d 0.47, L_q 0.81 mH) where a surface-magnet gimbal motor was e
 magnet flux saturates the iron along d. Noise 0.35° el from 1 ms at 2 V, polarity contrast 4–14 % at 0.25–0.8 A,
 ≈ 9° el axis shift per A of i_q, axis within ±7° el of the encoder over a turn, k_s 22–36 % with position.
 
+## Stage 13: zero-speed start against the encoder (v2, Z5.1)
+
+**Setup:** stages 11–12 done, `samples/hfi_bench`, 24 V, rotor free. The bench runs the library's controller and
+sequencer (`zs ...`), the encoder only watches.
+
+1. **One start first:** `zs start 0`, `zs status` shows the state, the polarity ratio and the PLL angle against the
+   encoder. Here: RUN, ratio 1.12, 5° el off.
+2. **Many positions:** `zs pol 36` (then 72) holds the rotor at positions spread over one mechanical turn, releases
+   it into the detent, and starts from each. Pass: every polarity right, motion before RUN < 5° mech.
+3. **Split the motion by phase** (release settling, HF lock, polarity test) before changing anything. Here the motion
+   came from the polarity bias: it makes torque wherever the HF axis is off the magnet axis (a few degrees on this
+   motor), which the sim plant cannot show. Shortening the time under bias fixed it (5 ms windows); lowering the
+   bias did too, but lost contrast at the weakest rotor position.
+4. **The polarity contrast depends on the rotor position:** one spot (near 180° el here) had 2 %, the rest ≥ 4.5 %.
+   Run enough positions to find it, and keep the bias where that spot stays well above the 1 % threshold.
+
+Here: 72/72 correct, angle error +2 ± 4° el (the HF axis offset), motion ≤ 3° mech, RUN 66 ms after the start.
+
 ## Checklist for the next project
 
 | # | Stage | Power | Go/no-go |
