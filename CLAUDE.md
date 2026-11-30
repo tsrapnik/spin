@@ -64,8 +64,8 @@ Layers (see the module layout and power-stage API in `docs/DESIGN.md`):
 
 1. **Math core** — `include/pmsm/foc.h` + `lib/foc/` (`CONFIG_PMSM_FOC`). Plain C99, float32,
    **no Zephyr includes**, so it is portable and testable as-is. Contains the current loop (`foc.c`),
-   duty history + observer (`observer.c`), PLL (`pll.c`), the per-cycle ISR part (`cycle.c`: faults,
-   forced angle, angle select) and the 1 kHz startup/speed sequencer (`seq.c`), which exchange
+   duty history + observer (`observer.c`), PLL (`pll.c`), square-wave HF injection (`hfi.c`, `foc_hfi`; v2),
+   the per-cycle ISR part (`cycle.c`: faults, forced angle, angle select) and the 1 kHz startup/speed sequencer (`seq.c`), which exchange
    `foc_cmd`/`foc_status`. Sim harness for the whole drive: `tests/sim/src/drive.c`. The plant model
    (`include/pmsm/plant.h`, `lib/plant/`, `CONFIG_PMSM_PLANT`) is plain C too, double precision, sim only.
 2. **Motor subsystem** (`include/pmsm/motor.h`, `subsys/motor/motor.c`, `CONFIG_PMSM_MOTOR`, binding

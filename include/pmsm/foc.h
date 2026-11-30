@@ -625,6 +625,193 @@ void foc_pll_reset(struct foc_pll *p, float theta, float omega);
 void foc_pll_step(struct foc_pll *p, struct foc_ab e);
 
 /**
+ * \brief Run one PLL step on an angle error measured against a known axis.
+ *
+ * For error signals that are not an EMF, e.g. the HF-injection error of
+ * foc_hfi_error(): \p err ~ (rotor angle - \p theta_ref), with \p theta_ref
+ * the axis the measurement was made in (it may lag the PLL by a few
+ * cycles). The loop error is err + wrap(theta_ref - theta) after this
+ * step's advance, limited to [-1, 1]. No frequency aid (f_err = 0), no
+ * direction flip: the error has the same sign in both directions.
+ *
+ * Updates theta, omega and err; all stay finite. A non-finite \p err or
+ * \p theta_ref counts as zero angle error (the estimate coasts).
+ */
+void foc_pll_step_err(struct foc_pll *p, float err, float theta_ref);
+
+/**
+ * \brief Square-wave HF injection along the estimated d axis: injection
+ *        sign, sample split and demodulation (one call each per cycle).
+ *
+ * Every period a voltage +-vh is added along the injection axis, the sign
+ * alternating every period (f_h = f_PWM / 2). Each sample k is split
+ * using the previous one:
+ *
+ * - fundamental = (i[k] + i[k-1]) / 2 while injecting (the square-wave
+ *   ripple cancels), else i[k];
+ * - HF response  di = s * (i[k] - i[k-1]), s the sign of the voltage
+ *   applied during the period that ended at sample k (written
+ *   delay + 1 cycles earlier, see foc_duty_hist).
+ *
+ * With the injection axis phi, the rotor's low-inductance (d) axis at
+ * theta and S, D the mean and half-difference of 1/L_d and 1/L_q, the
+ * response in the injection frame is (rotor at rest)
+ *
+ *   di_par  = vh ts S (1 + k_s cos 2(theta - phi))
+ *   di_perp = vh ts D sin 2(theta - phi),   k_s = D / S = (L_q - L_d) / (L_q + L_d)
+ *
+ * and foc_hfi_error() returns
+ *
+ *   eps = (1 + k_s) / (2 k_s) * di_perp / di_par
+ *       = (1 + k_s) / 2 * sin 2x / (1 + k_s cos 2x),   x = theta - phi
+ *
+ * which has slope 1 at x = 0 (eps ~ x, the scale of the EMF PLL error),
+ * does not depend on vh or the bus voltage, and is 0 at x = +-pi/2 too:
+ * the lock is ambiguous by pi (polarity is resolved separately).
+ *
+ * Use per cycle: foc_hfi_split() on the sample, then foc_hfi_error()
+ * (when hf_valid), then foc_hfi_inject() with the axis of the voltage
+ * written in this cycle.
+ */
+struct foc_hfi {
+	/** Injections written in the last delay + 1 cycles; h[0] is the oldest. */
+	struct {
+		float u;              /**< Signed amplitude, V (0: none). */
+		float theta;          /**< Injection axis, rad, wrapped. */
+		struct foc_sincos sc; /**< sin/cos of theta. */
+	} h[FOC_DUTY_DELAY_MAX + 1U];
+	unsigned int delay;      /**< As foc_duty_hist.delay. */
+	float k_eps;             /**< (1 + k_s) / (2 k_s); 0 disables the error. */
+	float di_min;            /**< Smallest di_par for a valid error, A. */
+	float u_prev;            /**< Amplitude applied in the period before the last one. */
+	struct foc_ab i_prev;    /**< Previous sample, A. */
+	unsigned char have_prev; /**< i_prev is valid. */
+	unsigned char pos;       /**< Sign of the next injection: 1 positive. */
+};
+
+/** \brief Largest |k_s| foc_hfi accepts; beyond it the error is disabled. */
+#define FOC_HFI_KS_MAX 0.9f
+/** \brief Smallest |k_s| foc_hfi accepts. */
+#define FOC_HFI_KS_MIN 0.01f
+
+/** \brief Result of foc_hfi_split(). */
+struct foc_hfi_split {
+	struct foc_ab fund; /**< Fundamental current, A. */
+	struct foc_ab hf;   /**< HF response of the last period (sign-weighted difference), A. */
+	/** hf is valid: injection on in the last period and a previous sample. */
+	unsigned char hf_valid;
+};
+
+/**
+ * \brief Set the saliency, delay and validity threshold; clear the history.
+ *
+ * \param ks Saliency ratio (L_q - L_d) / (L_q + L_d), sign included. If
+ *        |k_s| is outside [#FOC_HFI_KS_MIN, #FOC_HFI_KS_MAX] or not finite,
+ *        foc_hfi_error() always returns 0.
+ * \param delay Duty-to-sample delay, periods; clamped to #FOC_DUTY_DELAY_MAX.
+ * \param di_min Smallest along-axis response accepted, A (e.g. a quarter of
+ *        vh ts / L_q); negative or not finite gives 0 (any positive
+ *        response).
+ */
+void foc_hfi_init(struct foc_hfi *h, float ks, unsigned int delay, float di_min);
+
+/** \brief Clear the history and the previous sample (e.g. leaving STOP). */
+void foc_hfi_reset(struct foc_hfi *h);
+
+/**
+ * \brief Split the sample of this cycle into fundamental and HF response.
+ *
+ * NaN in \p i propagates to the outputs (as in the transforms) so the
+ * fault checks see it; the stored previous sample does too until the next
+ * finite one.
+ */
+FOC_INLINE struct foc_hfi_split foc_hfi_split(struct foc_hfi *h, struct foc_ab i)
+{
+	struct foc_hfi_split r = {.fund = i, .hf = {0.0f, 0.0f}, .hf_valid = 0U};
+	float u = h->h[0].u;
+
+	if (h->have_prev != 0U) {
+		if (u != 0.0f || h->u_prev != 0.0f) {
+			r.fund.alpha = 0.5f * (i.alpha + h->i_prev.alpha);
+			r.fund.beta = 0.5f * (i.beta + h->i_prev.beta);
+		}
+		if (u != 0.0f) {
+			float s = (u > 0.0f) ? 1.0f : -1.0f;
+
+			r.hf.alpha = s * (i.alpha - h->i_prev.alpha);
+			r.hf.beta = s * (i.beta - h->i_prev.beta);
+			r.hf_valid = 1U;
+		}
+	}
+	h->u_prev = u;
+	h->i_prev = i;
+	h->have_prev = 1U;
+	return r;
+}
+
+/**
+ * \brief Normalised angle error from the HF response of foc_hfi_split().
+ *
+ * Demodulates \p hf in the axis that was injected during the period it
+ * came from (kept in the history), so the result is eps ~ rotor angle
+ * minus that axis; pass foc_hfi_axis() as theta_ref to foc_pll_step_err().
+ *
+ * \return eps in [-1, 1]; 0 if di_par < di_min (or not positive), the
+ *         saliency was rejected, or \p hf is not finite.
+ */
+FOC_INLINE float foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
+{
+	struct foc_dq d = foc_park(hf, h->h[0].sc);
+
+	/* NaN-aware: a NaN par fails the comparison. */
+	if (!(d.d > h->di_min && d.d <= FLT_MAX)) {
+		return 0.0f;
+	}
+	return foc_sanitizef(h->k_eps * d.q / d.d, 1.0f);
+}
+
+/** \brief Injection axis of the period that ended at the latest sample, rad. */
+FOC_INLINE float foc_hfi_axis(const struct foc_hfi *h)
+{
+	return h->h[0].theta;
+}
+
+/**
+ * \brief This cycle's injection voltage, to add to the voltage written now.
+ *
+ * Alternates the sign every call and records amplitude and axis for the
+ * split and the demodulation delay + 1 cycles later.
+ *
+ * \param theta Injection axis (the estimated d axis of the voltage written
+ *        in this cycle), rad; not finite gives 0.
+ * \param sc foc_sincos(theta), passed in because the caller has it.
+ * \param vh Amplitude, V; 0 (or negative, not finite) injects nothing. The
+ *        sign still alternates so a fade keeps the pairing.
+ * \return The voltage +-vh along \p theta, in alpha/beta; always finite.
+ */
+FOC_INLINE struct foc_ab foc_hfi_inject(struct foc_hfi *h, float theta, struct foc_sincos sc,
+					float vh)
+{
+	float a = (vh > 0.0f) ? fminf(vh, FLT_MAX) : 0.0f;
+	float u = (h->pos != 0U) ? a : -a;
+	unsigned int last = (h->delay < FOC_DUTY_DELAY_MAX) ? h->delay : FOC_DUTY_DELAY_MAX;
+
+	/* sin/cos come in from the caller: guard them like theta. */
+	if (!(fabsf(sc.sin) <= 1.0f && fabsf(sc.cos) <= 1.0f)) {
+		sc = (struct foc_sincos){.sin = 0.0f, .cos = 1.0f};
+		u = 0.0f;
+	}
+	for (unsigned int k = 0U; k < FOC_DUTY_DELAY_MAX; k++) {
+		h->h[k] = h->h[k + 1U];
+	}
+	h->h[last].u = u;
+	h->h[last].theta = foc_wrap_pi(theta);
+	h->h[last].sc = sc;
+	h->pos = (h->pos != 0U) ? 0U : 1U;
+	return (struct foc_ab){.alpha = u * sc.cos, .beta = u * sc.sin};
+}
+
+/**
  * \brief Drive state, shared by the per-cycle controller and the sequencer.
  *
  * STOP: PWM off. ALIGN: current on d at the forced angle 0. IF: current on

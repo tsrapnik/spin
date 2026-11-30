@@ -9,6 +9,7 @@ zephyr_library_sources(
   foc.c
   observer.c
   pll.c
+  hfi.c
   cycle.c
   seq.c
 )

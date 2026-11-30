@@ -30,7 +30,7 @@ The v1 decisions in [DESIGN.md](DESIGN.md) stay binding except where a row below
 | Injection | Square wave ±V_h added to v_d̂, sign alternating every PWM period → f_h = f_PWM/2 (10 kHz at 20 kHz). Added after the current PIs; the PI voltage limit shrinks by V_h while injecting. V_h from DT, ≤ a fraction of Vbus |
 | Sampling | Unchanged: one sample per period at the counter peak (low-side shunts allow no valley sample). The sample pairs and the duty delay come from the existing duty history (delay 1) |
 | Separation | Two consecutive samples per pair: the mean is the fundamental current (fed to the current PIs, the observer and the faults), the sign-weighted difference Δi = s·(i[k] − i[k−1]) is the HF response. No band-pass or low-pass filters |
-| Demodulation | Δi in the estimated frame: Δi_q̂ ∝ V_h·T_s·(1/L_d − 1/L_q)/2·sin 2θ̃. Normalised error ε = Δi_q̂ / (k_s·Δi_d̂), k_s = saliency ratio (L_q − L_d)/(L_q + L_d) from DT (sign included), so ε ≈ ½ sin 2θ̃ independent of Vbus and V_h. Fed into the existing PLL (same PI, same frequency limits) |
+| Demodulation | Δi in the frame of the axis injected in that period (kept in the injection history): Δi_d̂ = V_hT_s·S(1 + k_s cos 2θ̃), Δi_q̂ = V_hT_s·D·sin 2θ̃ (S, D mean and half-difference of 1/L_d, 1/L_q). Normalised error ε = (1 + k_s)/(2k_s) · Δi_q̂/Δi_d̂ = (1 + k_s)/2 · sin 2θ̃/(1 + k_s cos 2θ̃), k_s = (L_q − L_d)/(L_q + L_d) from DT (sign included): slope 1 at lock (ε ≈ θ̃, the scale of the EMF error), independent of Vbus and V_h, limited to ±1. Fed into the existing PLL (same PI, same frequency limits) through `foc_pll_step_err` (error + offset of the injection axis to the PLL angle; no frequency aid) |
 | Polarity | HF lock leaves a 180° ambiguity. Resolve with the d-axis saturation: d-current bias +I_p then −I_p on the locked axis, compare the HF response Δi_d̂ (smaller incremental L_d with the magnet flux, i.e. larger Δi_d̂ at +I_p); flip θ̂ by π if wrong. No rotating-field step (see IP). Fallback if the contrast is too small: a small q-current nudge and the sign of the HF-tracked motion |
 | Start path (supersedes v1 "Startup" for HFI motors) | STOP → offsets → HF_LOCK (inject, PLL on ε, no fundamental current) → POLARITY → RUN with ε as angle error. No align, no I/f, no minimum speed, no fixed direction: speed reference may cross zero |
 | Low/high-speed transition | PLL error = w·ε_HF + (1 − w)·ε_observer, w = 1 below ω_1, 0 above ω_2, linear between (DT, with hysteresis on the injection on/off); the injection fades out above ω_2 and back in below it. The observer runs all the time (as now) on the fundamental current and the fundamental voltage |
@@ -119,8 +119,9 @@ Patents dates are estimates.
 - [x] Z2.2 Sim power stage: ADC quantisation and seeded noise per sample (deterministic, off by default for the v1 tests)
 
 ### Z3 Core (`lib/foc`, no Zephyr)
-- [ ] Z3.1 `foc_hfi` (`lib/foc/hfi.c`): injection sign, sample-pair split (fundamental mean / HF difference), demodulation,
-  normalised ε. Unit tests incl. `test_nonfinite.c`
+- [x] Z3.1 `foc_hfi` (`lib/foc/hfi.c`, per-cycle parts inline in `foc.h`): injection sign, sample-pair split (fundamental
+  mean / HF difference), demodulation, normalised ε; `foc_pll_step_err`. Unit tests incl. `test_nonfinite.c`;
+  `samples/hfi_bench` uses it (LOG.md, Z3.1 foc_hfi)
 - [ ] Z3.2 `foc_cycle` integration: injection after the PIs with the reduced voltage limit; PIs, observer and faults on
   the fundamental; PLL error blend ε_HF / ε_obs over ω_1…ω_2 with injection fade and hysteresis
 - [ ] Z3.3 Polarity test and start path: states HF_LOCK and POLARITY in `foc_cycle`/`foc_seq`, speed reference through

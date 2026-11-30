@@ -50,13 +50,9 @@ static atomic_t cmd_on;
 static struct foc_pi pi_d;
 static struct foc_pi pi_q;
 static float max_duty;
-static unsigned int delay; /* duty_delay of the power stage. */
 static bool pwm_on;
-static bool have_prev;
-static struct foc_ab i_prev;
-/* Per cycle, bit 0 = the last one: injection sign written (1 = positive), injection on. */
-static uint32_t sign_hist;
-static uint32_t inj_hist;
+/* Injection sign, sample split; the error (k_s) is not used here. */
+static struct foc_hfi hfi;
 
 /* ISR -> thread. */
 static atomic_t trip;
@@ -82,9 +78,7 @@ static void off_state(void)
 {
 	foc_pi_reset(&pi_d, 0.0f);
 	foc_pi_reset(&pi_q, 0.0f);
-	have_prev = false;
-	sign_hist = 0U;
-	inj_hist = 0U;
+	foc_hfi_reset(&hfi);
 	avg.id = 0.0f;
 	avg.iq = 0.0f;
 	avg.vd = 0.0f;
@@ -92,16 +86,15 @@ static void off_state(void)
 }
 
 /* Add one period's HF response to the sums, if armed. */
-static void accumulate(struct foc_ab i, struct foc_ab i_f)
+static void accumulate(const struct foc_hfi_split *r)
 {
-	if (!have_prev || ((inj_hist >> delay) & 1U) == 0U || atomic_get(&acc_left) <= 0) {
+	if (r->hf_valid == 0U || atomic_get(&acc_left) <= 0) {
 		return;
 	}
 
-	float sgn = ((sign_hist >> delay) & 1U) != 0U ? 1.0f : -1.0f;
-	float da = sgn * (i.alpha - i_prev.alpha);
-	float db = sgn * (i.beta - i_prev.beta);
-	struct foc_dq f = foc_park(i_f, foc_sincos(cmd_theta));
+	float da = r->hf.alpha;
+	float db = r->hf.beta;
+	struct foc_dq f = foc_park(r->fund, foc_sincos(cmd_theta));
 
 	acc.n++;
 	acc.sa += da;
@@ -117,11 +110,10 @@ static void accumulate(struct foc_ab i, struct foc_ab i_f)
 /*
  * Per PWM cycle, in interrupt context: no kernel calls.
  *
- * With injection (cmd_vh > 0) the PIs see the mean of the last two samples
- * (the fundamental), and the HF response of the period that ended at this
- * sample is the sample difference times the sign of the voltage applied
- * in that period: the sign written delay + 1 cycles ago (bit \p delay of
- * the history before this cycle's write).
+ * With injection (cmd_vh > 0) foc_hfi_split() gives the PIs the mean of the
+ * last two samples (the fundamental) and the HF response of the period that
+ * ended at this sample: the sample difference times the sign of the voltage
+ * applied in that period (written duty_delay + 1 cycles ago).
  */
 static void on_sample(const struct device *dev, const struct power_stage_sample *s, void *user)
 {
@@ -148,15 +140,10 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 
 	struct foc_ab i = foc_clarke((struct foc_abc){.a = s->ia, .b = s->ib, .c = s->ic});
 	float vh = cmd_vh;
-	struct foc_ab i_f = i;
+	struct foc_hfi_split r = foc_hfi_split(&hfi, i);
+	struct foc_ab i_f = r.fund;
 
-	if (have_prev && vh > 0.0f) {
-		i_f.alpha = 0.5f * (i.alpha + i_prev.alpha);
-		i_f.beta = 0.5f * (i.beta + i_prev.beta);
-	}
-	accumulate(i, i_f);
-	i_prev = i;
-	have_prev = true;
+	accumulate(&r);
 
 	/* Current loop on the fundamental, voltage limit reduced by the injection. */
 	struct foc_sincos sc = foc_sincos(cmd_theta);
@@ -167,18 +154,12 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 	float vq = foc_pi_step(&pi_q, cmd_iq - i_dq.q, -qlim, qlim);
 	struct foc_ab v = foc_inv_park((struct foc_dq){.d = vd, .q = vq}, sc);
 
-	/* This cycle's injection sign: opposite of the last one written. */
-	bool pos = (sign_hist & 1U) == 0U;
+	/* This cycle's injection: sign alternates, recorded for the split. */
+	float th_h = cmd_theta_h;
+	struct foc_ab u = foc_hfi_inject(&hfi, th_h, foc_sincos(th_h), vh);
 
-	if (vh > 0.0f) {
-		struct foc_sincos sh = foc_sincos(cmd_theta_h);
-		float u = pos ? vh : -vh;
-
-		v.alpha += u * sh.cos;
-		v.beta += u * sh.sin;
-	}
-	sign_hist = (sign_hist << 1) | (pos ? 1U : 0U);
-	inj_hist = (inj_hist << 1) | (vh > 0.0f ? 1U : 0U);
+	v.alpha += u.alpha;
+	v.beta += u.beta;
 
 	avg.id = lp(avg.id, i_dq.d);
 	avg.iq = lp(avg.iq, i_dq.q);
@@ -296,7 +277,7 @@ int drive_init(void)
 	foc_pi_init(&pi_d, g, info->ts);
 	foc_pi_init(&pi_q, g, info->ts);
 	max_duty = info->max_duty;
-	delay = info->duty_delay;
+	foc_hfi_init(&hfi, 0.0f, info->duty_delay, 0.0f);
 	power_stage_disable(ps);
 	return power_stage_register_cb(ps, on_sample, NULL);
 }

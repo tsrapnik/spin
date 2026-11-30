@@ -602,6 +602,116 @@ ZTEST(foc_nonfinite, test_pll_step)
 	zassert_equal(p.omega, 300.0f);
 }
 
+ZTEST(foc_nonfinite, test_pll_step_err)
+{
+	const float gains[] = {1.0f, FLT_MAX};
+	struct foc_pll p;
+
+	for (size_t gi = 0; gi < ARRAY_SIZE(gains); gi++) {
+		foc_pll_init(&p, (struct foc_pi_gains){gains[gi], gains[gi]}, 50e-6f, 3000.0f,
+			     0.1f);
+		foc_pll_reset(&p, 0.5f, 300.0f);
+		for (size_t i = 0; i < N_BAD; i++) {
+			for (size_t j = 0; j < N_BAD; j++) {
+				foc_pll_step_err(&p, bad[i], 0.3f);
+				zassert_true(pll_ok(&p), "err %e", (double)bad[i]);
+				foc_pll_step_err(&p, 0.1f, bad[i]);
+				zassert_true(pll_ok(&p), "ref %e", (double)bad[i]);
+				foc_pll_step_err(&p, bad[i], bad[j]);
+				zassert_true(pll_ok(&p), "err %e ref %e", (double)bad[i],
+					     (double)bad[j]);
+			}
+		}
+	}
+}
+
+static bool hfi_ok(const struct foc_hfi *h)
+{
+	bool ok = h->delay <= FOC_DUTY_DELAY_MAX && isfinite(h->k_eps) &&
+		  in_range(h->di_min, 0.0f, FLT_MAX) && isfinite(h->u_prev);
+
+	for (unsigned int k = 0; k <= FOC_DUTY_DELAY_MAX; k++) {
+		ok = ok && isfinite(h->h[k].u) && in_range(h->h[k].theta, -FOC_PI_F, FOC_PI_F) &&
+		     in_range(h->h[k].sc.sin, -1.0f, 1.0f) && in_range(h->h[k].sc.cos, -1.0f, 1.0f);
+	}
+	return ok;
+}
+
+ZTEST(foc_nonfinite, test_hfi_init)
+{
+	struct foc_hfi h;
+	const unsigned int delays[] = {0U, 1U, FOC_DUTY_DELAY_MAX + 1U, UINT_MAX};
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (size_t d = 0; d < ARRAY_SIZE(delays); d++) {
+			foc_hfi_init(&h, bad[i], delays[d], 0.01f);
+			zassert_true(hfi_ok(&h), "ks %e", (double)bad[i]);
+			/* |ks| out of range (all of bad[] is): error disabled. */
+			zassert_equal(h.k_eps, 0.0f, "ks %e", (double)bad[i]);
+			foc_hfi_init(&h, 0.26f, delays[d], bad[i]);
+			zassert_true(hfi_ok(&h), "di_min %e", (double)bad[i]);
+			foc_hfi_init(&h, bad[i], delays[d], bad[i]);
+			zassert_true(hfi_ok(&h), "x %e", (double)bad[i]);
+		}
+	}
+}
+
+ZTEST(foc_nonfinite, test_hfi_step)
+{
+	struct foc_hfi h;
+	const float ks[] = {0.26f, -FOC_HFI_KS_MAX, FOC_HFI_KS_MIN};
+
+	for (size_t q = 0; q < ARRAY_SIZE(ks); q++) {
+		foc_hfi_init(&h, ks[q], 1U, 0.0f);
+		for (size_t i = 0; i < N_BAD; i++) {
+			for (size_t j = 0; j < N_BAD; j++) {
+				const struct foc_ab in[] = {
+					{bad[i], 0.1f}, {0.1f, bad[i]}, {bad[i], bad[j]}};
+				const struct foc_sincos sc[] = {foc_sincos(0.3f),
+								{bad[i], 0.5f},
+								{0.5f, bad[i]},
+								{bad[i], bad[j]}};
+
+				for (size_t k = 0; k < ARRAY_SIZE(in); k++) {
+					/* Split propagates NaN; the error stays bounded. */
+					(void)foc_hfi_split(&h, in[k]);
+					zassert_true(
+						in_range(foc_hfi_error(&h, in[k]), -1.0f, 1.0f),
+						"x %e y %e k %zu", (double)bad[i], (double)bad[j],
+						k);
+				}
+				for (size_t k = 0; k < ARRAY_SIZE(sc); k++) {
+					struct foc_ab u = foc_hfi_inject(&h, bad[i], sc[k], bad[j]);
+
+					zassert_true(isfinite(u.alpha) && isfinite(u.beta),
+						     "x %e y %e k %zu", (double)bad[i],
+						     (double)bad[j], k);
+					u = foc_hfi_inject(&h, 0.3f, sc[k], 2.0f);
+					zassert_true(isfinite(u.alpha) && isfinite(u.beta));
+					zassert_true(hfi_ok(&h), "x %e y %e k %zu", (double)bad[i],
+						     (double)bad[j], k);
+				}
+				zassert_true(
+					in_range(foc_hfi_error(&h, (struct foc_ab){bad[i], bad[j]}),
+						 -1.0f, 1.0f));
+				zassert_true(in_range(foc_hfi_axis(&h), -FOC_PI_F, FOC_PI_F));
+			}
+		}
+	}
+	/* NaN amplitude or a broken sin/cos: no injection. */
+	foc_hfi_init(&h, 0.26f, 0U, 0.0f);
+	struct foc_ab u = foc_hfi_inject(&h, 0.3f, foc_sincos(0.3f), NAN);
+
+	zassert_equal(u.alpha, 0.0f);
+	zassert_equal(u.beta, 0.0f);
+	u = foc_hfi_inject(&h, 0.3f, (struct foc_sincos){NAN, 1.0f}, 2.0f);
+	zassert_equal(u.alpha, 0.0f);
+	zassert_equal(u.beta, 0.0f);
+	/* A NaN response gives no error. */
+	foc_hfi_reset(&h);
+	zassert_equal(foc_hfi_error(&h, (struct foc_ab){NAN, 0.1f}), 0.0f);
+}
+
 ZTEST(foc_nonfinite, test_duty_hist_init)
 {
 	struct foc_duty_hist h;

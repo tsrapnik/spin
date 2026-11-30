@@ -637,3 +637,29 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   clamp: the frictionless plant turns 164° under the injection's small reluctance torque otherwise): L_d +0.6 %, L_q
   +0.2 %, k_s 26.03 % vs 26.19 %, axis 0.02°, angle σ 0.35° el from 1 ms, the same as the bench at 2 V. Plant, noise
   model and measurement method agree.
+
+#### Z3.1 foc_hfi
+
+- 2026-11-30 (Z3.1): `struct foc_hfi` in `foc.h`; `foc_hfi_split`, `foc_hfi_error`, `foc_hfi_inject` are `FOC_INLINE`
+  (inlined into the bench's ISR on ARM, no calls), init/reset in `lib/foc/hfi.c`. The history mirrors `foc_duty_hist`
+  (h[0] = the injection applied in the period that ended at the latest sample) and keeps the signed amplitude and the
+  axis (angle + sin/cos), not just the sign bit as the bench did. Reason: the response must be demodulated in the
+  axis that was injected. In a frame rotated by δ the large along-axis term leaks into the cross term and shifts ε by
+  ≈ −δ·(1 + k_s)/(2k_s) = −2.4·δ for the FIT1036, so a PLL that moved since the write would bias its own error.
+  `foc_hfi_error` returns ε against that axis; `foc_pll_step_err(p, ε, axis)` adds wrap(axis − θ̂) after the advance.
+- ε scaling changed from the plan's ε = Δi_q̂/(k_s·Δi_d̂) (= sin 2θ̃/(1 + k_s cos 2θ̃), slope 2/(1 + k_s) ≈ 1.6 at
+  lock) to (1 + k_s)/(2k_s)·Δi_q̂/Δi_d̂: slope 1, so the PLL gains mean the same for the HF and the EMF error and the
+  Z3.2 blend needs no extra gain. The error is 0 if Δi_d̂ ≤ `di_min` (also catches a wrong pairing: the response then
+  points against the injection), for |k_s| outside 1…90 %, or for non-finite input; limited to ±1.
+- The fundamental is the two-sample mean if either of the last two periods injected (bench: while the current
+  command injects); the sign keeps alternating at amplitude 0 so a fade keeps the pairing.
+- Tests (`tests/lib/foc/src/test_hfi.c`, model with L = diag(L_d, L_q) in a fixed or slowly turning rotor frame and
+  a write-to-apply pipeline): along-axis step V_hT_s/L exact for delay 0/1/2 and negative for a plant delay one
+  longer; a fundamental ramp stays in the mean and cancels in the HF sum; `hf_valid` exactly delay + 1 cycles after
+  injection on/off; ε matches the analytic curve within 1e-4 at 36 angles for k_s 26 %, 10 %, −26 % and V_h 1 / 4 V,
+  slope at lock 1 ± 2 %; closed loop (PLL 50 Hz) locks from ±80° to < 0.2°, from −100° onto the opposite axis
+  (polarity ambiguity), and tracks ±50 rad/s el within 0.5°. `test_nonfinite.c`: init, split/error/inject and
+  `foc_pll_step_err` over `bad[]`.
+- `samples/hfi_bench` now uses `foc_hfi_split`/`foc_hfi_inject`. Self-check on the salient noisy plant unchanged:
+  k_s 26.03 %, L_d +0.57 %, L_q +0.22 %, axis 0.02°, σ 0.35° el from 1 ms. Round plant: step −0.33 % (was −0.29 %,
+  the mean now also covers the first injected period).
