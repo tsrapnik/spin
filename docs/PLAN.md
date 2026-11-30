@@ -140,8 +140,10 @@ Patents dates are estimates.
   ±30 % and an all-worst corner added (LOG.md, Z3.4 robustness)
 
 ### Z4 Device and shell
-- [ ] Z4.1 Binding: `zero-speed`, `hfi-voltage-millivolts`, `saliency-permille` (L_d/L_q via the motor dtsi), blend speeds,
-  polarity current; BUILD_ASSERTs; `motor_start`/`motor_set_speed` accept 0 and sign changes for HFI motors
+- [x] Z4.1 Binding: `zero-speed`, `hfi-voltage-millivolts`, saliency as `d-`/`q-inductance-nano-henries` (k_s derived;
+  `FIT1036_DT_HFI` in the dtsi) instead of `saliency-permille`, blend speeds, fade, lock time, polarity current,
+  ramp and window; BUILD_ASSERTs; `motor_start`/`motor_set_speed` accept 0 and sign changes for HFI motors (LOG.md,
+  Z4.1 binding)
 - [ ] Z4.2 `motor_status` / `motor status`: method state (lock, polarity, blend weight), HF amplitude; trace fields for
   ε_HF; `tests/motor` scenarios (start, hold, reversal, fault during HF_LOCK)
 

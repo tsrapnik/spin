@@ -197,11 +197,13 @@ static void motor_thread(void *p1, void *p2, void *p3)
 		k_mutex_unlock(&d->lock);
 
 		if (fault) {
-			LOG_ERR("%s: fault 0x%x%s%s%s%s", dev->name, faults,
+			LOG_ERR("%s: fault 0x%x%s%s%s%s%s%s", dev->name, faults,
 				(faults & FOC_FAULT_OC) ? " over-current" : "",
 				(faults & FOC_FAULT_OV) ? " over-voltage" : "",
 				(faults & FOC_FAULT_UV) ? " under-voltage" : "",
-				(faults & FOC_FAULT_EXT) ? " break" : "");
+				(faults & FOC_FAULT_EXT) ? " break" : "",
+				(faults & FOC_FAULT_CFG) ? " config" : "",
+				(faults & FOC_FAULT_HFI) ? " polarity" : "");
 		}
 	}
 }
@@ -377,6 +379,40 @@ static int motor_init(const struct device *dev)
 /* PLL and forced-speed limit: twice the top speed, electrical rad/s. */
 #define W_MAX_ELEC(n) (2.0f * DT_INST_PROP(n, pole_pairs) * DT_INST_PROP(n, max_speed_rpm) * RPM)
 
+/* zero-speed = "hfi" (enum index 1). */
+#define IS_HFI(n)         (DT_INST_ENUM_IDX(n, zero_speed) == 1)
+#define LD_NH(n)          ((int64_t)DT_INST_PROP(n, d_inductance_nano_henries))
+#define LQ_NH(n)          ((int64_t)DT_INST_PROP(n, q_inductance_nano_henries))
+/* |k_s| in [FOC_HFI_KS_MIN, FOC_HFI_KS_MAX] = [1 %, 90 %], in integers. */
+#define KS_ABS_X1000(n)   ((LQ_NH(n) > LD_NH(n) ? LQ_NH(n) - LD_NH(n) : LD_NH(n) - LQ_NH(n)) * 1000)
+/* rpm -> rad/s electrical. */
+#define RPM_ELEC(n, prop) (DT_INST_PROP(n, prop) * DT_INST_PROP(n, pole_pairs) * RPM)
+
+#define HFI_ASSERTS(n)                                                                             \
+	BUILD_ASSERT(!IS_HFI(n) || (LD_NH(n) > 0 && LQ_NH(n) > 0),                                 \
+		     "zero-speed = \"hfi\" needs d- and q-inductance-nano-henries");               \
+	BUILD_ASSERT(!IS_HFI(n) || (KS_ABS_X1000(n) >= 10 * (LD_NH(n) + LQ_NH(n)) &&               \
+				    KS_ABS_X1000(n) <= 900 * (LD_NH(n) + LQ_NH(n))),               \
+		     "zero-speed = \"hfi\": saliency |Lq - Ld| / (Lq + Ld) must be 1..90 %");      \
+	BUILD_ASSERT(!IS_HFI(n) || (DT_INST_PROP(n, hfi_voltage_millivolts) > 0 &&                 \
+				    4 * DT_INST_PROP(n, hfi_voltage_millivolts) <=                 \
+					    DT_INST_PROP(n, vbus_min_millivolts)),                 \
+		     "hfi-voltage must be > 0 and at most vbus-min / 4");                          \
+	BUILD_ASSERT(                                                                              \
+		!IS_HFI(n) ||                                                                      \
+			(DT_INST_PROP(n, hfi_blend_low_rpm) <                                      \
+				 DT_INST_PROP(n, hfi_blend_high_rpm) &&                            \
+			 DT_INST_PROP(n, hfi_blend_high_rpm) <= DT_INST_PROP(n, hfi_off_rpm) &&    \
+			 DT_INST_PROP(n, hfi_off_rpm) < DT_INST_PROP(n, max_speed_rpm)),           \
+		"need hfi-blend-low < hfi-blend-high <= hfi-off < max-speed");                     \
+	BUILD_ASSERT(!IS_HFI(n) || (DT_INST_PROP(n, polarity_current_milliamps) > 0 &&             \
+				    DT_INST_PROP(n, polarity_current_milliamps) <                  \
+					    DT_INST_PROP(n, trip_current_milliamps)),              \
+		     "polarity-current must be > 0 and below trip-current");                       \
+	BUILD_ASSERT(!IS_HFI(n) || (DT_INST_PROP(n, hf_lock_time_ms) > 0 &&                        \
+				    DT_INST_PROP(n, polarity_window_ms) > 0),                      \
+		     "hf-lock-time and polarity-window must be > 0")
+
 #define MOTOR_DEFINE(n)                                                                            \
 	BUILD_ASSERT(DT_INST_PROP(n, pole_pairs) > 0, "pole-pairs must be > 0");                   \
 	BUILD_ASSERT(DT_INST_PROP(n, trip_current_milliamps) >                                     \
@@ -388,6 +424,7 @@ static int motor_init(const struct device *dev)
 		     "vbus-max must exceed vbus-min");                                             \
 	BUILD_ASSERT(DT_INST_PROP(n, handover_speed_rpm) < DT_INST_PROP(n, max_speed_rpm),         \
 		     "handover-speed must be below max-speed");                                    \
+	HFI_ASSERTS(n);                                                                            \
                                                                                                    \
 	K_KERNEL_STACK_DEFINE(motor_stack_##n, CONFIG_PMSM_MOTOR_THREAD_STACK_SIZE);               \
                                                                                                    \
@@ -408,6 +445,16 @@ static int motor_init(const struct device *dev)
 				.i_trip = DT_INST_PROP(n, trip_current_milliamps) * 1e-3f,         \
 				.vbus_min = DT_INST_PROP(n, vbus_min_millivolts) * 1e-3f,          \
 				.vbus_max = DT_INST_PROP(n, vbus_max_millivolts) * 1e-3f,          \
+				.hfi_vh = IS_HFI(n) ? DT_INST_PROP(n, hfi_voltage_millivolts) *    \
+							      1e-3f                                \
+						    : 0.0f,                                        \
+				.hfi_ks = IS_HFI(n) ? (float)(LQ_NH(n) - LD_NH(n)) /               \
+							      (float)(LQ_NH(n) + LD_NH(n))         \
+						    : 0.0f,                                        \
+				.hfi_w_lo = RPM_ELEC(n, hfi_blend_low_rpm),                        \
+				.hfi_w_hi = RPM_ELEC(n, hfi_blend_high_rpm),                       \
+				.hfi_w_off = RPM_ELEC(n, hfi_off_rpm),                             \
+				.hfi_t_fade = DT_INST_PROP(n, hfi_fade_ms) * 1e-3f,                \
 			},                                                                         \
 		.seq =                                                                             \
 			{                                                                          \
@@ -423,6 +470,11 @@ static int motor_init(const struct device *dev)
 				.w_handover = DT_INST_PROP(n, handover_speed_rpm) * RPM,           \
 				.accel = DT_INST_PROP(n, acceleration_rpm_per_s) * RPM,            \
 				.w_max = DT_INST_PROP(n, max_speed_rpm) * RPM,                     \
+				.hfi = IS_HFI(n) ? 1U : 0U,                                        \
+				.t_lock = DT_INST_PROP(n, hf_lock_time_ms) * 1e-3f,                \
+				.i_pol = DT_INST_PROP(n, polarity_current_milliamps) * 1e-3f,      \
+				.t_pol_ramp = DT_INST_PROP(n, polarity_ramp_ms) * 1e-3f,           \
+				.t_pol_meas = DT_INST_PROP(n, polarity_window_ms) * 1e-3f,         \
 			},                                                                         \
 		.stack = motor_stack_##n,                                                          \
 		.stack_size = K_KERNEL_STACK_SIZEOF(motor_stack_##n),                              \

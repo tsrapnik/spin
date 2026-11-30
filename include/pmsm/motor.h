@@ -62,8 +62,13 @@ struct motor_status {
  * \brief Start towards \p speed (rad/s, sign = direction).
  *
  * Calibrates the current-sense offsets first (the outputs are off in
- * STOP), then begins align -> I/f -> closed loop. The target is clamped to
- * between handover-speed-rpm and max-speed-rpm in the start direction.
+ * STOP), then starts as set by the zero-speed property:
+ *
+ * - "align-if": align -> I/f -> closed loop. The target is clamped to
+ *   between handover-speed-rpm and max-speed-rpm in the start direction.
+ * - "hfi": HF lock -> polarity test (states HF_LOCK, POLARITY; no motion)
+ *   -> closed loop from 0. The target is clamped to +-max-speed-rpm; 0 is
+ *   valid (hold).
  *
  * \retval 0 Started.
  * \retval -EINVAL \p speed is not finite.
@@ -86,8 +91,9 @@ int motor_stop(const struct device *dev);
 /**
  * \brief Change the target speed while running (rad/s).
  *
- * Clamped as in motor_start(); the direction cannot change (stop, then
- * start). motor_start() sets the target anew.
+ * Clamped as in motor_start(). With "align-if" the direction cannot
+ * change (stop, then start); with "hfi" the target may cross zero.
+ * motor_start() sets the target anew.
  *
  * \retval 0 Done.
  * \retval -EINVAL \p speed is not finite.

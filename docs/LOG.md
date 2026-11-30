@@ -740,3 +740,19 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - The sim suite now runs ~75 s on native_sim (twister) and ~60 s under ASan, over twister's 60 s default:
   `timeout: 900` in `tests/sim/testcase.yaml`.
 
+#### Z4.1 binding
+
+- 2026-11-30 (Z4.1): `pmsm,motor` gets `zero-speed` (`"align-if"` default, `"hfi"`), `d-`/`q-inductance-nano-henries`
+  (default 0; k_s = (Lq − Ld)/(Lq + Ld) computed at build time), `hfi-voltage-millivolts` (2000),
+  `hfi-blend-low-rpm`/`-high-rpm`/`hfi-off-rpm` (90/180/260, the sim's 100/200/300 rad/s el on 11 pole pairs),
+  `hfi-fade-ms` (20), `hf-lock-time-ms` (50), `polarity-current-milliamps` (500), `polarity-ramp-ms` (10),
+  `polarity-window-ms` (20). The plan's `saliency-permille` became the two inductances: they are what the bench
+  measures, the same names as on `pmsm,sim-power-stage`, and `FIT1036_DT_HFI` in `fit1036.dtsi` fills them from
+  `fit1036.h`. With `"align-if"` the HFI values are not used (`hfi_vh` = 0, `seq.hfi` = 0).
+- BUILD_ASSERTs for `"hfi"`: both inductances > 0; |k_s| in 1…90 % (integer form of `FOC_HFI_KS_MIN/MAX`); 0 <
+  hfi-voltage ≤ vbus-min / 4; blend-low < blend-high ≤ off < max-speed; 0 < polarity-current < trip-current; lock
+  time and window > 0. Checked by hand: tests/motor with an HFI overlay builds; with Ld = Lq it stops at the
+  saliency assertion. The fault log names `FOC_FAULT_CFG` ("config") and `FOC_FAULT_HFI` ("polarity").
+  `motor_start`/`motor_set_speed` needed no code change (the sequencer clamps); their docs describe both methods.
+  An HFI build in CI comes with the Z4.2 device tests.
+

@@ -24,6 +24,14 @@
 	d-saturation-milli-per-amp = <FIT1036_DSAT_MILLI_PER_AMP>;                                 \
 	cross-saturation-nano-henries-per-amp = <FIT1036_CROSS_NANO_HENRIES_PER_AMP>
 
+/*
+ * Small-signal inductances of the FIT1036 for zero-speed = "hfi" on a
+ * pmsm,motor node (bench, docs/LOG.md Z1.2).
+ */
+#define FIT1036_DT_HFI                                                                             \
+	d-inductance-nano-henries = <FIT1036_LD_NANO_HENRIES>;                                     \
+	q-inductance-nano-henries = <FIT1036_LQ_NANO_HENRIES>
+
 /* IHM16M1 current sensing: 12-bit ADC LSB and the measured noise (Z1.2, Z2.2). */
 #define IHM16M1_DT_SENSE_NOISE                                                                     \
 	current-lsb-microamps = <IHM16M1_CURRENT_LSB_MICROAMPS>;                                   \
