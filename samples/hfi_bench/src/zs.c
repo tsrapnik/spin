@@ -94,6 +94,9 @@ static bool pwm_on;
 static atomic_t active;
 
 static K_MUTEX_DEFINE(lock); /* seq and the API. */
+/* Torque test (zs inertia): the thread sends i_q = tq_ma instead of the sequencer's. */
+static atomic_t tq_on;
+static atomic_t tq_ma;
 static struct foc_seq seq;
 static struct foc_status st; /* Latest status seen by the thread. */
 
@@ -168,7 +171,13 @@ static void zs_thread(void *a, void *b, void *c)
 		}
 		k_mutex_lock(&lock, K_FOREVER);
 		status_read(&st);
-		cmd_publish(foc_seq_step(&seq, &st));
+		struct foc_cmd c = *foc_seq_step(&seq, &st);
+
+		if (atomic_get(&tq_on) != 0 && c.state == FOC_STATE_RUN) {
+			c.i_ref.d = 0.0f;
+			c.i_ref.q = (float)atomic_get(&tq_ma) * 1e-3f;
+		}
+		cmd_publish(&c);
 		k_mutex_unlock(&lock);
 	}
 }
@@ -755,15 +764,57 @@ static int cmd_step(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
-/* zs slow <rpm> <s>: speed mode, lag of the encoder behind the ideal ramp (peak to peak). */
+/* Calibrated electrical encoder angle unwrapped, as rad mech (offset and correction of enc_cal.h).
+ */
+struct el_track {
+	float last;
+	float acc;
+};
+
+static int el_track_init(struct el_track *t)
+{
+	t->acc = 0.0f;
+	return bench_rotor_theta_fast(&t->last);
+}
+
+static int el_track(struct el_track *t)
+{
+	float e;
+	int ret = bench_rotor_theta_fast(&e);
+
+	if (ret == 0) {
+		t->acc += foc_wrap_pi(e - t->last) / (float)FIT1036_PP;
+		t->last = e;
+	}
+	return ret;
+}
+
+struct spread {
+	float lo, hi;
+};
+
+static void spread_add(struct spread *s, float x)
+{
+	s->lo = fminf(s->lo, x);
+	s->hi = fmaxf(s->hi, x);
+}
+
+/*
+ * zs slow <rpm> <s>: speed mode. Peak-to-peak spreads, deg mech, of
+ * - lag: the ideal ramp minus the rotor (calibrated encoder),
+ * - control: the position reference minus the estimate (the loop's own error),
+ * - estimate: the estimate minus the rotor (HF/EMF angle error, encoder residual).
+ * lag = control + estimate (the reference is the ideal ramp in speed mode).
+ */
 static int cmd_slow(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
 
 	float rpm = strtof(argv[1], NULL);
 	float secs = strtof(argv[2], NULL);
-	struct mech_track t;
-	float lo = 1e9f, hi = -1e9f;
+	struct el_track t;
+	struct zs_status zs;
+	struct spread lag = {1e9f, -1e9f}, ctl = lag, est = lag;
 	int ret;
 
 	if (!running()) {
@@ -772,27 +823,153 @@ static int cmd_slow(const struct shell *sh, size_t argc, char **argv)
 	}
 	(void)zs_set_speed(rpm);
 	k_msleep(500);
-	ret = track_init(&t);
+	ret = el_track_init(&t);
+	(void)zs_get(&zs);
 
+	float est0 = zs.pos;
 	int64_t t0 = k_uptime_get();
 
 	while (ret == 0 && k_uptime_get() - t0 < (int64_t)(secs * 1000.0f)) {
 		k_msleep(10);
-		ret = track(&t);
+		ret = el_track(&t);
+		(void)zs_get(&zs);
 
 		float ideal = rpm * RPM * (float)(k_uptime_get() - t0) * 1e-3f;
-		float lag = (ideal - t.acc) * RAD2DEG;
+		float e_est = zs.pos - est0;
 
-		lo = fminf(lo, lag);
-		hi = fmaxf(hi, lag);
+		spread_add(&lag, (ideal - t.acc) * RAD2DEG);
+		spread_add(&ctl, (zs.pos_ref - zs.pos) * RAD2DEG);
+		spread_add(&est, (e_est - t.acc) * RAD2DEG);
 		if (!running()) {
 			ret = -EIO;
 		}
 	}
 	(void)zs_set_speed(0.0f);
-	shell_print(sh, "zs slow %.1f rpm for %.1f s: lag spread %.2f deg mech (%.2f..%.2f) (%d)",
-		    (double)rpm, (double)secs, (double)(hi - lo), (double)lo, (double)hi, ret);
+	shell_print(sh,
+		    "zs slow %.1f rpm for %.1f s: lag spread %.2f deg mech (control %.2f, estimate "
+		    "%.2f) "
+		    "(%d)",
+		    (double)rpm, (double)secs, (double)(lag.hi - lag.lo), (double)(ctl.hi - ctl.lo),
+		    (double)(est.hi - est.lo), ret);
 	return ret;
+}
+
+#define TQ_N 600U
+
+/*
+ * zs inertia <mA> <deg>: from rest, a constant i_q (sign = direction) until
+ * the rotor has turned deg (mechanical) or 300 ms, encoder every ~0.5 ms;
+ * then the drive stops (coasts). Fits omega^2 against the angle: the slope
+ * is 2 (K_t i_q - T_friction) / J. Over whole detent periods (16.4 deg) the
+ * detent torque does no net work, so the fit runs over the largest whole
+ * number of them. Run at two currents (and both signs): J = 2 K_t di / dslope.
+ */
+static int cmd_inertia(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+
+	static float th[TQ_N];
+	static uint32_t tc[TQ_N];
+	long ma = strtol(argv[1], NULL, 10);
+	float deg = strtof(argv[2], NULL);
+	struct mech_track t;
+	struct zs_status zs;
+	unsigned int n = 0U;
+	float iq_sum = 0.0f;
+	int iq_n = 0;
+	int ret;
+
+	if (!running() || ma == 0 || labs(ma) > 800 || !(deg > 0.0f && deg <= 720.0f)) {
+		shell_error(sh, "running ('zs start'), 0 < |mA| <= 800, 0 < deg <= 720");
+		return -EINVAL;
+	}
+	ret = track_init(&t);
+	atomic_set(&tq_ma, (atomic_val_t)ma);
+	atomic_set(&tq_on, 1);
+
+	uint32_t c0 = k_cycle_get_32();
+
+	while (ret == 0 && n < TQ_N) {
+		ret = track(&t);
+		th[n] = t.acc;
+		tc[n] = k_cycle_get_32() - c0;
+		n++;
+		if ((n % 8U) == 0U) {
+			(void)zs_get(&zs);
+			iq_sum += zs.i.q;
+			iq_n++;
+		}
+		if (fabsf(t.acc) * RAD2DEG >= deg ||
+		    tc[n - 1U] > sys_clock_hw_cycles_per_sec() / 3U) {
+			break;
+		}
+		k_usleep(300);
+	}
+	atomic_set(&tq_on, 0);
+	zs_stop();
+
+	/* Whole detent periods (2 per electrical period) from the start. */
+	float period = FOC_2PI_F / (2.0f * (float)FIT1036_PP);
+	float span = floorf(fabsf(t.acc) / period) * period;
+	/* Least squares of w^2 = a + k theta, w from differences over ~2 ms. */
+	double sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+	unsigned int m = 0U;
+	float hz = (float)sys_clock_hw_cycles_per_sec();
+
+	for (unsigned int k = 2U; k + 2U < n; k++) {
+		float x = fabsf(th[k]);
+
+		if (x > span) {
+			break;
+		}
+
+		float dt = (float)(tc[k + 2U] - tc[k - 2U]) / hz;
+		float w = (th[k + 2U] - th[k - 2U]) / dt;
+
+		sx += (double)x;
+		sy += (double)(w * w);
+		sxx += (double)(x * x);
+		sxy += (double)(x * w * w);
+		m++;
+	}
+
+	double den = (double)m * sxx - sx * sx;
+	double k = (m > 2U && den > 0.0) ? ((double)m * sxy - sx * sy) / den : 0.0;
+	float iq = (iq_n > 0) ? iq_sum / (float)iq_n : 0.0f;
+
+	shell_print(
+		sh,
+		"zs inertia %ld mA: %u samples, turned %.1f deg in %.1f ms, fit over %.1f deg (%u "
+		"points): slope %.1f rad/s^2 (w^2 per rad), i_q %.4f A; J ~ %.3e kg m^2 without "
+		"friction (%d)",
+		ma, n, (double)(t.acc * RAD2DEG), (double)((float)tc[n - 1U] / hz * 1e3f),
+		(double)(span * RAD2DEG), m, k, (double)iq,
+		(k != 0.0) ? 2.0 * 1.5 * (double)FIT1036_PP * (double)FIT1036_PSI *
+				     fabs((double)iq) / fabs(k)
+			   : 0.0,
+		ret);
+	return ret;
+}
+
+/*
+ * zs gains [speed Hz [pos Hz [J nano-kg-m^2]]]: loop gains and the inertia they
+ * are computed from, for the next start (pos 0: the v2 speed loop).
+ */
+static int cmd_gains(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc > 1) {
+		seq_cfg.bw_speed_hz = strtof(argv[1], NULL);
+	}
+	if (argc > 2) {
+		seq_cfg.bw_pos_hz = strtof(argv[2], NULL);
+	}
+	if (argc > 3) {
+		seq_cfg.j = strtof(argv[3], NULL) * 1e-9f;
+	}
+	shell_print(sh, "speed %.1f Hz, position %.1f Hz%s, J %.3e kg m^2 (next start)",
+		    (double)seq_cfg.bw_speed_hz, (double)seq_cfg.bw_pos_hz,
+		    seq_cfg.bw_pos_hz > 0.0f ? "" : " (off: v2 speed loop)", (double)seq_cfg.j);
+	return 0;
 }
 
 /* clang-format off */
@@ -808,6 +985,11 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 	SHELL_CMD_ARG(step, NULL, "Relative step, overshoot and settling: step <deg>", cmd_step, 2,
 		      0),
 	SHELL_CMD_ARG(slow, NULL, "Low speed, lag spread: slow <rpm> <s>", cmd_slow, 3, 0),
+	SHELL_CMD_ARG(inertia, NULL, "Torque step, J from w^2 vs angle: inertia <mA> <deg>",
+		      cmd_inertia, 3, 0),
+	SHELL_CMD_ARG(gains, NULL,
+		      "Loop gains for the next start: gains [speed Hz [pos Hz [J nano-kg-m^2]]]",
+		      cmd_gains, 1, 3),
 	SHELL_CMD_ARG(prof, NULL, "Speed profile vs encoder: prof <rpm> [<rpm> ...] (2 s each)",
 		      cmd_prof, 2, 10),
 	SHELL_CMD_ARG(pol, NULL, "Z5.1: n HFI starts over a turn: pol <n> [hold mA] [Ip mA] [window ms] [ramp ms]", cmd_pol, 2,

@@ -1149,3 +1149,44 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - 2026-12-01 (P4.1, hand test by the user): `zs start`, `zs hold 20`, rotor turned by hand and let go: "pushed up to
   1111.8 deg (3.09 turns), rests -0.00 deg mech from the start (encoder), estimate +0.00 deg". Snap back from more than
   three turns to within one encoder count (0.088°); no slip, no fault.
+
+#### P4.2 low-speed error split on the bench
+
+- 2026-12-01 (P4.2): `zs slow` now splits the lag (calibrated encoder: offset and 1–4/turn correction of enc_cal.h,
+  unwrapped electrically) into control (reference − estimate) and estimate (estimate − encoder) spreads; `zs gains
+  <speed Hz> <pos Hz>` sets the next start's gains (pos 0: the v2 speed loop). Peak-to-peak, ° mech:
+
+  | Loop | 1 rpm 30 s: lag (control / estimate) | 30 rpm 10 s: lag (control / estimate) |
+  |---|---|---|
+  | v2 speed loop, 75 Hz | 6.24 / 6.83 (both ways) | 6.26 / 6.80 |
+  | position 15 / speed 75 Hz | 2.42–2.48 (1.51–1.74 / 1.55–1.67) | 3.95–4.14 (3.94–4.29 / 1.59–1.81) |
+  | position 20 / speed 100 Hz | 1.58 (0.88 / 1.64) | 3.27–3.29 (3.49–3.56 / 1.60–1.71) |
+
+  20 / 100 Hz is stable on the bench (sim: lock lost only if the real inertia were half the estimate): ±90° steps
+  without overshoot, 2 cycles of ±10 turns back to 0.00°. So the FIT1036's inertia is not below the 6e-6 kg·m² estimate.
+- Reading: the **estimate error is a floor of ≈ 1.6° mech p-p** at any loop gain (the HF axis offset that varies with
+  the rotor position, −5…+8° el, Z5.1); with it the 1° target cannot be met at 1 rpm by the loop. At 1 rpm the loop
+  error is 0.9° at 20 / 100 Hz. At **30 rpm the loop error dominates (3.5–4.3°)**: the 2·f_e detent at 11 Hz, near the
+  position bandwidth, as the sim predicted; stiffer gains help little (4.1 → 3.3°). Remedies: detent feedforward for
+  the loop error; a calibration of the HF angle error (FEATURES, research) for the estimate floor.
+
+#### P4.2 inertia
+
+- 2026-12-01 (P4.2, `zs inertia <mA> <deg>`): from rest a constant i_q (the thread overrides the sequencer's), encoder
+  every ≈ 0.5 ms until the rotor has turned 120°; ω² fitted against the angle over the whole detent periods (16.4° mech
+  each, so the detent does no net work): slope = 2(K_t·i_q − T_f)/J. At ±50 mA (7.9 mNm) the rotor mostly does not
+  break away (detent + friction). 12 runs at ±100, ±150, ±200 mA (measured i_q 0.095–0.202 A), slope 577–1964 rad/s²,
+  linear fit (residual 39 rad/s² rms, ≈ 3 %) with K_t = 0.158 Nm/A: **J = 2.39e-5 kg·m²** (4× the 6e-6 estimate in
+  HARDWARE.md) and an effective friction of **8.1–8.9 mNm** over 0–50 rad/s (standstill bearing friction from the
+  Z1.1 map: 2.1 mNm; the rest is speed-dependent loss). J scales with K_t (ψ = 9.6 mWb measured).
+- Consequence: the speed-PI gains are J·ω_c/K_t, so with J = 6e-6 in DT every "speed bandwidth" on the bench was a
+  quarter of its name: the bench runs of P4.1 and P4.2 ("75 Hz", "100 Hz") were ≈ 19 / 25 Hz speed loops. That is why
+  the bench was worse than the sim (sim plant had the same wrong J as the controller) and why "20/100" did not go
+  unstable.
+- With J = 2.4e-5 in the gains (`zs gains <speed> <pos> 24000`), the bench was **loud and worse** (user: "very loud
+  noises, sounds like some instability"): 15/75 Hz: lag 7.5–7.6° (1 rpm) / 8.8–9.5° (30 rpm), control error 8.4–9.0°,
+  steps 2.3–3.2 % overshoot; 20/100 Hz: 8.5–10.2° / 9.3–9.8°, rep 2 × ±10 turns back within 0.97°. So the hardware's
+  stability limit for the speed loop is far below the sim's (≈ 150 Hz): somewhere below 75 Hz real. Why is open
+  (missing delay or noise in the sim: HF angle noise through the 1 ms speed difference, PLL dynamics, current limit);
+  postponed by the user, as is the detent feedforward. Next: measured J in the FIT1036 parameters and the sim, then
+  bench tuning in small steps around 20–30 Hz speed.
