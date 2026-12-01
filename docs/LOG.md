@@ -875,3 +875,49 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - 2026-12-01: samples/motor_basic on nucleo_c542rc now sets `zero-speed = "hfi"` and `FIT1036_DT_HFI` in its board
   overlay (was the scratch overlay above). Without it, F5 / Ctrl+Shift+B on this branch built the v1 align and I/f
   start, which looked like a stale build. native_sim keeps align-if.
+- 2026-12-01 (Z5.3, where the time goes): scratch on-target benchmark (nucleo_c542rc, 144 MHz, plant + `foc_seq` +
+  `foc_cycle_step` with HFI, interrupts locked, DWT around `foc_cycle_step` only), RUN at 0 / 20 / 60 rad/s:
+
+  | Code in | `-Os` mean / max (cycles) | ICACHE invalidated before each call |
+  |---|---|---|
+  | flash (ICACHE on, latency 4) | 2950–3120 / 3250 (20.5–22.6 µs) | 3380–3430 (23.5–23.8 µs) |
+  | SRAM (`CODE_DATA_RELOCATION_SRAM`, MPU on) | 2200–2260 / 2270 (15.3–15.8 µs) | same |
+
+  `-O2` for lib/foc: no gain (flash slightly slower, SRAM −3 %), dropped. So about a quarter to a third of the
+  ISR is instruction-fetch stalls (flash wait states, direct-mapped ICACHE shared with the thread code); the
+  rest is arithmetic. Per call from SRAM: `foc_pll_step_mix` 479, `foc_current_step_ab` 396, `foc_obs_step` 277,
+  `foc_svpwm` 101, `foc_sincos` 93, `foc_pi_step` 59, `foc_wrap_pi` 26, `sqrtf` 25, a division 23 cycles; the
+  remaining ≈ 1000 cycles are in `foc_cycle_step` itself (split, measure, error, schedule, `omega_avg`,
+  `fill_status`).
+- Fix: `CONFIG_PMSM_RAM_TEXT` (default y with the STM32 power stage) relocates the per-cycle lib/foc files
+  (transforms, svpwm, pi, foc, observer, pll, cycle; not seq, gains, hfi) to SRAM with `zephyr_code_relocate`
+  (selects `CODE_DATA_RELOCATION_SRAM` for the executable MPU region), and marks the ADC ISR, `write_duty`,
+  `set_duty` and the motor's `on_sample` `__ramfunc`. Relocating the whole driver and motor.c cost 15 KiB (init,
+  thread, calibration), so only those functions. motor_basic: SRAM 8 KiB relocated + 1 KiB ramfunc, RAM 52 KiB of
+  64 (80 %, the 1024-sample trace is 28 KiB). `atomic_get` stays out of line in flash (3 calls per cycle via veneers).
+  Bench, same setup as above (24 V, no load, samples/motor_basic with HFI, 1.5 V, 3 s windows):
+
+  | Build | Speed | Run mean | Run max | End max |
+  |---|---|---|---|---|
+  | HFI, flash | 0 / 150 / 400 rpm | 21.3–21.5 µs | 25.5–25.8 µs (51–52 %) | 37–39 µs |
+  | HFI, SRAM | 0 / 150 / 400 rpm | 19.9–20.3 µs | 20.2–20.6 µs (40–41 %) | 31.9–32.5 µs |
+
+  The max drops by 5 µs, the mean only by 1.2 µs: the old max came from cycles where the thread code had evicted
+  the ISR from the ICACHE; from SRAM mean and max differ by < 0.4 µs. Entry 1.9–12 µs after the peak (unchanged,
+  ADC sequence), so the end is ≥ 17 µs before the next duty latch. Budget (< 50 %) met with 9 % margin.
+- 2026-12-01 (Z5.3, correction from the real ISR): DWT around `foc_cycle_step` in `on_sample` (temporary patch,
+  printed by `ps timing`), 24 V, HFI, 3 s windows, same firmware with `CONFIG_PMSM_RAM_TEXT` n / y:
+
+  | Code in | Speed | `foc_cycle_step` min / mean / max (cycles) | ISR run mean / max |
+  |---|---|---|---|
+  | flash | 0 rpm | 2405 / 2422 / 2938 (16.7 / 16.8 / 20.4 µs) | 21.6 / 25.1 µs |
+  | flash | 400 rpm | 2375 / 2394 / 2896 | 21.5 / 24.9 µs |
+  | SRAM | 0 rpm | 2374 / 2374 / 2380 (16.5 / 16.5 / 16.5 µs) | 20.5 / 20.9 µs |
+  | SRAM | 400 rpm | 2316 / 2318 / 2322 | 20.1 / 20.5 µs |
+
+  In the drive the ICACHE is warm almost every cycle: from flash the mean is only 2 % slower than from SRAM. The
+  "quarter to a third" above came from the scratch benchmark, where the double-precision plant between calls
+  evicted the cache; it does not hold for the drive. What SRAM removes is the tail: cycles where thread code (shell,
+  log, motor thread; direct-mapped cache) evicted ISR lines cost up to +560 cycles (+3.9 µs), and the budget is a
+  max criterion. The arithmetic itself is ≈ 2320–2370 cycles (16.1–16.5 µs); the rest of the ISR (entry, ADC reads,
+  `on_sample`, trace, duty write) ≈ 3.7–4 µs. Further gains have to come from the code, not from placement.

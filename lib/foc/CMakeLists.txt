@@ -13,3 +13,11 @@ zephyr_library_sources(
   cycle.c
   seq.c
 )
+
+# Per-PWM-cycle parts into SRAM; seq.c (1 kHz), gains.c and hfi.c (init) stay in flash.
+if(CONFIG_PMSM_RAM_TEXT)
+  zephyr_code_relocate(
+    FILES transforms.c svpwm.c pi.c foc.c observer.c pll.c cycle.c
+    LOCATION RAM_TEXT
+  )
+endif()

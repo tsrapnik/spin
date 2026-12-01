@@ -19,6 +19,13 @@
 #include <pmsm/motor.h>
 #include <pmsm/power_stage.h>
 
+/* The per-PWM-cycle functions run from SRAM with CONFIG_PMSM_RAM_TEXT. */
+#if defined(CONFIG_PMSM_RAM_TEXT)
+#define HOT __ramfunc
+#else
+#define HOT
+#endif
+
 LOG_MODULE_REGISTER(pmsm_motor, CONFIG_PMSM_MOTOR_LOG_LEVEL);
 
 BUILD_ASSERT(CONFIG_PMSM_MOTOR_INIT_PRIORITY > CONFIG_PMSM_POWER_STAGE_INIT_PRIORITY,
@@ -117,7 +124,7 @@ static bool is_on(enum foc_state s)
 }
 
 /* Per PWM cycle, in interrupt context: no kernel calls. */
-static void on_sample(const struct device *ps, const struct power_stage_sample *s, void *user)
+HOT static void on_sample(const struct device *ps, const struct power_stage_sample *s, void *user)
 {
 	struct motor_data *d = user;
 	struct status_buf *sb = &d->status;

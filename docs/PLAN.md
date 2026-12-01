@@ -156,9 +156,10 @@ Patents dates are estimates.
   encoder from the trace; θ_c(i_q) compensation if Z1 required it: `zs prof`; held through ±0.8 A by hand, error
   −13…+10° el; ±100 / ±300 rpm through zero and the blend; θ_c(i_q) not needed (≤ 2.6 % torque at 13°) (LOG.md,
   Z5.2 through zero on hardware)
-- [~] Z5.3 ISR timing re-measured (< 50 %), V_h tuned against audible noise and angle noise: V_h 1.5 V (default) done;
-  timing **52 %** max with HFI (v1 today 46 %, was 37–40 % in M5.5), end ≤ 39 µs before the next latch at 50 µs:
-  optimise next (LOG.md, Z5.3 timing and V_h)
+- [x] Z5.3 ISR timing re-measured (< 50 %), V_h tuned against audible noise and angle noise: V_h 1.5 V (default);
+  timing with HFI 52 % max from flash → **41 %** with the per-cycle code in SRAM (`CONFIG_PMSM_RAM_TEXT`, default y
+  with the STM32 power stage; removes the ICACHE-miss tail of up to 3.9 µs, the mean drops 2 %), end ≤ 32.5 µs (LOG.md,
+  Z5.3 timing and V_h)
 
 ### Z6 Docs
 - [ ] Z6.1 README (HFI section + diagram of the injection/sampling timing, start states; the physics of **saturation

@@ -52,6 +52,13 @@
 #include <cmsis_core.h>
 #endif
 
+/* The per-PWM-cycle functions run from SRAM with CONFIG_PMSM_RAM_TEXT. */
+#if defined(CONFIG_PMSM_RAM_TEXT)
+#define HOT __ramfunc
+#else
+#define HOT
+#endif
+
 LOG_MODULE_REGISTER(pmsm_power_stage_stm32, CONFIG_PMSM_POWER_STAGE_LOG_LEVEL);
 
 #define N_PHASES 3
@@ -151,7 +158,7 @@ static inline uint32_t duty_to_ccr(const struct ps_stm32_data *data, float d)
 	return (uint32_t)(d * data->arr + 0.5f);
 }
 
-static void write_duty(const struct device *dev, float da, float db, float dc)
+HOT static void write_duty(const struct device *dev, float da, float db, float dc)
 {
 	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
@@ -273,7 +280,7 @@ static void timing_record(struct ps_stm32_data *data, uint32_t entry, uint32_t c
 #endif
 
 /* End of the injected sequence, once per PWM period, shortly after the peak. */
-static void ps_stm32_adc_isr(const struct device *dev)
+HOT static void ps_stm32_adc_isr(const struct device *dev)
 {
 	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
@@ -482,7 +489,7 @@ static void ps_stm32_disable(const struct device *dev)
 	write_duty(dev, 0.5f, 0.5f, 0.5f);
 }
 
-static void ps_stm32_set_duty(const struct device *dev, float da, float db, float dc)
+HOT static void ps_stm32_set_duty(const struct device *dev, float da, float db, float dc)
 {
 	write_duty(dev, da, db, dc);
 }

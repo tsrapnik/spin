@@ -22,6 +22,21 @@ config PMSM_PLANT
 	  Used by the closed-loop simulation and the simulated power stage;
 	  not meant for targets.
 
+config PMSM_RAM_TEXT
+	bool "Per-PWM-cycle code in SRAM"
+	depends on PMSM_FOC
+	depends on CPU_CORTEX_M && XIP && ARCH_HAS_CODE_DATA_RELOCATION
+	default y if PMSM_POWER_STAGE_STM32
+	select CODE_DATA_RELOCATION_SRAM
+	help
+	  Run the code of the PWM-cycle interrupt from SRAM instead of flash:
+	  the per-cycle FOC core (lib/foc, without the sequencer), the STM32
+	  power-stage interrupt and the motor device's sample callback.
+	  Removes the worst case of instruction-cache misses after thread
+	  code evicted the interrupt: on the STM32C542 at 144 MHz with HF
+	  injection, foc_cycle_step() max 2938 -> 2380 cycles, mean 2422 ->
+	  2374 (docs/LOG.md, Z5.3). Costs about 9 KiB of SRAM.
+
 rsource "drivers/Kconfig"
 rsource "subsys/motor/Kconfig"
 
