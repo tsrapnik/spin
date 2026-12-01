@@ -978,3 +978,19 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   error integrated (type 2). At the 2·f_e detent frequency (0.37 Hz at 1 rpm) that term alone is 25 A/rad, ≈ 27× the v2
   spring, so the 1 rpm stick-slip should go; at 30 rpm (11 Hz, near a 10 Hz position bandwidth) only ≈ 2.7× stiffer,
   so 30 rpm may still need the detent feedforward (P4.2).
+
+#### P2.1 turn counter
+
+- 2026-12-01 (P2.1): `foc_cycle` counts the wraps of the PLL angle every active cycle (`count_turns`: a step of more
+  than π is a wrap, valid while |ω|·T_s < π; w_max·T_s = 0.15 rad) in both code paths, after the PLL step;
+  `foc_status.turns` (uint32_t, modulo 2^32). Reset to 0 on leaving STOP; a flip (`foc_cmd.flip`) resyncs the
+  reference angle so the π jump counts no turn. `foc_pos_diff(turns_a, θ_a, turns_b, θ_b)`: unwrapped difference with
+  the turn difference taken modulo 2^32 as int32, so float32 never holds an absolute position (overflow of the counter
+  after ≈ 52 days at w_max is harmless). Unit tests: ±2000 rad/s el for 1 s (318 turns) in both paths to 0.01 rad,
+  reset on start, flip near the wrap, `foc_pos_diff` across the 2^32 wrap; non-finite: `foc_pos_diff` propagates
+  NaN/Inf, `th_prev` stays wrapped under all bad inputs.
+- Cost: `count_turns` is 15 instructions in SRAM (2 VCMP, one load/store pair; GCC keeps it out of line for its two
+  call sites), ≈ 20–25 cycles of the ≈ 2370 of `foc_cycle_step` (≈ 1 %, 0.15 µs). Not measured on target: the next
+  `ps timing` run (P4.1) covers it.
+- Side note: in the flip unit test (HF_LOCK, zero currents) the PLL moves 0.06 rad in the flip cycle itself; harmless
+  (no current, the sequencer zeroes the position at RUN entry), not investigated.

@@ -280,4 +280,97 @@ ZTEST(foc_cycle, test_bad_limits_trip)
 	}
 }
 
+/* Unwrapped PLL angle of a status, rad electrical. */
+static double unwrapped(const struct foc_status *st)
+{
+	return (double)foc_pos_diff(st->turns, st->theta, 0U, 0.0f);
+}
+
+/*
+ * The PLL held on the forced angle turns at w_forced: the status counts the
+ * wraps both ways, with and without HF injection configured (two code paths).
+ */
+ZTEST(foc_cycle, test_turns_follow_the_angle)
+{
+	struct foc_cycle_cfg cfgs[] = {cfg, cfg};
+
+	cfgs[1].hfi_vh = 1.5f;
+	cfgs[1].hfi_ks = 0.26f;
+	for (size_t n = 0; n < ARRAY_SIZE(cfgs); n++) {
+		for (int dir = -1; dir <= 1; dir += 2) {
+			struct foc_cycle c;
+			struct foc_status st;
+			struct foc_cmd cmd = {
+				.state = FOC_STATE_IF, .w_forced = dir * 2000.0f, .pll_hold = 1U};
+			const int steps = 20000; /* 1 s: 2000 rad, 318 turns */
+
+			foc_cycle_init(&c, &cfgs[n]);
+			for (int k = 0; k < steps; k++) {
+				(void)foc_cycle_step(&c, &cmd, i0, 24.0f, &st);
+			}
+			/* The forced angle (float) drifts by ~1e-6 rad per turn wrapped. */
+			zassert_within(unwrapped(&st), dir * 2000.0 * steps * (double)cfg.ts, 0.01,
+				       "cfg %zu dir %d: %f (turns %d)", n, dir, unwrapped(&st),
+				       (int32_t)st.turns);
+		}
+	}
+}
+
+/* Leaving STOP starts the count at 0. */
+ZTEST(foc_cycle, test_turns_reset_on_start)
+{
+	struct foc_cycle c;
+	struct foc_status st;
+	struct foc_cmd cmd = {.state = FOC_STATE_IF, .w_forced = 3000.0f, .pll_hold = 1U};
+
+	foc_cycle_init(&c, &cfg);
+	for (int k = 0; k < 1000; k++) {
+		(void)foc_cycle_step(&c, &cmd, i0, 24.0f, &st);
+	}
+	zassert_true(st.turns > 10U);
+	(void)step(&c, FOC_STATE_STOP, i0, 24.0f, &st);
+	zassert_true(st.turns > 10U, "kept while stopped");
+	(void)step(&c, FOC_STATE_ALIGN, i0, 24.0f, &st);
+	zassert_equal(st.turns, 0U);
+	zassert_equal(st.theta, 0.0f);
+}
+
+/* A flip turns the angle by pi; the unwrapped angle moves by pi, not by -pi + one turn. */
+ZTEST(foc_cycle, test_turns_flip_is_not_a_turn)
+{
+	struct foc_cycle_cfg hc = cfg;
+	struct foc_cycle c;
+	struct foc_status st;
+	struct foc_cmd cmd = {.state = FOC_STATE_HF_LOCK};
+
+	hc.hfi_vh = 1.5f;
+	hc.hfi_ks = 0.26f;
+	foc_cycle_init(&c, &hc);
+	(void)foc_cycle_step(&c, &cmd, i0, 24.0f, &st);
+	/* Near the wrap, so that a counted wrap would show. */
+	foc_pll_reset(&c.pll, 2.5f, 0.0f);
+	c.th_prev = 2.5f;
+	for (int k = 0; k < 2; k++) {
+		(void)foc_cycle_step(&c, &cmd, i0, 24.0f, &st);
+	}
+
+	double before = unwrapped(&st);
+
+	cmd.flip++;
+	(void)foc_cycle_step(&c, &cmd, i0, 24.0f, &st);
+	/* The PLL also steps in this cycle (0.06 rad here); a miscount would be 2 pi off. */
+	zassert_within(fabs(unwrapped(&st) - before), (double)FOC_PI_F, 0.2, "%f -> %f", before,
+		       unwrapped(&st));
+}
+
+/* foc_pos_diff(): whole turns exact across the 2^32 wrap, angles added. */
+ZTEST(foc_cycle, test_pos_diff)
+{
+	zassert_within(foc_pos_diff(3U, 0.5f, 1U, -0.5f), 2.0f * FOC_2PI_F + 1.0f, 1e-5f);
+	zassert_within(foc_pos_diff(1U, 0.0f, UINT32_MAX, 0.0f), 2.0f * FOC_2PI_F, 1e-5f);
+	zassert_within(foc_pos_diff(UINT32_MAX, 0.0f, 1U, 0.0f), -2.0f * FOC_2PI_F, 1e-5f);
+	zassert_within(foc_pos_diff(0x80000005U, 0.1f, 0x80000000U, 0.1f), 5.0f * FOC_2PI_F, 1e-5f);
+	zassert_equal(foc_pos_diff(7U, 1.0f, 7U, 1.0f), 0.0f);
+}
+
 ZTEST_SUITE(foc_cycle, NULL, NULL, NULL, NULL, NULL);

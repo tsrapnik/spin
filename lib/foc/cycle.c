@@ -103,6 +103,25 @@ static void reset(struct foc_cycle *c)
 	c->meas_id = 0U;
 	c->meas_n = 0U;
 	c->meas_sum = 0.0f;
+	c->turns = 0U;
+	c->th_prev = c->pll.theta;
+}
+
+/*
+ * Count the wraps of the PLL angle: a step of more than pi is a wrap, which
+ * holds while |omega| ts < pi (w_max is far below). Both angles are wrapped,
+ * so the step is within +-2 pi.
+ */
+static void count_turns(struct foc_cycle *c)
+{
+	float d = c->pll.theta - c->th_prev;
+
+	if (d < -FOC_PI_F) {
+		c->turns++;
+	} else if (d > FOC_PI_F) {
+		c->turns--;
+	}
+	c->th_prev = c->pll.theta;
 }
 
 #define TH_N (FOC_OMEGA_AVG_MAX + 2U)
@@ -173,6 +192,7 @@ static void fill_status(const struct foc_cycle *c, struct foc_status *st, float 
 	st->state = c->state;
 	st->faults = c->faults;
 	st->theta = c->pll.theta;
+	st->turns = c->turns;
 	st->omega = c->pll.omega;
 	st->omega_f = c->omega_f;
 	st->delta = foc_wrap_pi(c->theta_f - c->pll.theta);
@@ -207,6 +227,8 @@ static void flip(struct foc_cycle *c)
 	/* Current-PI integrators by pi: the voltage vector stays put. */
 	rotate_integ(&c->cur, (struct foc_sincos){.sin = 0.0f, .cos = -1.0f});
 	c->theta_f = c->pll.theta;
+	/* The jump by pi is a correction, not a turn. */
+	c->th_prev = c->pll.theta;
 }
 
 /* Restart the HF measurement window on a new id; add this cycle's response. */
@@ -334,6 +356,7 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 	} else {
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
+	count_turns(c);
 	c->omega_f += c->k_omega * (omega_avg(c) - c->omega_f);
 	hfi_schedule(c, run, hf, entered);
 	c->hfi_run = closed ? 1U : 0U;
@@ -415,6 +438,7 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	} else {
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
+	count_turns(c);
 	/* omega_avg() is finite and clamped, so omega_f stays within +-w_max. */
 	c->omega_f += c->k_omega * (omega_avg(c) - c->omega_f);
 

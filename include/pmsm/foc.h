@@ -37,6 +37,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -105,6 +106,22 @@ FOC_INLINE float foc_clampf(float x, float lo, float hi)
 FOC_INLINE float foc_sanitizef(float x, float lim)
 {
 	return (x == x) ? foc_clampf(x, -lim, lim) : 0.0f;
+}
+
+/**
+ * \brief Difference a - b of two unwrapped angles, each given as whole turns
+ *        (modulo 2^32) plus an angle, rad (foc_status.turns and theta).
+ *
+ * The turn difference is exact across the 2^32 wrap as long as it is below
+ * 2^31 turns; the float result has a resolution of about 1e-7 of its size.
+ * Linear: NaN or Inf in an angle propagates.
+ */
+FOC_INLINE float foc_pos_diff(uint32_t turns_a, float theta_a, uint32_t turns_b, float theta_b)
+{
+	/* Modular difference, read as signed (two's complement, as on every target). */
+	int32_t n = (int32_t)(turns_a - turns_b);
+
+	return (float)n * FOC_2PI_F + (theta_a - theta_b);
 }
 
 /**
@@ -919,7 +936,14 @@ struct foc_status {
 	enum foc_state state; /**< State the controller is in. */
 	unsigned int faults;  /**< FOC_FAULT_* bits latched since the last STOP. */
 	float theta;          /**< PLL angle, rad electrical, wrapped. */
-	float omega;          /**< PLL speed, rad/s electrical (per cycle, noisy). */
+	/**
+	 * Electrical turns of \p theta since leaving STOP, modulo 2^32:
+	 * theta + 2 pi turns is the unwrapped PLL angle (the rotor position
+	 * times the pole pairs). A flip (foc_cmd.flip) turns theta by pi without
+	 * counting a turn. Compare positions with foc_pos_diff().
+	 */
+	uint32_t turns;
+	float omega; /**< PLL speed, rad/s electrical (per cycle, noisy). */
 	/**
 	 * PLL speed averaged over foc_cycle_cfg.omega_avg_angle, then low-passed
 	 * at foc_cycle_cfg.bw_omega_hz, rad/s electrical: the speed feedback for
@@ -1066,6 +1090,8 @@ struct foc_cycle {
 	unsigned int meas_n;     /**< Valid samples in it. */
 	float meas_sum;          /**< Sum of the along-axis response per volt, A/V. */
 	unsigned char flip_seen; /**< Last foc_cmd.flip acted on. */
+	uint32_t turns;          /**< Wraps of the PLL angle, see foc_status.turns. */
+	float th_prev;           /**< PLL angle the wraps were last counted at. */
 };
 
 /**

@@ -345,6 +345,29 @@ ZTEST(foc_nonfinite, test_linear_transforms_propagate)
 	zassert_false(isfinite(foc_clarke((struct foc_abc){.a = FLT_MAX, .b = -FLT_MAX}).alpha));
 }
 
+/*
+ * foc_pos_diff() is linear in the angles: a non-finite angle gives a
+ * non-finite difference (NaN stays NaN), each angle alone and both.
+ */
+ZTEST(foc_nonfinite, test_pos_diff)
+{
+	for (size_t i = 0; i < N_BAD; i++) {
+		float x = bad[i];
+
+		for (int k = 0; k <= 2; k++) {
+			float a = (k == 0 || k == 2) ? x : 0.5f;
+			float b = (k == 1 || k == 2) ? x : -0.5f;
+			float d = foc_pos_diff(5U, a, UINT32_MAX, b);
+
+			if (isnan(x)) {
+				zassert_true(isnan(d), "x %e arg %d", (double)x, k);
+			} else if (isinf(x)) {
+				zassert_false(isfinite(d), "x %e arg %d", (double)x, k);
+			}
+		}
+	}
+}
+
 ZTEST(foc_nonfinite, test_clampf_inf)
 {
 	zassert_equal(foc_clampf(INFINITY, -1.0f, 1.0f), 1.0f);
@@ -857,7 +880,8 @@ static bool cycle_hfi_ok(const struct foc_cycle *c)
 	       in_range(c->hfi_w, 0.0f, 1.0f) && in_range(c->hfi_eps, -1.0f, 1.0f) &&
 	       in_range(c->hfi_vh, 0.0f, FLT_MAX) && in_range(c->hfi_k_fade, 0.0f, 1.0f) &&
 	       in_range(c->hfi_w_lo, 0.0f, FLT_MAX) && c->hfi_w_hi >= c->hfi_w_lo &&
-	       c->hfi_w_off >= c->hfi_w_hi && isfinite(c->hfi_w_off);
+	       c->hfi_w_off >= c->hfi_w_hi && isfinite(c->hfi_w_off) &&
+	       in_range(c->th_prev, -FOC_PI_F, FOC_PI_F);
 }
 
 static void set_field(void *cfg, size_t off, float x)

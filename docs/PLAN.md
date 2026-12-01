@@ -105,9 +105,10 @@ result here.
   `plant.theta_m`, `tests/sim/src/test_low_speed.c` (LOG.md, P1.1)
 
 ### P2 Core (`lib/foc`, no Zephyr)
-- [ ] P2.1 `foc_cycle`: electrical turn counter of θ̂, `foc_status.turns`; reset on leaving STOP; unaffected by a flip
+- [x] P2.1 `foc_cycle`: electrical turn counter of θ̂, `foc_status.turns`; reset on leaving STOP; unaffected by a flip
   (zeroed at RUN entry in the sequencer). Unit tests incl. `test_nonfinite.c`; ISR cost measured in the scratch
-  benchmark (LOG.md, Z5.3)
+  benchmark (LOG.md, Z5.3): `foc_status.turns`, `foc_pos_diff()`; cost from the disassembly ≈ 1 % of
+  `foc_cycle_step`, on-target timing in P4.1 (LOG.md, P2.1)
 - [ ] P2.2 `foc_seq`: position reference state (turns + angle), online trapezoid profile, square-root position
   controller with speed and acceleration feedforward, speed mode on the position loop (drag at a target ≠ 0, hold at
   0), mode switching. New `foc_seq_cfg` fields (position bandwidth, speed-mode lag, J/K_t for the feedforward). Unit
