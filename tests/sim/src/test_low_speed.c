@@ -86,7 +86,7 @@ static double hand_push(struct drive *d, double dist, double w)
  * error, i.e. the position error, so a small push springs back (stiffness
  * K_i K_t). A push that drives the integrator into the current limit is
  * forgotten by the anti-windup: the rotor rests where it was let go. v3
- * (position loop) must bring it back from any distance: P2.3 tightens this.
+ * (position loop) brings it back from any distance: test_position.c.
  */
 ZTEST(sim_low_speed, test_push_at_zero_speed)
 {
@@ -156,7 +156,7 @@ ZTEST(sim_low_speed, test_1rpm)
 	init(&d);
 	run_at(&d, 1.0, 6.0f, &sd, &stuck, &lag);
 	zassert_equal(d.s.state, FOC_STATE_RUN);
-	/* Baseline (stick-slip, as on the bench); P2.3 turns this into the acceptance check. */
+	/* Baseline (stick-slip, as on the bench); the position loop: test_position.c. */
 	zassert_true(stuck > 0.5 && lag > 3.0 * DEG, "stuck %f lag %f deg", stuck, lag / DEG);
 }
 
@@ -168,7 +168,7 @@ ZTEST(sim_low_speed, test_30rpm)
 	init(&d);
 	run_at(&d, 30.0, 1.0f, &sd, &stuck, &lag);
 	zassert_equal(d.s.state, FOC_STATE_RUN);
-	/* Baseline (uneven, as on the bench); P2.3 turns this into the acceptance check. */
+	/* Baseline (uneven, as on the bench); the position loop: test_position.c. */
 	zassert_true(sd > 0.5 && lag > 3.0 * DEG, "sd %f lag %f deg", sd, lag / DEG);
 }
 

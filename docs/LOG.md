@@ -1061,3 +1061,26 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   stable over J × 0.5…2, 1 rpm at 1.15–1.27° (target 1°), 30 rpm at 2.3–2.5° (target 1°): at 30 rpm the 2·f_e
   detent is at 11 Hz, near K, and the 264-per-turn cogging at 132 Hz above the speed bandwidth. That is what the
   detent feedforward would remove (decision in P2.3/P4.2). Measuring J (FEATURES) would allow 20 / 100.
+
+#### P2.3 sim scenarios
+
+- 2026-12-01 (P2.3): `tests/sim/src/test_position.c`, suite `sim_position`: detent plant, friction sticking below
+  0.01 rad/s, 2 mA noise, i_max 0.8 A, K 15 Hz over a 75 Hz speed loop, 30° speed-mode lag. 37 s natively.
+
+  | Scenario | Result (° mech unless noted) |
+  |---|---|
+  | Moves ±90° and ±10 turns at 30 rad/s | 0.05–0.10 off 0.1 s after the reference landed; overshoot ≤ 0.69; angle err ≤ 2.9° el |
+  | Repeatability 0 → ±10 turns → 0, ×3 (6 returns) | −0.08…−0.02 at 0, no trend; angle err ≤ 3.1° el |
+  | Hand ¼ / 1 turn at 60 rpm, 1 / 10 turns at 300 rpm, both ways, stop in 20 ms, hold 0.2 s, let go | rest −0.07…+0.06 from the hold position, overshoot ≤ 0.27; angle err ≤ 14.8° el |
+  | Load steps ±79 mNm (±0.5 A) at 0 | ≤ 0.43 off after 0.3 s, largest deviation 7.5 |
+  | Speed mode 1 / 30 rpm | lag spread 1.22 / 2.36 (v2: 8.2 / 6.5; target 1) |
+  | Stall 0.5 s at 30 rpm, release | 55° behind the unstalled motion: made up about the 30° lag, no catch-up |
+  | J ×0.5 / ×2, controller Rs, Ls ±30 % | all within 0.5 after moves and a hand turn; angle err ≤ 20° el (J ×0.5) |
+
+- **Limit found: an instant stop by hand can slip the estimate.** With the stiff sim hand (2 Nm/rad on 6e-6 kg·m²,
+  the rotor stops in ≈ 2 ms) a turn at 200–300 rpm stopped dead slipped by one electrical turn (−32.8° mech = 360°/11)
+  or lost lock entirely (−439°) in 2 of 8 tries; stopped over 20, 50 or 100 ms from 100–500 rpm: 0 of 24 (rest within
+  0.06°). Cause: above the blend the angle comes from the EMF only; when the rotor stops in milliseconds `omega_f`
+  (60° average, low-passed) still reports the old speed for tens of ms, so the injection stays faded out while the EMF
+  is gone, and the angle drifts. The scenarios use a 20 ms stop. A fix belongs in the estimator (bring the injection
+  back when |ê| collapses below ψ·|ω̂|, or schedule it on a faster speed), not in the position loop.

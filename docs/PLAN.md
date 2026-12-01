@@ -47,7 +47,7 @@ The v1 and v2 decisions in [DESIGN.md](DESIGN.md) stay binding except where a ro
 | Position error (decided 2026-12-01, user: turn by hand as far as wanted, snap back) | **No following-error limit and no fault in position mode**: the reference stays where it is, however far the rotor is pushed. Holding against a hand costs up to i_max, as the v2 speed loop at 0 already does. The snap-back speed is v_max of the last move (default `max-speed-rpm`) and the acceleration limit |
 | Speed mode on the position loop (supersedes v2 RUN speed loop for HFI motors; user yes 2026-12-01) | With `zero-speed = "hfi"` speed mode runs through the position loop too: the position reference integrates the ramped speed reference, and that speed is the feedforward. Fixes the creep at 1 rpm and the drift at 0 rpm with one controller. While the target is ≠ 0 the reference is dragged along at `speed-mode-lag-degrees` (default 30° mech) behind a stalled or held rotor, so a stall does not wind up a catch-up move. Once the ramped reference reaches a target of 0 the drive holds position like position mode (no drag: snap back) |
 | Mode switching | `motor_set_speed` → speed mode, `motor_set_position` → position mode, at any time in RUN; bumpless: the profile starts from the current reference position and speed |
-| Lock loss | Sensorless position is only as good as the PLL lock: a π slip of the HF estimate or a lost EMF lock moves the position by a multiple of 2π/(2p) without any signal, and the snap-back then goes to the wrong place. Hand-turning is the hardest case (fast reversals through the blend region) and gets its own sim and bench tests. Not detected in v3; stall/observer-loss detection stays in FEATURES |
+| Lock loss | Sensorless position is only as good as the PLL lock: a π slip of the HF estimate or a lost EMF lock moves the position by a multiple of 2π/(2p) without any signal, and the snap-back then goes to the wrong place. Hand-turning is the hardest case and gets its own sim and bench tests. Sim (P2.3): a fast rotor (≥ 200 rpm, injection off) stopped within a few ms can slip by whole electrical turns, because the injection comes back on the slow `omega_f`; stopped over ≥ 20 ms it does not. **Needs a decision:** fix in the estimator (re-inject when the EMF collapses) as a v3 milestone, or accept and check on the bench (P4.1). Not detected in v3; stall/observer-loss detection stays in FEATURES |
 | Detent torque | The detent (8 mNm at 2·f_e, 5 mNm cogging, LOG.md Z1.1) causes the uneven low speed, not the noise or the HF angle (LOG.md, P1.1). The cascade's integrated position error should fix 1 rpm (≈ 27× stiffer at 0.37 Hz); at 30 rpm the detent is near the position bandwidth (≈ 2.7×), so the detent feedforward (FEATURES) may be needed: decided in P2.3 (sim) and P4.2 (bench) |
 | Simulation | Plant gets a detent torque T_det·sin(2θ + φ) (+ optional 264-per-turn cogging) and the measured friction, fitted to the Z1.1 map, so the sim shows the stick-slip of the speed-only loop before the fix. A "hand" in the sim: an external torque profile that drives the rotor N turns at a given speed against the controller, then lets go |
 | API (extends v1 "API") | `motor_set_position(dev, pos, speed_max)` (mechanical rad, rad/s; returns `-ENOTSUP` without HFI, `-EINVAL` non-finite); `motor_status` gets `position`, `position_ref`, `position_target`, `mode`. Shell `motor pos <deg> [rpm]`, position in `motor status` |
@@ -122,10 +122,12 @@ result here.
   towards the 1° target. The v2 speed loop stays unchanged. Done: `w_meas` from the 1 ms angle difference fixes the
   lock loss and the noise amplification; 15 / 75 Hz (position / speed) is stable over J × 0.5…2: 1 rpm 1.2°, 30 rpm
   2.3–2.5° mech (LOG.md, P2.2b)
-- [ ] P2.3 Sim scenarios (`tests/sim/src/test_position.c`, salient plant with detent, noise on): moves of ±90° and
+- [x] P2.3 Sim scenarios (`tests/sim/src/test_position.c`, salient plant with detent, noise on): moves of ±90° and
   ±10 turns through the blend region; the 20-cycle repeatability sequence; hold against load steps; the sim "hand"
   turning the rotor ¼, 1 and 10 turns slow and fast, release, back to the setpoint; 1 and 30 rpm in speed mode;
-  stall in speed mode (no catch-up after release); J ±50 %, Rs/L ±30 %. v1 and v2 scenarios pass unchanged
+  stall in speed mode (no catch-up after release); J ±50 %, Rs/L ±30 %. v1 and v2 scenarios pass unchanged. Done
+  (`sim_position`, 7 scenarios): all positions within 0.5° mech; 30 rpm lag 2.4° (target 1°, detent); a hand that
+  stops a fast rotor within a few ms can slip the estimate (LOG.md, P2.3)
 
 ### P3 Device and shell
 - [ ] P3.1 Binding: `position-bandwidth-hz`, `speed-mode-lag-degrees`; BUILD_ASSERTs (position bandwidth ≤ speed
