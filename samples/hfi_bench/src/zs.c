@@ -11,6 +11,12 @@
  * mechanical turn (held with current, then released into the nearest
  * detent), at each an HFI start from standstill; PLL angle and polarity
  * against the encoder, rotor motion before RUN.
+ *
+ * v3 (P4.1), position loop as the pmsm,motor defaults (15 Hz over a 75 Hz
+ * speed loop, 30 deg lag): "zs pos", "zs hold" (push by hand, it returns),
+ * "zs rep" (repeatability), "zs step" (overshoot, settling), "zs slow"
+ * (lag behind the ideal ramp at low speed). Positions against the raw
+ * encoder counts, unwrapped while sampling every <= 10 ms.
  */
 
 #include <math.h>
@@ -60,7 +66,7 @@ static struct foc_seq_cfg seq_cfg = {
 	.pole_pairs = FIT1036_PP,
 	.j = FIT1036_J,
 	.psi = FIT1036_PSI,
-	.bw_speed_hz = 50.0f,
+	.bw_speed_hz = 75.0f,
 	.i_max = 0.8f,
 	.i_start = 0.5f,
 	.t_align = 0.1f,
@@ -73,6 +79,8 @@ static struct foc_seq_cfg seq_cfg = {
 	.i_pol = 0.5f,
 	.t_pol_ramp = 0.003f,
 	.t_pol_meas = 0.005f,
+	.bw_pos_hz = 15.0f,
+	.lag = 30.0f * (FOC_PI_F / 180.0f),
 };
 
 /* Single-writer double buffers, as in subsys/motor/motor.c. */
@@ -227,6 +235,16 @@ int zs_set_speed(float rpm)
 	return 0;
 }
 
+int zs_set_position(float deg, float rpm)
+{
+	k_mutex_lock(&lock, K_FOREVER);
+
+	bool ok = foc_seq_set_position(&seq, deg / RAD2DEG, rpm * RPM);
+
+	k_mutex_unlock(&lock);
+	return ok ? 0 : -EINVAL;
+}
+
 void zs_stop(void)
 {
 	if (!zs_active()) {
@@ -260,6 +278,9 @@ enum foc_state zs_get(struct zs_status *out)
 			.hf_w = st.hf_w,
 			.pol_ratio = seq.pol_ratio,
 			.pol_flipped = seq.pol_flipped != 0U,
+			.pos = (seq.origin_set != 0U) ? seq.pos : 0.0f,
+			.pos_ref = (seq.origin_set != 0U) ? seq.pos_ref : 0.0f,
+			.pos_mode = seq.mode == FOC_SEQ_POSITION,
 		};
 	}
 	k_mutex_unlock(&lock);
@@ -402,6 +423,8 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 		    (double)zs.vbus);
 	shell_print(sh, "hfi level %.2f, weight %.2f, polarity %.4f%s", (double)zs.hf_level,
 		    (double)zs.hf_w, (double)zs.pol_ratio, zs.pol_flipped ? " (flipped)" : "");
+	shell_print(sh, "position %.2f deg mech (ref %.2f), %s mode", (double)(zs.pos * RAD2DEG),
+		    (double)(zs.pos_ref * RAD2DEG), zs.pos_mode ? "position" : "speed");
 	if (er == 0) {
 		shell_print(sh, "angle pll %.1f, encoder %.1f, error %.2f deg el",
 			    (double)(zs.theta * RAD2DEG), (double)(enc * RAD2DEG),
@@ -503,6 +526,275 @@ static int cmd_prof(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
+/* Encoder angle unwrapped while sampled at least every few ms, rad mech. */
+struct mech_track {
+	float last;
+	float acc;
+};
+
+static int track_init(struct mech_track *t)
+{
+	int ret = bench_rotor_mech(&t->last);
+
+	t->acc = 0.0f;
+	return ret;
+}
+
+static int track(struct mech_track *t)
+{
+	float m;
+	int ret = bench_rotor_mech(&m);
+
+	if (ret == 0) {
+		t->acc += foc_wrap_pi(m - t->last);
+		t->last = m;
+	}
+	return ret;
+}
+
+static bool running(void)
+{
+	return zs_get(NULL) == FOC_STATE_RUN;
+}
+
+/* Track the encoder until the profile has landed (or ms), then for settle ms. */
+static int track_until_landed(struct mech_track *t, unsigned int ms, unsigned int settle)
+{
+	unsigned int quiet = 0U;
+
+	for (unsigned int k = 0; k < ms; k += 5U) {
+		int ret = track(t);
+
+		if (ret != 0) {
+			return ret;
+		}
+		if (!running()) {
+			return -EIO;
+		}
+		k_mutex_lock(&lock, K_FOREVER);
+
+		bool landed = seq.w_ref == 0.0f;
+
+		k_mutex_unlock(&lock);
+		quiet = landed ? quiet + 5U : 0U;
+		if (quiet >= settle) {
+			return 0;
+		}
+		k_msleep(5);
+	}
+	return -ETIMEDOUT;
+}
+
+int zs_rep(const struct shell *sh, unsigned int cycles, float turns, float rpm, float *err_max,
+	   float *trend)
+{
+	struct mech_track t;
+	float first = 0.0f;
+	unsigned int n = 0U;
+	int ret;
+
+	*err_max = 0.0f;
+	*trend = 0.0f;
+	if (!running()) {
+		return -EIO;
+	}
+	(void)zs_set_position(0.0f, rpm);
+	k_msleep(300);
+	ret = track_init(&t);
+	if (sh != NULL) {
+		shell_print(sh, "zr,cycle,target_turns,enc_deg,est_deg,iq_A");
+	}
+	for (unsigned int c = 0; c < cycles && ret == 0; c++) {
+		const float targets[] = {turns, 0.0f, -turns, 0.0f};
+
+		for (size_t k = 0; k < ARRAY_SIZE(targets) && ret == 0; k++) {
+			ret = zs_set_position(targets[k] * 360.0f, rpm);
+			ret = (ret == 0) ? track_until_landed(&t, 60000U, 300U) : ret;
+
+			struct zs_status zs;
+
+			(void)zs_get(&zs);
+			if (sh != NULL) {
+				shell_print(sh, "zr,%u,%.1f,%.3f,%.3f,%.3f", c, (double)targets[k],
+					    (double)(t.acc * RAD2DEG), (double)(zs.pos * RAD2DEG),
+					    (double)zs.i.q);
+			}
+			if (ret == 0 && targets[k] == 0.0f) {
+				float e = t.acc * RAD2DEG;
+
+				first = (n == 0U) ? e : first;
+				*trend = e - first;
+				*err_max = fmaxf(*err_max, fabsf(e));
+				n++;
+			}
+		}
+	}
+	return ret;
+}
+
+/* zs pos <deg> [rpm]: position mode (start with "zs start" first). */
+static int cmd_pos(const struct shell *sh, size_t argc, char **argv)
+{
+	float rpm = (argc > 2) ? strtof(argv[2], NULL) : 0.0f;
+	int ret = running() ? zs_set_position(strtof(argv[1], NULL), rpm) : -EIO;
+
+	if (ret != 0) {
+		shell_error(sh, "not running ('zs start' first) (%d)", ret);
+	}
+	return ret;
+}
+
+/*
+ * zs hold <s>: hold where it is for s seconds while you turn the rotor by
+ * hand and let go; logs every 20 ms, then the rest position against the
+ * start.
+ */
+static int cmd_hold(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+
+	float secs = strtof(argv[1], NULL);
+	struct mech_track t;
+	struct zs_status zs;
+	float far = 0.0f;
+	int ret;
+
+	if (!running()) {
+		shell_error(sh, "not running ('zs start' first)");
+		return -EIO;
+	}
+	(void)zs_get(&zs);
+	ret = zs_set_position(zs.pos_ref * RAD2DEG, 0.0f);
+	ret = (ret == 0) ? track_init(&t) : ret;
+	shell_print(sh, "zh,t_ms,enc_deg,est_deg,iq_A,hf_w");
+
+	int64_t t0 = k_uptime_get();
+
+	while (ret == 0 && k_uptime_get() - t0 < (int64_t)(secs * 1000.0f)) {
+		for (int k = 0; k < 4 && ret == 0; k++) {
+			ret = track(&t);
+			k_msleep(5);
+		}
+		if (!running()) {
+			ret = -EIO;
+			break;
+		}
+		(void)zs_get(&zs);
+		far = fmaxf(far, fabsf(t.acc));
+		shell_print(sh, "zh,%d,%.2f,%.2f,%.3f,%.2f", (int)(k_uptime_get() - t0),
+			    (double)(t.acc * RAD2DEG), (double)((zs.pos - zs.pos_ref) * RAD2DEG),
+			    (double)zs.i.q, (double)zs.hf_w);
+	}
+	shell_print(
+		sh,
+		"zs hold: pushed up to %.1f deg (%.2f turns), rests %+.2f deg mech from the start "
+		"(encoder), estimate %+.2f deg (%d)",
+		(double)(far * RAD2DEG), (double)(far / FOC_2PI_F), (double)(t.acc * RAD2DEG),
+		(double)((zs.pos - zs.pos_ref) * RAD2DEG), ret);
+	return ret;
+}
+
+/* zs rep <cycles> [turns] [rpm]: repeatability (P4.1). */
+static int cmd_rep(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned int cycles = (unsigned int)strtoul(argv[1], NULL, 10);
+	float turns = (argc > 2) ? strtof(argv[2], NULL) : 10.0f;
+	float rpm = (argc > 3) ? strtof(argv[3], NULL) : 300.0f;
+	float err, trend;
+	int ret = zs_rep(sh, cycles, turns, rpm, &err, &trend);
+
+	shell_print(sh,
+		    "zs rep: %u cycles of +-%.1f turns at %.0f rpm: returns within %.2f deg mech, "
+		    "trend %+.2f deg (%d)",
+		    cycles, (double)turns, (double)rpm, (double)err, (double)trend, ret);
+	return ret;
+}
+
+/*
+ * zs step <deg>: relative move at full speed from rest, the encoder every
+ * 2 ms for 0.5 s: overshoot past the target and the time from the command
+ * to the last exit from +-1 deg.
+ */
+static int cmd_step(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+
+	float deg = strtof(argv[1], NULL);
+	struct mech_track t;
+	struct zs_status zs;
+	float over = 0.0f;
+	int settle_ms = 0;
+	int ret;
+
+	if (!running()) {
+		shell_error(sh, "not running ('zs start' first)");
+		return -EIO;
+	}
+	(void)zs_get(&zs);
+	ret = track_init(&t);
+	ret = (ret == 0) ? zs_set_position(zs.pos_ref * RAD2DEG + deg, 0.0f) : ret;
+
+	int64_t t0 = k_uptime_get();
+
+	while (ret == 0 && k_uptime_get() - t0 < 500) {
+		ret = track(&t);
+
+		float e = t.acc * RAD2DEG - deg; /* > 0: past the target (for deg > 0) */
+
+		over = fmaxf(over, (deg >= 0.0f) ? e : -e);
+		if (fabsf(e) > 1.0f) {
+			settle_ms = (int)(k_uptime_get() - t0);
+		}
+		k_msleep(2);
+	}
+	shell_print(sh,
+		    "zs step %+.1f deg: overshoot %.2f deg (%.1f %%), within 1 deg after %d ms, "
+		    "end %+.2f deg off (%d)",
+		    (double)deg, (double)over, (double)(100.0f * over / fmaxf(fabsf(deg), 1e-3f)),
+		    settle_ms, (double)(t.acc * RAD2DEG - deg), ret);
+	return ret;
+}
+
+/* zs slow <rpm> <s>: speed mode, lag of the encoder behind the ideal ramp (peak to peak). */
+static int cmd_slow(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+
+	float rpm = strtof(argv[1], NULL);
+	float secs = strtof(argv[2], NULL);
+	struct mech_track t;
+	float lo = 1e9f, hi = -1e9f;
+	int ret;
+
+	if (!running()) {
+		shell_error(sh, "not running ('zs start' first)");
+		return -EIO;
+	}
+	(void)zs_set_speed(rpm);
+	k_msleep(500);
+	ret = track_init(&t);
+
+	int64_t t0 = k_uptime_get();
+
+	while (ret == 0 && k_uptime_get() - t0 < (int64_t)(secs * 1000.0f)) {
+		k_msleep(10);
+		ret = track(&t);
+
+		float ideal = rpm * RPM * (float)(k_uptime_get() - t0) * 1e-3f;
+		float lag = (ideal - t.acc) * RAD2DEG;
+
+		lo = fminf(lo, lag);
+		hi = fmaxf(hi, lag);
+		if (!running()) {
+			ret = -EIO;
+		}
+	}
+	(void)zs_set_speed(0.0f);
+	shell_print(sh, "zs slow %.1f rpm for %.1f s: lag spread %.2f deg mech (%.2f..%.2f) (%d)",
+		    (double)rpm, (double)secs, (double)(hi - lo), (double)lo, (double)hi, ret);
+	return ret;
+}
+
 /* clang-format off */
 SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 	SHELL_CMD_ARG(start, NULL, "HFI start from standstill: start [rpm]", cmd_start, 1, 1),
@@ -510,6 +802,12 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 	SHELL_CMD_ARG(stop, NULL, "Stop (bridge off)", cmd_stop, 1, 0),
 	SHELL_CMD_ARG(status, NULL, "State, HFI, PLL vs encoder angle", cmd_status, 1, 0),
 	SHELL_CMD_ARG(vh, NULL, "Injection amplitude for the next start: vh [mV]", cmd_vh, 1, 1),
+	SHELL_CMD_ARG(pos, NULL, "Position mode: pos <deg> [rpm]", cmd_pos, 2, 1),
+	SHELL_CMD_ARG(hold, NULL, "Hold, turn by hand, let go: hold <s>", cmd_hold, 2, 0),
+	SHELL_CMD_ARG(rep, NULL, "Repeatability: rep <cycles> [turns] [rpm]", cmd_rep, 2, 2),
+	SHELL_CMD_ARG(step, NULL, "Relative step, overshoot and settling: step <deg>", cmd_step, 2,
+		      0),
+	SHELL_CMD_ARG(slow, NULL, "Low speed, lag spread: slow <rpm> <s>", cmd_slow, 3, 0),
 	SHELL_CMD_ARG(prof, NULL, "Speed profile vs encoder: prof <rpm> [<rpm> ...] (2 s each)",
 		      cmd_prof, 2, 10),
 	SHELL_CMD_ARG(pol, NULL, "Z5.1: n HFI starts over a turn: pol <n> [hold mA] [Ip mA] [window ms] [ramp ms]", cmd_pol, 2,

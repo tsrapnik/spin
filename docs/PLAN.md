@@ -143,8 +143,9 @@ result here.
   on nucleo: speed 75 Hz (LOG.md, P3.1)
 
 ### P4 Hardware
-- [ ] P4.1 `samples/hfi_bench`: `zs` position profiles logged against the AS5600 (position error, following error,
+- [~] P4.1 `samples/hfi_bench`: `zs` position profiles logged against the AS5600 (position error, following error,
   speed sd). Snap back after hand turns, repeatability sequence, ±90° steps, 1 / 30 rpm. ISR timing (`ps timing`)
+  Bench code done (`zs pos/hold/rep/step/slow`, native_sim self-check); measurements on the board open
 - [ ] P4.2 Tune the defaults (position bandwidth, speed-mode lag) from P4.1; decide on the detent feedforward (only if
   the low-speed target is missed; then plan it here as P4.3, with a patent search first)
 

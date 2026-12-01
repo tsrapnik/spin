@@ -48,6 +48,13 @@ float enc_theta_el(float raw);
  * \retval 0 Done.
  * \retval -EIO Read error.
  */
+/**
+ * \brief Mechanical rotor angle from one read (~0.14 ms), raw encoder counts
+ *        in the motor's positive direction (no offset or correction: for
+ *        differences and returns to the same place), rad in [-pi, pi]. The
+ *        plant's angle in the simulation.
+ */
+int bench_rotor_mech(float *theta);
 /** \brief As bench_rotor_theta() from one read (~0.14 ms), for logging while turning. */
 int bench_rotor_theta_fast(float *theta);
 int bench_rotor_theta(float *theta);
@@ -202,6 +209,9 @@ struct zs_status {
 	float hf_w;           /**< Weight of the HF angle in the PLL. */
 	float pol_ratio;      /**< Last polarity test: response with / without bias. */
 	bool pol_flipped;     /**< The last polarity test flipped the angle. */
+	float pos;            /**< Estimated position, rad mech, 0 where RUN began. */
+	float pos_ref;        /**< Position reference, rad mech. */
+	bool pos_mode;        /**< Following zs_set_position(). */
 };
 
 /** \brief Result of zs_pol(). */
@@ -225,6 +235,17 @@ int zs_set_vh(float vh);
 void zs_set_polarity(float i_pol, float t_ramp, float t_window);
 /** \brief Target speed, rpm; may cross 0. */
 int zs_set_speed(float rpm);
+/** \brief Move to \p deg (mechanical, 0 where RUN began) at up to \p rpm (0: max). */
+int zs_set_position(float deg, float rpm);
+/**
+ * \brief Position test v3, P4.1: \p cycles of 0 -> +turns -> 0 -> -turns -> 0
+ *        at \p rpm from a running drive at 0; the encoder at every return
+ *        to 0 against the one at the start. Prints CSV to \p sh if set.
+ * \param err_max Largest |return - start|, deg mech.
+ * \param trend Last return - first return, deg mech.
+ */
+int zs_rep(const struct shell *sh, unsigned int cycles, float turns, float rpm, float *err_max,
+	   float *trend);
 /** \brief Stop and hand the callback back to drive.c (bridge off). */
 void zs_stop(void);
 /** \brief Sequencer state (STOP while inactive); fills \p out if not NULL. */

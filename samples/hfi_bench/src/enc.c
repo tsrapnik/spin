@@ -167,6 +167,18 @@ static int enc_cal_init(void)
 
 SYS_INIT(enc_cal_init, APPLICATION, 0);
 
+int bench_rotor_mech(float *theta)
+{
+	struct enc_sample s;
+	int ret = enc_read(&s);
+
+	if (ret == 0) {
+		*theta =
+			foc_wrap_pi((float)el_dir * (float)s.raw * (FOC_2PI_F / (float)ENC_COUNTS));
+	}
+	return ret;
+}
+
 int bench_rotor_theta_fast(float *theta)
 {
 	struct enc_sample s;

@@ -1114,3 +1114,14 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   pushed back 1+ turn at twice the current limit and released: back within 1°, speed mode ramp and hold, errors, shell;
   align-if: `-ENOTSUP`, no `pos` line). The v2 `motor_hfi` device tests pass unchanged on the position loop.
   samples/motor_basic on nucleo: `speed-bandwidth-hz = <75>` (P2.2b tuning).
+
+#### P4.1 bench code
+
+- 2026-12-01 (P4.1, code): `samples/hfi_bench` `zs` runs the position loop as the device defaults (speed 75 Hz,
+  position 15 Hz, lag 30°; `hfi_psi` since P2.4). New: `zs pos <deg> [rpm]`, `zs hold <s>` (turn by hand, let go;
+  CSV every 20 ms, rest against the start), `zs rep <cycles> [turns] [rpm]` (encoder at every return to 0, max and
+  trend), `zs step <deg>` (relative, encoder every 2 ms for 0.5 s: overshoot, time to stay within 1°), `zs slow <rpm>
+  <s>` (lag spread behind the ideal ramp). Positions from the raw AS5600 counts (`bench_rotor_mech`, no calibration:
+  returns to the same place cancel the encoder error; the bin-2 encoder error would be ≈ 0.35° mech in a move),
+  unwrapped while sampled every ≤ 10 ms. native_sim: `zs pos self-check` (one ±2 turn cycle at 300 rpm): returns
+  within 0.061° mech. Board build: flash 119 KiB, RAM 35 KiB. Not yet run on the board.

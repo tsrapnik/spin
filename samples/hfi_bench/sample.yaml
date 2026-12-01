@@ -42,3 +42,4 @@ tests:
       regex:
         - "hfi self-check: ok"
         - "zs self-check: ok"
+        - "zs pos self-check: ok"

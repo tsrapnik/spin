@@ -3,7 +3,7 @@
 HFI bench
 #########
 
-Bench sample for the v2 measurements (``docs/LOG.md``, Z1–Z5): the AS5600 on
+Bench sample for the v2 and v3 measurements (``docs/LOG.md``, Z1–Z5, P4): the AS5600 on
 the DFRobot FIT1036 as the reference encoder (I2C1, PB6/PB7, 400 kHz), and a
 fixed-angle current hold on the X-NUCLEO-IHM16M1. No ``pmsm,motor`` device:
 the sample registers its own power-stage callback. ``nucleo_c542rc`` only.
@@ -59,6 +59,32 @@ prints new lines for it.
 
 On ``native_sim`` the plant angle replaces the encoder and ``main()`` first
 checks a sweep against the round-rotor plant (``hfi self-check: ok``).
+
+Zero-speed drive with the library (``zs``; ``foc_cycle`` + ``foc_seq`` as the
+``pmsm,motor`` defaults: HFI start, position loop 15 Hz over a 75 Hz speed
+loop, 0.8 A). The encoder is only read for comparison:
+
+- ``zs start [rpm]``, ``zs speed <rpm>``, ``zs stop``, ``zs status``,
+  ``zs vh [mV]``: run the drive; status shows the PLL against the encoder and
+  the position.
+- ``zs pol <n> [...]``: n HFI starts over one turn, polarity and angle error
+  (v2, Z5.1). ``zs prof <rpm> ...``: speed steps of 2 s against the encoder
+  (Z5.2).
+- ``zs pos <deg> [rpm]``: position mode, mechanical degrees from where the
+  closed loop began.
+- ``zs hold <s>``: holds while you turn the rotor by hand (any distance) and
+  let go; logs every 20 ms and prints the rest position against the start.
+- ``zs rep <cycles> [turns] [rpm]``: 0 -> +turns -> 0 -> -turns -> 0, the
+  encoder at every return to 0 (default 10 turns at 300 rpm).
+- ``zs step <deg>``: relative move at full speed, overshoot and the time to
+  stay within 1 degree.
+- ``zs slow <rpm> <s>``: speed mode, peak-to-peak lag of the rotor behind the
+  ideal ramp.
+
+Positions against the raw encoder counts (no offset or correction), unwrapped
+while sampled every few milliseconds: returns to the same place cancel the
+encoder's own error. On ``native_sim`` ``main()`` also runs 6 HFI starts
+(``zs self-check: ok``) and one +-2 turn cycle (``zs pos self-check: ok``).
 
 Current hold (``drive``):
 

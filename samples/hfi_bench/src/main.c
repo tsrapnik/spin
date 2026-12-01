@@ -11,6 +11,7 @@
 #include <math.h>
 
 #include <zephyr/device.h>
+#include <zephyr/kernel.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/sys/printk.h>
 #include <pmsm/motors/fit1036.h>
@@ -130,6 +131,19 @@ static void self_check(void)
 	       "deg mech, |ratio - 1| >= %.4f)\n",
 	       ok ? "ok" : "FAILED", ret, r.ok, r.n, r.flipped, (double)r.err_max,
 	       (double)r.moved_max, (double)r.ratio_min);
+
+	/* Position loop (v3, P4.1): one cycle of +-2 turns, back to the same place. */
+	float err = 0.0f, trend = 0.0f;
+
+	ret = zs_start(0.0f);
+	for (int t = 0; ret == 0 && t < 1000 && zs_get(NULL) != FOC_STATE_RUN; t++) {
+		k_msleep(1);
+	}
+	ret = (ret == 0) ? zs_rep(NULL, 1U, 2.0f, 300.0f, &err, &trend) : ret;
+	zs_stop();
+	ok = ret == 0 && err < 1.0f;
+	printk("zs pos self-check: %s (%d; returns within %.3f deg mech)\n", ok ? "ok" : "FAILED",
+	       ret, (double)err);
 }
 #endif
 
@@ -152,6 +166,7 @@ int main(void)
 	self_check();
 #endif
 	printk("hfi bench ready: 'enc angle', 'enc map', 'hfi sweep 2000', 'hfi pol 2000 500', "
-	       "'zs pol 36'\n");
+	       "'zs pol 36'; position: 'zs start', 'zs hold 20', 'zs rep 20', 'zs step 90', "
+	       "'zs slow 1 30'\n");
 	return 0;
 }
