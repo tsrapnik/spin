@@ -54,6 +54,24 @@
 /** \brief Rotor inertia, nano-kg-m^2 (estimate). */
 #define FIT1036_INERTIA_NANO_KG_M2         6000
 
+/*
+ * Torques with zero current, from the 120-point encoder map at 0.5 and 1 A
+ * (LOG.md, Z1.1 map: lines that scale as 1/I). Sim only; the phases were
+ * not recorded, the sim uses 0.
+ */
+/** \brief Bearing (Coulomb) friction, micro-newton-metre. */
+#define FIT1036_FRICTION_MICRO_NM  2100
+/** \brief Detent torque at 2 periods per electrical period, micro-newton-metre. */
+#define FIT1036_DETENT2_MICRO_NM   8000
+/** \brief Detent torque at 4 periods per electrical period, micro-newton-metre. */
+#define FIT1036_DETENT4_MICRO_NM   1800
+/**
+ * \brief Slot cogging, 264 periods per turn (24 per electrical period),
+ *        micro-newton-metre: the map's bin 24, read as the 264 line aliased
+ *        by 120 points (could also be 24 per turn; not resolved).
+ */
+#define FIT1036_COGGING24_MICRO_NM 5000
+
 /**
  * \brief IHM16M1 current-sense LSB, micro-amp: 3.3 V / 4096 over
  *        0.33 ohm x 1.528 (12-bit ADC).
@@ -68,22 +86,30 @@
 #define IHM16M1_CURRENT_NOISE_MICROAMPS 2000
 
 /** \brief Effective phase resistance, ohm. */
-#define FIT1036_RS    (FIT1036_RESISTANCE_MICRO_OHMS * 1e-6f)
+#define FIT1036_RS        (FIT1036_RESISTANCE_MICRO_OHMS * 1e-6f)
 /** \brief Phase inductance, H. */
-#define FIT1036_LS    (FIT1036_INDUCTANCE_NANO_HENRIES * 1e-9f)
+#define FIT1036_LS        (FIT1036_INDUCTANCE_NANO_HENRIES * 1e-9f)
 /** \brief Incremental d inductance, H. */
-#define FIT1036_LD    (FIT1036_LD_NANO_HENRIES * 1e-9f)
+#define FIT1036_LD        (FIT1036_LD_NANO_HENRIES * 1e-9f)
 /** \brief Incremental q inductance, H. */
-#define FIT1036_LQ    (FIT1036_LQ_NANO_HENRIES * 1e-9f)
+#define FIT1036_LQ        (FIT1036_LQ_NANO_HENRIES * 1e-9f)
 /** \brief d-axis saturation, 1/A. */
-#define FIT1036_DSAT  (FIT1036_DSAT_MILLI_PER_AMP * 1e-3f)
+#define FIT1036_DSAT      (FIT1036_DSAT_MILLI_PER_AMP * 1e-3f)
 /** \brief Cross-saturation, H/A. */
-#define FIT1036_CROSS (FIT1036_CROSS_NANO_HENRIES_PER_AMP * 1e-9f)
+#define FIT1036_CROSS     (FIT1036_CROSS_NANO_HENRIES_PER_AMP * 1e-9f)
 /** \brief Flux linkage, Wb. */
-#define FIT1036_PSI   (FIT1036_FLUX_LINKAGE_MICRO_WEBERS * 1e-6f)
+#define FIT1036_PSI       (FIT1036_FLUX_LINKAGE_MICRO_WEBERS * 1e-6f)
 /** \brief Pole pairs. */
-#define FIT1036_PP    ((unsigned int)FIT1036_POLE_PAIRS)
+#define FIT1036_PP        ((unsigned int)FIT1036_POLE_PAIRS)
 /** \brief Rotor inertia, kg-m^2. */
-#define FIT1036_J     (FIT1036_INERTIA_NANO_KG_M2 * 1e-9f)
+#define FIT1036_J         (FIT1036_INERTIA_NANO_KG_M2 * 1e-9f)
+/** \brief Bearing friction, Nm. */
+#define FIT1036_FRICTION  (FIT1036_FRICTION_MICRO_NM * 1e-6f)
+/** \brief Detent torque, 2 per electrical period, Nm. */
+#define FIT1036_DETENT2   (FIT1036_DETENT2_MICRO_NM * 1e-6f)
+/** \brief Detent torque, 4 per electrical period, Nm. */
+#define FIT1036_DETENT4   (FIT1036_DETENT4_MICRO_NM * 1e-6f)
+/** \brief Slot cogging, 24 per electrical period, Nm. */
+#define FIT1036_COGGING24 (FIT1036_COGGING24_MICRO_NM * 1e-6f)
 
 #endif /* PMSM_MOTORS_FIT1036_H_ */

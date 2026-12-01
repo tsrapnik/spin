@@ -57,6 +57,12 @@ ZTEST(plant, test_init_rejects_bad_params)
 	prm = base;
 	prm.duty_delay = PLANT_DUTY_DELAY_MAX + 1U;
 	zassert_equal(plant_init(&p, &prm), -1);
+	prm = base;
+	prm.detent[1] = (struct plant_detent){.n = 2U, .t = NAN};
+	zassert_equal(plant_init(&p, &prm), -1);
+	prm = base;
+	prm.detent[2] = (struct plant_detent){.n = 2U, .t = 1e-3f, .phase = INFINITY};
+	zassert_equal(plant_init(&p, &prm), -1);
 }
 
 /* Locked rotor at theta = 0: alpha voltage step gives the RL response on d. */
@@ -248,6 +254,88 @@ ZTEST(plant, test_mechanics)
 	ref = wm0 - p.t_load * p.t / j;
 	zassert_within(p.wm, ref, 1e-9 * wm0, "wm %f ref %f", p.wm, ref);
 	zassert_true(p.wm < 0.0, "the load is active, it reverses the rotor");
+}
+
+/* Detent torque at rest, no current: the first step accelerates at T_det / J. */
+ZTEST(plant, test_detent_accelerates)
+{
+	struct plant_params prm = base;
+	struct plant p;
+	const double th = 0.3;
+
+	prm.detent[0] = (struct plant_detent){.n = 2U, .t = 8e-3f, .phase = 0.5f};
+	prm.detent[1] = (struct plant_detent){.n = 24U, .t = 5e-3f};
+	init(&p, prm);
+
+	double t_det = 8e-3 * sin(2.0 * th + 0.5) + 5e-3 * sin(24.0 * th);
+
+	zassert_within(plant_detent(&p, th), t_det, 1e-9);
+	p.theta_e = th;
+	plant_coast(&p);
+	/* The angle moves by a few microradians: the torque is constant to 1e-3. */
+	zassert_within(p.wm, t_det * (double)TS / (double)prm.j, 1e-3 * fabs(p.wm), "wm %g", p.wm);
+	/* Unused terms (n = 0 or t = 0) add nothing. */
+	prm.detent[0].n = 0U;
+	prm.detent[1].t = 0.0f;
+	init(&p, prm);
+	zassert_equal(plant_detent(&p, th), 0.0);
+}
+
+/*
+ * The detent torque is conservative: coasting without friction keeps
+ * J wm^2 / 2 + U constant, U = sum t / (n p) cos(n theta_e + phase).
+ */
+ZTEST(plant, test_detent_conserves_energy)
+{
+	struct plant_params prm = base;
+	struct plant p;
+	const double j = (double)prm.j, pp = (double)PP;
+
+	prm.detent[0] = (struct plant_detent){.n = 2U, .t = 8e-3f, .phase = 0.5f};
+	prm.detent[1] = (struct plant_detent){.n = 4U, .t = 2e-3f};
+	init(&p, prm);
+
+	double e0 = 0.0;
+	double w_min = 1e9, w_max = 0.0;
+
+	p.wm = 20.0;
+	for (int k = 0; k <= 10000; k++) {
+		/* The plant's own (float-rounded) values: 1e-9 is below float precision. */
+		double u = p.det[0].t / (2.0 * pp) * cos(2.0 * p.theta_e + p.det[0].phase) +
+			   p.det[1].t / (4.0 * pp) * cos(4.0 * p.theta_e);
+		double e = 0.5 * j * p.wm * p.wm + u;
+
+		if (k == 0) {
+			e0 = e;
+		}
+		zassert_within(e, e0, 1e-9 * e0, "k %d: E %g E0 %g", k, e, e0);
+		w_min = fmin(w_min, p.wm);
+		w_max = fmax(w_max, p.wm);
+		plant_coast(&p);
+	}
+	/* The detent really exchanged energy (speed ripple of several percent). */
+	zassert_true(w_max - w_min > 1.0, "ripple %f rad/s", w_max - w_min);
+}
+
+/* theta_m follows the rotor without wrapping, in plant_coast() and plant_step(). */
+ZTEST(plant, test_mechanical_angle_unwrapped)
+{
+	struct plant_params prm = base;
+	struct plant p;
+	const struct foc_abc zero = {.a = 0.5f, .b = 0.5f, .c = 0.5f};
+
+	prm.psi = 0.0f; /* no EMF: zero voltage leaves zero current, constant speed */
+	init(&p, prm);
+	p.wm = -50.0;
+	for (int k = 0; k < 10000; k++) {
+		plant_coast(&p);
+	}
+	for (int k = 0; k < 10000; k++) {
+		plant_step(&p, zero);
+	}
+	/* 1 s at -50 rad/s: about 8 turns, 88 electrical turns. */
+	zassert_within(p.theta_m, -50.0 * p.t, 1e-9 * 50.0, "theta_m %f", p.theta_m);
+	zassert_within(remainder(p.theta_m * (double)PP - p.theta_e, 2.0 * PLANT_PI), 0.0, 1e-9);
 }
 
 ZTEST_SUITE(plant, NULL, NULL, NULL, NULL, NULL);

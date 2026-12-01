@@ -11,7 +11,7 @@
  *
  *   dlambda_d/dt = vd - Rs id + we lambda_q
  *   dlambda_q/dt = vq - Rs iq - we lambda_d
- *   J dwm/dt = Te - B wm - t_fric sgn(wm) - t_load
+ *   J dwm/dt = Te + T_det(theta_e) - B wm - t_fric sgn(wm) - t_load
  *   dtheta_e/dt = we = p wm
  *
  * with the flux linkages (PM part psi_d, psi_q including the 5th/7th
@@ -30,6 +30,9 @@
  *
  * does no work over a closed current cycle. L_d0 = L_q0 = L, c = k = 0 is
  * the round surface PMSM: L did/dt = vd - Rs id + we L iq - we e_d/we, ...
+ *
+ * T_det is the detent (cogging) torque with zero current, a sum of
+ * harmonics of the electrical angle, see #plant_params.detent.
  *
  * Inverter: v_x = (d_x - mean(d)) * vbus, held constant in the stationary
  * frame for one PWM period (cycle-averaged, no dead time or switch drops).
@@ -68,8 +71,23 @@ extern "C" {
  */
 #define PLANT_DUTY_DELAY_MAX 2U
 
-/** \brief Speed over which the Coulomb friction sign is smoothed, rad/s. */
+/** \brief Default of plant.fric_w_eps, rad/s. */
 #define PLANT_FRIC_W_EPS 0.5
+
+/** \brief Number of detent-torque harmonics, see #plant_params.detent. */
+#define PLANT_DETENT_MAX 3U
+
+/**
+ * \brief One harmonic of the detent torque: t sin(n theta_e + phase), Nm.
+ *
+ * A function of the angle only with zero mean over a turn, so it stores
+ * and returns energy and does no net work. n = 0 or t = 0: unused.
+ */
+struct plant_detent {
+	unsigned int n; /**< Periods per electrical period. */
+	float t;        /**< Amplitude, Nm. */
+	float phase;    /**< Phase, rad. */
+};
 
 /** \brief Plant and inverter parameters. */
 struct plant_params {
@@ -96,6 +114,8 @@ struct plant_params {
 	unsigned int pole_pairs; /**< Number of pole pairs. */
 	float j;                 /**< Rotor plus load inertia, kg*m^2. */
 	float b;                 /**< Viscous friction, Nm*s/rad. */
+	/** Detent torque with zero current, acting on the rotor (adds to Te). */
+	struct plant_detent detent[PLANT_DETENT_MAX];
 	float vbus;              /**< DC-bus voltage, V. */
 	float ts;                /**< PWM period, s. */
 	unsigned int duty_delay; /**< PWM periods from plant_step() to applied duty. */
@@ -112,6 +132,9 @@ struct plant {
 	double ld, lq, dsat, cross;
 	double psi5, psi7;
 	double pp;
+	struct {
+		double n, t, phase;
+	} det[PLANT_DETENT_MAX];
 	unsigned int duty_delay;
 	unsigned int substeps;
 
@@ -119,16 +142,25 @@ struct plant {
 	double t_load; /**< Active load torque, Nm; positive opposes positive speed. */
 	/**
 	 * Coulomb friction, Nm: a passive load that always opposes the motion.
-	 * The sign is smoothed by tanh(wm / #PLANT_FRIC_W_EPS), so at rest it
-	 * acts as a stiff viscous term instead of a true stiction.
+	 * The sign is smoothed by tanh(wm / fric_w_eps), so at rest it acts as
+	 * a stiff viscous term instead of a true stiction.
 	 */
 	double t_fric;
+	/**
+	 * Speed over which the Coulomb friction sign is smoothed, rad/s
+	 * mechanical; #PLANT_FRIC_W_EPS after plant_init(). Smaller is closer
+	 * to stiction (a rotor that sticks below t_fric) and stiffer to
+	 * integrate.
+	 */
+	double fric_w_eps;
 	double vbus; /**< DC-bus voltage, V. */
 
 	/* State. */
-	double id, iq;    /**< Rotor-frame currents, A. */
-	double wm;        /**< Mechanical speed, rad/s. */
-	double theta_e;   /**< Electrical angle, rad, kept in [-pi, pi]. */
+	double id, iq;  /**< Rotor-frame currents, A. */
+	double wm;      /**< Mechanical speed, rad/s. */
+	double theta_e; /**< Electrical angle, rad, kept in [-pi, pi]. */
+	/** Mechanical angle, rad, not wrapped: 0 at plant_init(), follows theta_e. */
+	double theta_m;
 	double t;         /**< Simulated time, s. */
 	struct foc_ab va; /**< Stationary-frame voltage applied during the last step. */
 
@@ -149,8 +181,8 @@ struct plant_sample {
  * Pending duties start at 0.5 (zero voltage).
  *
  * \pre \p prm has positive rs, ls, j, ts and pole_pairs, non-negative psi,
- *      b, ld and lq, finite dsat and cross, and duty_delay <=
- *      #PLANT_DUTY_DELAY_MAX
+ *      b, ld and lq, finite dsat, cross and detent terms, and
+ *      duty_delay <= #PLANT_DUTY_DELAY_MAX
  * \return 0, or -1 if a precondition does not hold.
  */
 int plant_init(struct plant *p, const struct plant_params *prm);
@@ -178,6 +210,9 @@ void plant_coast(struct plant *p);
 
 /** \brief Electromagnetic torque at the current instant, Nm. */
 double plant_torque(const struct plant *p);
+
+/** \brief Detent torque at the electrical angle \p theta_e, Nm. */
+double plant_detent(const struct plant *p, double theta_e);
 
 /**
  * \brief Current-dependent flux linkages (without the PM part) for given

@@ -30,6 +30,11 @@ int plant_init(struct plant *p, const struct plant_params *prm)
 	      prm->duty_delay <= PLANT_DUTY_DELAY_MAX)) {
 		return -1;
 	}
+	for (unsigned int i = 0; i < PLANT_DETENT_MAX; i++) {
+		if (!(isfinite(prm->detent[i].t) && isfinite(prm->detent[i].phase))) {
+			return -1;
+		}
+	}
 
 	*p = (struct plant){
 		.rs = (double)prm->rs,
@@ -49,7 +54,13 @@ int plant_init(struct plant *p, const struct plant_params *prm)
 		.substeps = (prm->substeps > 0U) ? prm->substeps : 1U,
 		.vbus = (double)prm->vbus,
 		.applied = ZERO_DUTY,
+		.fric_w_eps = PLANT_FRIC_W_EPS,
 	};
+	for (unsigned int i = 0; i < PLANT_DETENT_MAX; i++) {
+		p->det[i].n = (double)prm->detent[i].n;
+		p->det[i].t = (double)prm->detent[i].t;
+		p->det[i].phase = (double)prm->detent[i].phase;
+	}
 	for (unsigned int i = 0; i <= PLANT_DUTY_DELAY_MAX; i++) {
 		p->hist[i] = ZERO_DUTY;
 	}
@@ -127,6 +138,18 @@ double plant_torque(const struct plant *p)
 	return torque(p, p->id, p->iq, p->theta_e);
 }
 
+double plant_detent(const struct plant *p, double theta_e)
+{
+	double t = 0.0;
+
+	for (unsigned int i = 0; i < PLANT_DETENT_MAX; i++) {
+		if (p->det[i].n > 0.0 && p->det[i].t != 0.0) {
+			t += p->det[i].t * sin(p->det[i].n * theta_e + p->det[i].phase);
+		}
+	}
+	return t;
+}
+
 struct plant_sample plant_sample(const struct plant *p)
 {
 	double s = sin(p->theta_e);
@@ -151,10 +174,15 @@ static double clamp01(float x)
 	return (d > 1.0) ? 1.0 : ((d >= 0.0) ? d : 0.0); /* NaN -> 0 */
 }
 
-/* Viscous + Coulomb (smoothed over PLANT_FRIC_W_EPS) + active load torque. */
-static double load(const struct plant *p, double wm)
+/*
+ * Viscous + Coulomb (smoothed over fric_w_eps) + active load torque, minus
+ * the detent torque at th: everything but Te that decelerates the rotor.
+ */
+static double load(const struct plant *p, double wm, double th)
 {
-	return p->b * wm + p->t_fric * tanh(wm / PLANT_FRIC_W_EPS) + p->t_load;
+	double eps = (p->fric_w_eps > 0.0) ? p->fric_w_eps : PLANT_FRIC_W_EPS;
+
+	return p->b * wm + p->t_fric * tanh(wm / eps) + p->t_load - plant_detent(p, th);
 }
 
 /*
@@ -176,7 +204,7 @@ static struct plant_dx deriv(const struct plant *p, double md, double mq, double
 	return (struct plant_dx){
 		.md = vd - p->rs * *id + we * mq - we * kd,
 		.mq = vq - p->rs * *iq - we * md - we * kq,
-		.wm = (torque(p, *id, *iq, th) - load(p, wm)) / p->j,
+		.wm = (torque(p, *id, *iq, th) - load(p, wm, th)) / p->j,
 		.theta_e = we,
 	};
 }
@@ -225,6 +253,7 @@ void plant_step(struct plant *p, struct foc_abc duty)
 		p->theta_e =
 			x3 +
 			h / 6.0 * (k1.theta_e + 2.0 * k2.theta_e + 2.0 * k3.theta_e + k4.theta_e);
+		p->theta_m += (p->theta_e - x3) / p->pp;
 	}
 
 	p->theta_e = remainder(p->theta_e, 2.0 * PLANT_PI);
@@ -242,16 +271,20 @@ void plant_coast(struct plant *p)
 	for (unsigned int i = 0; i <= PLANT_DUTY_DELAY_MAX; i++) {
 		p->hist[i] = ZERO_DUTY;
 	}
+	/* RK4 on (wm, theta_e): the detent torque depends on the angle. */
 	for (unsigned int i = 0; i < p->substeps; i++) {
-		double w = p->wm;
-		double k1 = -load(p, w) / p->j;
-		double k2 = -load(p, w + 0.5 * h * k1) / p->j;
-		double k3 = -load(p, w + 0.5 * h * k2) / p->j;
-		double k4 = -load(p, w + h * k3) / p->j;
+		double w = p->wm, th = p->theta_e, pp = p->pp;
+		double a1 = -load(p, w, th) / p->j;
+		double w2 = w + 0.5 * h * a1;
+		double a2 = -load(p, w2, th + 0.5 * h * pp * w) / p->j;
+		double w3 = w + 0.5 * h * a2;
+		double a3 = -load(p, w3, th + 0.5 * h * pp * w2) / p->j;
+		double w4 = w + h * a3;
+		double a4 = -load(p, w4, th + h * pp * w3) / p->j;
 
-		p->wm = w + h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
-		/* Trapezoidal rule for the angle. */
-		p->theta_e += p->pp * 0.5 * (w + p->wm) * h;
+		p->wm = w + h / 6.0 * (a1 + 2.0 * a2 + 2.0 * a3 + a4);
+		p->theta_e = th + h / 6.0 * pp * (w + 2.0 * w2 + 2.0 * w3 + w4);
+		p->theta_m += (p->theta_e - th) / pp;
 	}
 	p->theta_e = remainder(p->theta_e, 2.0 * PLANT_PI);
 	p->t += p->ts;

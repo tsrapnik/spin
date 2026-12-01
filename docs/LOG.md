@@ -936,3 +936,45 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 ## v3: position control
 
 Insights of the current phase ([PLAN.md](PLAN.md)) go here.
+
+#### P1.1 plant detent and low-speed baseline
+
+- 2026-12-01 (P1.1, plant): `plant_params.detent[3]` = {n, t, phase}: detent torque Σ t·sin(n·θ_e + φ) with zero
+  current, added to T_e (conservative: plant test checks J·ω²/2 + Σ t/(n·p)·cos(n·θ_e + φ) to 1e-9 over 0.5 s of
+  coasting). `plant.fric_w_eps` (was the constant 0.5 rad/s): the Coulomb friction smoothing, so the rotor can really
+  stick (0.5 rad/s = 4.8 rpm made friction a viscous term at 1 rpm). `plant.theta_m`: unwrapped mechanical angle for
+  position tests. `plant_coast` integrates the angle with RK4 now (the detent depends on it). FIT1036 values from the
+  Z1.1 map in `fit1036.h`: friction 2.1 mNm, detent 8.0 mNm at 2 and 1.8 mNm at 4 per electrical period, cogging
+  5 mNm at 24 per electrical period (264 per turn; the map's bin 24 could also be 24 per turn, not resolved); phases
+  were not recorded, the sim uses 0. Sim helper `hfi_detent()`.
+- 2026-12-01 (P1.1, baseline): `tests/sim/src/test_low_speed.c`, v2 HFI speed loop, detent plant, friction smoothed
+  over 0.01 rad/s, 2 mA sense noise, i_max 0.8 A (bench). A "hand" is a spring-damper (2 Nm/rad, 0.01 Nm·s/rad) from a
+  hand angle to the rotor.
+
+  | Scenario | v2 result (sim) | Bench (v2) |
+  |---|---|---|
+  | Push ±30° mech at 60 rpm, hold 0.2 s, let go | i_q ≤ 0.51 A; rests +1.2 / −1.2° mech from the start | — |
+  | Push ±1 turn | i_q at the 0.8 A limit; rests +312 / −312° mech from the start | 11.7° after pushes to ±0.8 A (Z5.2) |
+  | 1 rpm, 6 s | speed sd 664 % of the reference, stuck (< 20 %) 75 % of the time, position lag spread 8.2° mech | stick-slip (Z5.3) |
+  | 30 rpm, 1 s | speed sd 105 %, stuck 14 %, lag spread 6.5° mech | visibly uneven (Z5.3) |
+
+  Why a small push springs back: at a 0 reference the speed-PI integral is K_i·∫(0 − ω) = −K_i·Δθ, a position spring
+  of K_i·K_t = 0.94 A/rad · 0.158 Nm/A = 0.15 Nm/rad, so 0.8 A is reached at 0.85 rad ≈ 49° mech. Past the
+  limit the anti-windup clamps the integrator and the push is forgotten: 360° − 49° ≈ 312°. On the bench the
+  integrator saw the estimated speed, so the same holds within the estimator's accuracy.
+
+  Cause of the uneven low speed, by switching parts off (3 s at 1 rpm / 1 s at 30 rpm; lag spread in ° mech):
+
+  | Detent | Noise | 1 rpm sd / stuck / lag | 30 rpm sd / stuck / lag |
+  |---|---|---|---|
+  | on | on | 689 % / 73 % / 7.6 | 108 % / 17 % / 7.2 |
+  | off | on | 101 % / 26 % / 1.2 | 6 % / 0 % / 0.5 |
+  | on | off | 660 % / 77 % / 7.3 | 106 % / 18 % / 6.1 |
+  | off | off | 0 | 0 |
+
+  The detent torque does it; the sense noise (through the speed estimate) is a floor of ≈ 1° mech at 1 rpm. The lag
+  spread matches the spring above: 13 mNm of detent over 0.15 Nm/rad ≈ 5° mech.
+- Expectation for P2: in the cascade P (K_pos) → PI the speed-PI integral of K_pos·e − ω adds K_i·K_pos·∫e: position
+  error integrated (type 2). At the 2·f_e detent frequency (0.37 Hz at 1 rpm) that term alone is 25 A/rad, ≈ 27× the v2
+  spring, so the 1 rpm stick-slip should go; at 30 rpm (11 Hz, near a 10 Hz position bandwidth) only ≈ 2.7× stiffer,
+  so 30 rpm may still need the detent feedforward (P4.2).

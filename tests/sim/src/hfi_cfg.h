@@ -27,6 +27,17 @@ static inline struct plant_params hfi_salient(void)
 	return p;
 }
 
+/* hfi_salient() with the measured detent torque (Z1.1 map; phases 0, not measured). */
+static inline struct plant_params hfi_detent(void)
+{
+	struct plant_params p = hfi_salient();
+
+	p.detent[0] = (struct plant_detent){.n = 2U, .t = FIT1036_DETENT2};
+	p.detent[1] = (struct plant_detent){.n = 4U, .t = FIT1036_DETENT4};
+	p.detent[2] = (struct plant_detent){.n = 24U, .t = FIT1036_COGGING24};
+	return p;
+}
+
 /* 1.5 V injection (binding default), blend 100..200 rad/s el, off above 300, 20 ms fade. */
 static inline struct foc_cycle_cfg hfi_cycle_cfg(void)
 {

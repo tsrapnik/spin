@@ -20,14 +20,15 @@ simulations in CI on `native_sim` with a plant that has detent torque.
 Scope: motors with `zero-speed = "hfi"`. Without saliency there is no angle at standstill, so the v1 align + I/f
 path gets no position mode (`-ENOTSUP`).
 
-Provisional acceptance (bench, against the AS5600; fixed in P1.1 from the sim results):
+Acceptance (bench against the AS5600, and the same in the sim; low-speed numbers set in P1.1 from the sim baseline,
+LOG.md P1.1):
 
 | Test | Target |
 |---|---|
 | Snap back | Hold position; turn the rotor by hand ¼ turn, 1 turn and 10 turns, each way, slowly and fast (into the back-EMF region); release: returns within the speed and acceleration limits to ±1° mech of the setpoint, no fault, no overshoot beyond 5° mech |
 | Repeatability | Commanded sequence 0 → +10 turns → 0 → −10 turns → 0, repeated 20 times (crosses the HF/EMF blend on every move). At each return to 0 the encoder reads the same place to ±1° mech, with no trend over the 20 cycles (sensorless position errors would accumulate as drift) |
 | Step / move | ±90° mech step: overshoot ≤ 10 %, settled within 0.1 s; profile following error ≤ 2° mech at 1 rpm |
-| Low speed | 1 rpm and 30 rpm in speed mode: no stick-slip; encoder speed sd over one turn ≤ 20 % of the reference at 30 rpm |
+| Low speed | 1 rpm and 30 rpm in speed mode: position lag behind the ideal ramp, peak to peak, ≤ 1° mech (v2 sim: 8.2 / 6.5°; floor from sense noise alone ≈ 1° at 1 rpm); never stuck at 1 rpm (v2 sim: below 20 % of the reference 75 % of the time) |
 | Budget | ISR < 50 % of the period (v2: 41 %); position loop in the 1 kHz thread |
 
 Expected accuracy floor: the HF angle error (−5…+8° el, repeatable per rotor position; −13…+10° el at full current,
@@ -47,7 +48,7 @@ The v1 and v2 decisions in [DESIGN.md](DESIGN.md) stay binding except where a ro
 | Speed mode on the position loop (supersedes v2 RUN speed loop for HFI motors; user yes 2026-12-01) | With `zero-speed = "hfi"` speed mode runs through the position loop too: the position reference integrates the ramped speed reference, and that speed is the feedforward. Fixes the creep at 1 rpm and the drift at 0 rpm with one controller. While the target is ≠ 0 the reference is dragged along at `speed-mode-lag-degrees` (default 30° mech) behind a stalled or held rotor, so a stall does not wind up a catch-up move. Once the ramped reference reaches a target of 0 the drive holds position like position mode (no drag: snap back) |
 | Mode switching | `motor_set_speed` → speed mode, `motor_set_position` → position mode, at any time in RUN; bumpless: the profile starts from the current reference position and speed |
 | Lock loss | Sensorless position is only as good as the PLL lock: a π slip of the HF estimate or a lost EMF lock moves the position by a multiple of 2π/(2p) without any signal, and the snap-back then goes to the wrong place. Hand-turning is the hardest case (fast reversals through the blend region) and gets its own sim and bench tests. Not detected in v3; stall/observer-loss detection stays in FEATURES |
-| Detent torque | The 2·f_e detent (≈ 8 mNm, LOG.md Z1.1) and friction are disturbances for the position loop. First without feedforward; the detent feedforward (FEATURES) is scheduled only if P4 misses the low-speed target |
+| Detent torque | The detent (8 mNm at 2·f_e, 5 mNm cogging, LOG.md Z1.1) causes the uneven low speed, not the noise or the HF angle (LOG.md, P1.1). The cascade's integrated position error should fix 1 rpm (≈ 27× stiffer at 0.37 Hz); at 30 rpm the detent is near the position bandwidth (≈ 2.7×), so the detent feedforward (FEATURES) may be needed: decided in P2.3 (sim) and P4.2 (bench) |
 | Simulation | Plant gets a detent torque T_det·sin(2θ + φ) (+ optional 264-per-turn cogging) and the measured friction, fitted to the Z1.1 map, so the sim shows the stick-slip of the speed-only loop before the fix. A "hand" in the sim: an external torque profile that drives the rotor N turns at a given speed against the controller, then lets go |
 | API (extends v1 "API") | `motor_set_position(dev, pos, speed_max)` (mechanical rad, rad/s; returns `-ENOTSUP` without HFI, `-EINVAL` non-finite); `motor_status` gets `position`, `position_ref`, `position_target`, `mode`. Shell `motor pos <deg> [rpm]`, position in `motor status` |
 
@@ -98,9 +99,10 @@ result here.
   position mode (snap back from any distance), IP check of the new parts (table above)
 
 ### P1 Plant and sim baseline (host)
-- [ ] P1.1 Plant: detent torque (2·f_e, amplitude and phase from the Z1.1 map) and optional slot cogging; plant tests.
+- [x] P1.1 Plant: detent torque (2·f_e, amplitude and phase from the Z1.1 map) and optional slot cogging; plant tests.
   Sim scenario that reproduces the v2 problems with the speed loop: drift after a load step at 0 rpm, stick-slip at
-  1 rpm (speed sd, stop-go count). Fix the acceptance numbers above from it
+  1 rpm (speed sd, stop-go count). Fix the acceptance numbers above from it: `plant_params.detent`, `plant.fric_w_eps`,
+  `plant.theta_m`, `tests/sim/src/test_low_speed.c` (LOG.md, P1.1)
 
 ### P2 Core (`lib/foc`, no Zephyr)
 - [ ] P2.1 `foc_cycle`: electrical turn counter of θ̂, `foc_status.turns`; reset on leaving STOP; unaffected by a flip

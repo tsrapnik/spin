@@ -118,7 +118,7 @@ $$
 \begin{aligned}
 \dot\lambda_d &= v_d - R\,i_d + \omega\,\lambda_q \\
 \dot\lambda_q &= v_q - R\,i_q - \omega\,\lambda_d \\
-J\,\dot\omega_m &= T_e - B\,\omega_m - T_c\,\mathrm{sgn}(\omega_m) - T_{load}, \qquad \omega = p\,\omega_m
+J\,\dot\omega_m &= T_e + T_{det}(\theta) - B\,\omega_m - T_c\,\mathrm{sgn}(\omega_m) - T_{load}, \qquad \omega = p\,\omega_m
 \end{aligned}
 $$
 
@@ -136,7 +136,8 @@ L_d0, L_q0, c and k describe the **saturation saliency** that the zero-speed met
 c ≠ 0; flux states keep them consistent. Both λ follow from one co-energy, so the mutual terms are equal
 (∂λ_d/∂i_q = ∂λ_q/∂i_d = −k·i_q) and T_e does no work over a closed current cycle.
 
-T_c is Coulomb friction (a passive load, sign smoothed in the sim), T_load an active torque. With the PWM off the
+T_c is Coulomb friction (a passive load, sign smoothed in the sim), T_load an active torque, T_det the detent
+(cogging) torque with zero current, Σ T_n·sin(nθ + φ_n) (FIT1036: 8 mNm at n = 2, 5 mNm at n = 24, from the encoder map). With the PWM off the
 sim holds the currents at 0 (valid while the line-to-line EMF stays below V_bus). The simulated power stage can add
 current-sense noise and ADC quantisation (seeded, off by default; the IHM16M1 values reproduce the bench's HF angle
 noise).
