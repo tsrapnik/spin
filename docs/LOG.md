@@ -994,3 +994,30 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   `ps timing` run (P4.1) covers it.
 - Side note: in the flip unit test (HF_LOCK, zero currents) the PLL moves 0.06 rad in the flip cycle itself; harmless
   (no current, the sequencer zeroes the position at RUN entry), not investigated.
+
+#### P2.2 sequencer position loop
+
+- 2026-12-01 (P2.2, core): `foc_seq` gains the position loop, active with `hfi` and `bw_pos_hz > 0` (0 keeps the v2
+  speed loop, so all v2 scenarios are unchanged). Reference as `struct foc_pos` (electrical turns + angle, origin =
+  the first status in RUN, i.e. after a flip at RUN entry); `foc_pos_add()`. Online trapezoid with a discrete braking
+  curve (moving at v then slowing by a·T per step covers v²/2a + v·T/2, so v_brake = √((aT/2)² + 2a|d|) − aT/2), the
+  landing step lands exactly (may slow by a little more than a·T), a 1e-6·(1 + |target|) deadband stops creep on
+  float residuals. Position controller v = v_profile + sign(e)·min(K|e|, √(2a|e|), v_lim), acceleration feedforward
+  J·a/K_t, speed-mode drag to `lag` while the target ≠ 0, no limit in position mode or when holding 0.
+  `foc_seq_set_position()`, `foc_seq_has_position()`. 8 unit tests (profile shape and timing for 5 distances,
+  retarget, error law up to 1000 turns, drag/hold, feedforward, bumpless switches, origin after RUN, refused
+  without the loop) and the non-finite set.
+- Closed-loop probes on the detent plant (scratch, not committed; 2 mA noise, i_max 0.8 A, K 10 Hz, speed 50 Hz):
+  - **Lock loss in moves.** 10-turn moves at 30 rad/s: when slowing through the blend region the rotor speed swings
+    ±10 rad/s (detent at 50–100 Hz against 6e-6 kg·m²), the angle estimate loses lock and the position runs away
+    (2700 rad estimated, rotor stopped). The v2 speed loop on the same profile reaches 34° el, the position loop
+    tips it over. Not the acceleration (100–500 rad/s² all fail). Lower gains (K 5 Hz: 26°; speed 25 Hz + K 5 Hz:
+    3.6°), higher blend speeds (×1.5: 7.5°) or **no speed average** (2.9–5.7°) keep lock. Cause: the 60° speed average
+    is capped at 128 cycles = 6.4 ms, so below ≈ 165 rad/s el the speed feedback is ≈ 3 ms late: ≈ 58° of phase at a
+    50 Hz speed crossover. A cap of 20 cycles (1 ms, temporary constant change) keeps lock (3.1°).
+  - **Low speed not better yet.** With the cap (or no average) the position loop gives 1 rpm / 30 rpm lag spreads of
+    5.7 / 4.7° mech (v2 baseline 8.2 / 6.5°, target 1°). Without noise and without detent it is exact (0.00°, also
+    with friction: no hunting); with noise but no detent 6.3° (v2 speed loop: 1.2°); with detent but no noise 5.7°.
+    So the position loop as tuned amplifies both the estimator noise and the detent at low speed; v2's speed-PI
+    integrator alone did better against noise. Open: loop analysis (noise path through the speed feedback and K,
+    gains vs the 1 kHz sampling), before the P2.3 scenarios.

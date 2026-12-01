@@ -250,4 +250,313 @@ ZTEST(foc_seq, test_fault_latches)
 	zassert_equal(s.faults, 0U);
 }
 
+/* Position loop: zero-speed start settings plus 10 Hz position bandwidth, 0.5 rad lag. */
+static struct foc_seq_cfg cfg_pos(void)
+{
+	struct foc_seq_cfg c = cfg;
+
+	c.hfi = 1U;
+	c.t_lock = 0.05f;
+	c.i_pol = 0.5f;
+	c.t_pol_ramp = 0.003f;
+	c.t_pol_meas = 0.005f;
+	c.bw_pos_hz = 10.0f;
+	c.lag = 0.5f;
+	return c;
+}
+
+/* Straight into RUN (the start states are tested above), origin at electrical turn t0. */
+static void enter_run(struct foc_seq *s, const struct foc_seq_cfg *c)
+{
+	foc_seq_init(s, c);
+	foc_seq_start(s, 0.0f);
+	s->state = FOC_STATE_RUN;
+	s->cmd = (struct foc_cmd){.state = FOC_STATE_RUN};
+}
+
+/* Status of a rotor at mechanical position x relative to an origin turn count t0. */
+static struct foc_status at(struct foc_pos origin, float x, float w)
+{
+	struct foc_pos p = foc_pos_add(origin, x * 11.0f);
+
+	return (struct foc_status){
+		.state = FOC_STATE_RUN, .turns = p.turns, .theta = p.theta, .omega_f = 11.0f * w};
+}
+
+/* A rotor that follows the reference exactly. */
+static struct foc_status follow_ref(const struct foc_seq *s)
+{
+	return at(s->origin, s->pos_ref, s->w_ref);
+}
+
+static const struct foc_pos origin0 = {.turns = 0xfffffff0U, .theta = 3.0f};
+
+/*
+ * Moves from rest: the reference lands on the target, keeps the speed and
+ * acceleration limits, never passes the target, takes the trapezoid's time.
+ */
+ZTEST(foc_seq, test_position_move_profile)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	const float targets[] = {62.83f, -62.83f, 0.01f, -1.0f, 3.0f};
+	const float v_move = 30.0f;
+
+	for (size_t n = 0; n < ARRAY_SIZE(targets); n++) {
+		struct foc_seq s;
+		struct foc_status st = at(origin0, 0.0f, 0.0f);
+		float x = targets[n];
+		int k_end = -1;
+
+		enter_run(&s, &c);
+		(void)foc_seq_step(&s, &st);
+		zassert_equal(s.origin_set, 1U);
+		zassert_true(foc_seq_set_position(&s, x, v_move));
+		for (int k = 0; k < 4000; k++) {
+			float w0 = s.w_ref;
+			float p0 = s.pos_ref;
+
+			st = follow_ref(&s);
+			(void)foc_seq_step(&s, &st);
+			zassert_true(fabsf(s.w_ref) <= v_move * 1.0001f, "n %zu: w %f", n,
+				     (double)s.w_ref);
+			/* The last step may slow down more to land exactly. */
+			zassert_true(fabsf(s.w_ref - w0) <= c.accel * c.ts * 1.001f ||
+					     fabsf(s.pos_ref - x) < 1e-4f,
+				     "n %zu k %d: dw %f", n, k, (double)(s.w_ref - w0));
+			/* Monotonic towards the target, never past it. */
+			zassert_true((s.pos_ref - p0) * x >= -1e-5f &&
+					     fabsf(s.pos_ref) <= fabsf(x) + 1e-4f,
+				     "n %zu k %d: %f", n, k, (double)s.pos_ref);
+			if (k_end < 0 && s.w_ref == 0.0f && fabsf(s.pos_ref - x) < 1e-4f) {
+				k_end = k + 1;
+			}
+		}
+		zassert_within(s.pos_ref, x, 1e-4f * (1.0f + fabsf(x)), "n %zu: %f", n,
+			       (double)s.pos_ref);
+		zassert_equal(s.w_ref, 0.0f, "n %zu: w %e d %e", n, (double)s.w_ref,
+			      (double)(s.pos_ref - x));
+
+		/* Trapezoid (or triangle) time, within two steps plus rounding. */
+		float a = c.accel, d = fabsf(x);
+		float t = (d > v_move * v_move / a) ? d / v_move + v_move / a : 2.0f * sqrtf(d / a);
+
+		zassert_true(fabsf((float)k_end * c.ts - t) < 0.003f + 0.01f * t,
+			     "n %zu: %d steps, expected %f s", n, k_end, (double)t);
+	}
+}
+
+/* A new target mid-move, behind the reference: slows at the limit, reverses, lands. */
+ZTEST(foc_seq, test_position_retarget)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+	struct foc_status st = at(origin0, 0.0f, 0.0f);
+
+	enter_run(&s, &c);
+	(void)foc_seq_step(&s, &st);
+	zassert_true(foc_seq_set_position(&s, 100.0f, 50.0f));
+	for (int k = 0; k < 300; k++) {
+		st = follow_ref(&s);
+		(void)foc_seq_step(&s, &st);
+	}
+	zassert_within(s.w_ref, 50.0f, 1e-3f);
+	zassert_true(foc_seq_set_position(&s, -1.0f, 0.0f), "w 0: w_max");
+	zassert_equal(s.w_move, c.w_max);
+	for (int k = 0; k < 3000; k++) {
+		float w0 = s.w_ref;
+
+		st = follow_ref(&s);
+		(void)foc_seq_step(&s, &st);
+		zassert_true(fabsf(s.w_ref - w0) <= c.accel * c.ts * 1.001f ||
+				     fabsf(s.pos_ref + 1.0f) < 1e-4f,
+			     "k %d", k);
+	}
+	zassert_within(s.pos_ref, -1.0f, 1e-4f);
+	zassert_equal(s.w_ref, 0.0f);
+}
+
+/*
+ * Holding: the speed setpoint from a position error is K e near the
+ * target, the braking curve further out, the move's speed limit far away;
+ * any distance, also many turns, both ways.
+ */
+ZTEST(foc_seq, test_position_error_law)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	const float k = FOC_2PI_F * c.bw_pos_hz;
+	const float errs[] = {0.01f, 0.1f, 1.0f, 30.0f, 6283.0f};
+
+	for (size_t n = 0; n < ARRAY_SIZE(errs); n++) {
+		for (int dir = -1; dir <= 1; dir += 2) {
+			struct foc_seq s;
+			struct foc_status st = at(origin0, 0.0f, 0.0f);
+			float e = (float)dir * errs[n];
+
+			enter_run(&s, &c);
+			(void)foc_seq_step(&s, &st);
+			zassert_true(foc_seq_set_position(&s, 0.0f, 20.0f));
+			/* The rotor pushed away by e: the reference stays at 0. */
+			st = at(origin0, -e, 0.0f);
+			(void)foc_seq_step(&s, &st);
+
+			float ae = fabsf(e);
+			float want = fminf(fminf(k * ae, sqrtf(2.0f * c.accel * ae)), 20.0f);
+
+			zassert_within(s.pos_ref, 0.0f, 1e-6f);
+			zassert_within(s.pos, -e, 1e-4f * ae, "pos %f", (double)s.pos);
+			zassert_within(s.w_cmd, (float)dir * want, 1e-3f * want + 1e-4f,
+				       "e %f: w_cmd %f want %f", (double)e, (double)s.w_cmd,
+				       (double)want);
+			/* The PI drives towards the reference. */
+			zassert_true(s.cmd.i_ref.q * (float)dir > 0.0f, "iq %f",
+				     (double)s.cmd.i_ref.q);
+		}
+	}
+}
+
+/*
+ * Speed mode: the reference integrates the ramped speed. A stalled rotor
+ * drags it (error at most lag) while the target is not 0; holding 0, the
+ * error is not limited.
+ */
+ZTEST(foc_seq, test_speed_mode_drag_and_hold)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+	struct foc_status st = at(origin0, 0.0f, 0.0f);
+
+	enter_run(&s, &c);
+	(void)foc_seq_step(&s, &st);
+	foc_seq_set_speed(&s, 5.0f);
+	for (int k = 0; k < 1000; k++) {
+		st = follow_ref(&s);
+		(void)foc_seq_step(&s, &st);
+	}
+	/* 10 ms ramp to 5 rad/s, then 0.99 s at 5: 4.975 rad. */
+	zassert_within(s.pos_ref, 4.975f, 0.006f, "%f", (double)s.pos_ref);
+
+	/* Stall: the rotor stays at 5 rad. */
+	float stall = s.pos_ref;
+
+	for (int k = 0; k < 1000; k++) {
+		st = at(s.origin, stall, 0.0f);
+		(void)foc_seq_step(&s, &st);
+		zassert_true(s.pos_ref - s.pos <= c.lag + 1e-4f, "k %d: %f", k,
+			     (double)(s.pos_ref - s.pos));
+	}
+	zassert_within(s.pos_ref - stall, c.lag, 1e-4f);
+
+	/* Target 0: the reference ramps to rest and holds; pushing the rotor back is not dragged.
+	 */
+	foc_seq_set_speed(&s, 0.0f);
+	for (int k = 0; k < 100; k++) {
+		st = at(s.origin, stall, 0.0f);
+		(void)foc_seq_step(&s, &st);
+	}
+	zassert_equal(s.w_ref, 0.0f);
+
+	float hold = s.pos_ref;
+
+	st = at(s.origin, stall - 20.0f, 0.0f);
+	(void)foc_seq_step(&s, &st);
+	zassert_equal(s.pos_ref, hold);
+	zassert_within(s.w_cmd, c.w_max, 1e-3f, "full speed back: %f", (double)s.w_cmd);
+}
+
+/* Acceleration feedforward J a / K_t while the profile accelerates. */
+ZTEST(foc_seq, test_position_feedforward)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+	struct foc_status st = at(origin0, 0.0f, 0.0f);
+	float kt = foc_torque_constant(c.psi, c.pole_pairs);
+
+	enter_run(&s, &c);
+	(void)foc_seq_step(&s, &st);
+	zassert_true(foc_seq_set_position(&s, -50.0f, 30.0f));
+	st = follow_ref(&s);
+	(void)foc_seq_step(&s, &st);
+	zassert_within(s.i_ff, -c.j * c.accel / kt, 1e-6f, "%f", (double)s.i_ff);
+	for (int k = 0; k < 200; k++) {
+		st = follow_ref(&s);
+		(void)foc_seq_step(&s, &st);
+	}
+	zassert_equal(s.i_ff, 0.0f, "cruising");
+}
+
+/* Speed -> position -> speed without a jump in the reference speed or position. */
+ZTEST(foc_seq, test_mode_switch_bumpless)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+	struct foc_status st = at(origin0, 0.0f, 0.0f);
+
+	enter_run(&s, &c);
+	(void)foc_seq_step(&s, &st);
+	foc_seq_set_speed(&s, -40.0f);
+	for (int k = 0; k < 3000; k++) {
+		float w0 = s.w_ref, p0 = s.pos_ref;
+
+		if (k == 500) {
+			/* Ahead of the motion: reverse. */
+			zassert_true(foc_seq_set_position(&s, 0.0f, 60.0f));
+		}
+		if (k == 1500) {
+			foc_seq_set_speed(&s, 10.0f);
+		}
+		st = follow_ref(&s);
+		(void)foc_seq_step(&s, &st);
+		/* The landing step may slow by a little more than the limit. */
+		zassert_true(fabsf(s.w_ref - w0) <= c.accel * c.ts * 1.001f + 1e-4f ||
+				     (s.w_ref == 0.0f && fabsf(s.pos_ref) < 1e-3f) ||
+				     fabsf(s.pos_ref) < 1e-4f,
+			     "k %d: w %f -> %f, pos %f", k, (double)w0, (double)s.w_ref,
+			     (double)s.pos_ref);
+		zassert_true(fabsf(s.pos_ref - p0) <= c.w_max * c.ts * 1.001f, "k %d", k);
+	}
+	zassert_equal(s.mode, FOC_SEQ_SPEED);
+	zassert_within(s.w_ref, 10.0f, 1e-4f);
+}
+
+/* Origin only once the controller reports RUN (after a flip at RUN entry). */
+ZTEST(foc_seq, test_position_origin_waits_for_run)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+	struct foc_status st = at(origin0, 0.0f, 0.0f);
+
+	enter_run(&s, &c);
+	st.state = FOC_STATE_POLARITY;
+	(void)foc_seq_step(&s, &st);
+	zassert_equal(s.origin_set, 0U);
+	zassert_equal(s.cmd.i_ref.q, 0.0f);
+	st = at(origin0, 0.3f, 0.0f);
+	(void)foc_seq_step(&s, &st);
+	zassert_equal(s.origin_set, 1U);
+	zassert_equal(s.pos, 0.0f);
+}
+
+/* Without the position loop (v1 start, or bw_pos_hz 0) position mode is refused. */
+ZTEST(foc_seq, test_position_not_available)
+{
+	struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+
+	c.bw_pos_hz = 0.0f;
+	foc_seq_init(&s, &c);
+	zassert_false(foc_seq_has_position(&s));
+	zassert_false(foc_seq_set_position(&s, 1.0f, 1.0f));
+	c = cfg_pos();
+	c.hfi = 0U;
+	foc_seq_init(&s, &c);
+	zassert_false(foc_seq_set_position(&s, 1.0f, 1.0f));
+	zassert_equal(s.mode, FOC_SEQ_SPEED);
+	c = cfg_pos();
+	foc_seq_init(&s, &c);
+	zassert_false(foc_seq_set_position(&s, NAN, 1.0f));
+	zassert_true(foc_seq_set_position(&s, INFINITY, 1e9f));
+	zassert_equal(s.pos_target, FOC_SEQ_POS_MAX);
+	zassert_equal(s.w_move, c.w_max);
+}
+
 ZTEST_SUITE(foc_seq, NULL, NULL, NULL, NULL, NULL);

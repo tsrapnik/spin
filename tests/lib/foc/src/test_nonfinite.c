@@ -1029,7 +1029,8 @@ static const size_t seq_fields[] = {
 	offsetof(struct foc_seq_cfg, w_handover), offsetof(struct foc_seq_cfg, accel),
 	offsetof(struct foc_seq_cfg, w_max),      offsetof(struct foc_seq_cfg, t_lock),
 	offsetof(struct foc_seq_cfg, i_pol),      offsetof(struct foc_seq_cfg, t_pol_ramp),
-	offsetof(struct foc_seq_cfg, t_pol_meas),
+	offsetof(struct foc_seq_cfg, t_pol_meas), offsetof(struct foc_seq_cfg, bw_pos_hz),
+	offsetof(struct foc_seq_cfg, lag),
 };
 
 /* Zero-speed start: HF_LOCK 20 ms, POLARITY 4 x 10 ms. */
@@ -1142,6 +1143,80 @@ ZTEST(foc_nonfinite, test_seq_step)
 			seq_drive(&s, st, "hfi status", (double)x);
 			zassert_true(isfinite(s.pol_ratio) && isfinite(s.par_ref), "x %e k %d",
 				     (double)x, k);
+		}
+	}
+}
+
+/* Position-loop state after a step: everything finite, the reference angle wrapped. */
+static bool seq_pos_ok(const struct foc_seq *s)
+{
+	return cmd_ok(&s->cmd) && isfinite(s->w_ref) && isfinite(s->speed.integ) &&
+	       isfinite(s->pos) && isfinite(s->pos_ref) && isfinite(s->w_cmd) &&
+	       isfinite(s->i_ff) && in_range(s->ref.theta, -FOC_PI_F, FOC_PI_F) &&
+	       in_range(s->origin.theta, -FOC_PI_F, FOC_PI_F) && isfinite(s->pos_target) &&
+	       isfinite(s->w_move);
+}
+
+/* RUN with the position loop: n steps on status st, both modes. */
+static void seq_pos_drive(struct foc_seq *s, struct foc_status st, const char *what, double x)
+{
+	s->state = FOC_STATE_RUN;
+	s->run = 1U;
+	st.state = FOC_STATE_RUN;
+	for (int k = 0; k < 60; k++) {
+		if (k == 20) {
+			(void)foc_seq_set_position(s, 3.0f, 10.0f);
+		}
+		if (k == 40) {
+			foc_seq_set_speed(s, -5.0f);
+		}
+		(void)foc_seq_step(s, &st);
+		zassert_true(seq_pos_ok(s), "%s %e step %d", what, x, k);
+		st.turns += 3U;
+	}
+}
+
+/* Position loop: bad settings, set_position arguments and status fields, alone and together. */
+ZTEST(foc_nonfinite, test_seq_position)
+{
+	struct foc_seq_cfg pc = seq_cfg_hfi();
+
+	pc.bw_pos_hz = 10.0f;
+	pc.lag = 0.5f;
+	for (size_t i = 0; i < N_BAD; i++) {
+		float x = bad[i];
+		struct foc_seq s;
+
+		for (size_t k = 0; k <= ARRAY_SIZE(seq_fields); k++) {
+			struct foc_seq_cfg cfg = pc;
+
+			for (size_t n = 0; n < ARRAY_SIZE(seq_fields); n++) {
+				if (n == k || k == ARRAY_SIZE(seq_fields)) {
+					set_field(&cfg, seq_fields[n], x);
+				}
+			}
+			foc_seq_init(&s, &cfg);
+			zassert_true(isfinite(s.k_pos) && isfinite(s.k_ff) && isfinite(s.lag));
+			seq_pos_drive(&s, (struct foc_status){.theta = 1.0f, .omega_f = 30.0f},
+				      "field", (double)k);
+		}
+		for (int k = 0; k <= 2; k++) {
+			foc_seq_init(&s, &pc);
+			(void)foc_seq_set_position(&s, (k == 0 || k == 2) ? x : 1.0f,
+						   (k == 1 || k == 2) ? x : 5.0f);
+			zassert_true(seq_pos_ok(&s) && in_range(s.w_move, 0.0f, pc.w_max),
+				     "set_position x %e k %d", (double)x, k);
+			seq_pos_drive(&s, (struct foc_status){.theta = 1.0f}, "set_position",
+				      (double)x);
+		}
+		for (int k = 0; k <= 2; k++) {
+			struct foc_status st = {
+				.theta = (k == 0 || k == 2) ? x : 1.0f,
+				.omega_f = (k == 1 || k == 2) ? x : 30.0f,
+			};
+
+			foc_seq_init(&s, &pc);
+			seq_pos_drive(&s, st, "status", (double)x);
 		}
 	}
 }

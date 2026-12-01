@@ -39,6 +39,12 @@ void foc_seq_init(struct foc_seq *s, const struct foc_seq_cfg *cfg)
 	s->dir = 1.0f;
 	s->state = FOC_STATE_STOP;
 	s->cmd.state = FOC_STATE_STOP;
+	s->k_pos = (s->hfi != 0U) ? nonneg(FOC_2PI_F * nonneg(cfg->bw_pos_hz)) : 0.0f;
+	s->lag = nonneg(cfg->lag);
+	/* kt = 0 gives +Inf or NaN here: no feedforward. */
+	s->k_ff = nonneg(nonneg(cfg->j) / kt);
+	s->mode = FOC_SEQ_SPEED;
+	s->w_move = s->w_max;
 }
 
 /*
@@ -61,11 +67,120 @@ void foc_seq_start(struct foc_seq *s, float w)
 	s->dir = (w < 0.0f) ? -1.0f : 1.0f;
 	s->target = clamp_target(s, w);
 	s->run = 1U;
+	s->mode = FOC_SEQ_SPEED;
+	s->origin_set = 0U;
 }
 
 void foc_seq_set_speed(struct foc_seq *s, float w)
 {
 	s->target = clamp_target(s, w);
+	s->mode = FOC_SEQ_SPEED;
+}
+
+bool foc_seq_set_position(struct foc_seq *s, float pos, float w)
+{
+	if (!foc_seq_has_position(s) || isnan(pos)) {
+		return false;
+	}
+	s->pos_target = foc_clampf(pos, -FOC_SEQ_POS_MAX, FOC_SEQ_POS_MAX);
+	/* +Inf fails the second test too: w_max. */
+	s->w_move = (w > 0.0f && w <= FLT_MAX) ? fminf(w, s->w_max) : s->w_max;
+	s->mode = FOC_SEQ_POSITION;
+	return true;
+}
+
+/*
+ * Next profile speed towards a stop at distance d (rad), from speed v.
+ * Braking curve for discrete steps: moving at v and then slowing by a ts per
+ * step covers v^2 / (2 a) + v ts / 2, so the fastest speed that can still
+ * stop within |d| is the positive root of v^2 + a ts v - 2 a |d| = 0. Speed
+ * limit v_max, acceleration limit a; the step that would pass the target
+ * lands on it (and may slow by a little more than a ts). Within eps of the
+ * target and slow enough to stop: stop (no creep on float residuals).
+ */
+static float profile(float v, float d, float v_max, float a, float ts, float eps)
+{
+	float h = 0.5f * a * ts;
+	float vb = sqrtf(h * h + 2.0f * a * fabsf(d)) - h;
+	float dv = a * ts;
+
+	if (fabsf(d) <= eps && fabsf(v) <= dv) {
+		return 0.0f;
+	}
+
+	float vn = foc_clampf(copysignf(fminf(v_max, vb), d), v - dv, v + dv);
+
+	if (vn * d > 0.0f && fabsf(vn) * ts >= fabsf(d)) {
+		vn = d / ts;
+	}
+	return vn;
+}
+
+/*
+ * RUN with the position loop (docs/PLAN.md v3): profile -> reference
+ * position -> square-root position controller + profile speed -> speed PI
+ * + acceleration feedforward -> i_q.
+ */
+static void run_position(struct foc_seq *s, const struct foc_status *st)
+{
+	struct foc_cmd *c = &s->cmd;
+	float pp = fmaxf(s->pp, 1.0f);
+	struct foc_pos fb = {.turns = st->turns, .theta = foc_wrap_pi(st->theta)};
+
+	c->i_ref.d = 0.0f;
+	if (s->origin_set == 0U) {
+		/* Wait for the controller in RUN: a flip sent at RUN entry is then applied. */
+		if (st->state != FOC_STATE_RUN) {
+			c->i_ref.q = 0.0f;
+			return;
+		}
+		s->origin = fb;
+		s->ref = fb;
+		s->origin_set = 1U;
+	}
+
+	float ts = s->ts;
+	float w_old = s->w_ref;
+
+	if (s->mode == FOC_SEQ_POSITION) {
+		float d = s->pos_target - foc_pos_sub(s->ref, s->origin) / pp;
+
+		/* Resolution of the target and of the reference (a few float ulps). */
+		float eps = 1e-6f * (1.0f + fabsf(s->pos_target));
+
+		s->w_ref =
+			profile(s->w_ref, foc_sanitizef(d, FLT_MAX), s->w_move, s->accel, ts, eps);
+	} else {
+		float step = s->accel * ts;
+
+		s->w_ref += foc_clampf(s->target - s->w_ref, -step, step);
+	}
+	s->w_ref = foc_sanitizef(s->w_ref, s->w_max);
+	s->ref = foc_pos_add(s->ref, pp * s->w_ref * ts);
+
+	float e = foc_sanitizef(foc_pos_sub(s->ref, fb) / pp, FOC_SEQ_POS_MAX);
+	bool hold = s->mode == FOC_SEQ_POSITION || (s->target == 0.0f && s->w_ref == 0.0f);
+
+	if (!hold && fabsf(e) > s->lag) {
+		/* Drag the reference: a stalled rotor gets no catch-up move later. */
+		e = copysignf(s->lag, e);
+		s->ref = foc_pos_add(fb, pp * e);
+	}
+
+	float v_lim = (s->mode == FOC_SEQ_POSITION) ? s->w_move : s->w_max;
+	float ae = fabsf(e);
+	float corr = fminf(fminf(s->k_pos * ae, sqrtf(2.0f * s->accel * ae)), v_lim);
+	float v = foc_clampf(s->w_ref + copysignf(corr, e), -s->w_max, s->w_max);
+	float i_ff = (ts > 0.0f) ? s->k_ff * (s->w_ref - w_old) / ts : 0.0f;
+
+	s->w_cmd = v;
+	s->i_ff = foc_sanitizef(i_ff, s->i_max);
+	c->i_ref.q = foc_clampf(foc_pi_step(&s->speed, v - st->omega_f / pp, -s->i_max - s->i_ff,
+					    s->i_max - s->i_ff) +
+					s->i_ff,
+				-s->i_max, s->i_max);
+	s->pos = foc_sanitizef(foc_pos_sub(fb, s->origin) / pp, FLT_MAX);
+	s->pos_ref = foc_sanitizef(foc_pos_sub(s->ref, s->origin) / pp, FLT_MAX);
 }
 
 static void enter(struct foc_seq *s, enum foc_state st)
@@ -152,6 +267,7 @@ static void polarity_step(struct foc_seq *s, const struct foc_status *st)
 		}
 		foc_pi_reset(&s->speed, 0.0f);
 		s->w_ref = 0.0f;
+		s->origin_set = 0U;
 		enter(s, FOC_STATE_RUN);
 		*c = (struct foc_cmd){.state = FOC_STATE_RUN, .flip = s->flip};
 	}
@@ -238,6 +354,11 @@ const struct foc_cmd *foc_seq_step(struct foc_seq *s, const struct foc_status *s
 		}
 		break;
 	case FOC_STATE_RUN: {
+		if (foc_seq_has_position(s)) {
+			run_position(s, st);
+			break;
+		}
+
 		float step = s->accel * s->ts;
 
 		s->w_ref += foc_clampf(s->target - s->w_ref, -step, step);

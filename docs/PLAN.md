@@ -109,11 +109,17 @@ result here.
   (zeroed at RUN entry in the sequencer). Unit tests incl. `test_nonfinite.c`; ISR cost measured in the scratch
   benchmark (LOG.md, Z5.3): `foc_status.turns`, `foc_pos_diff()`; cost from the disassembly ≈ 1 % of
   `foc_cycle_step`, on-target timing in P4.1 (LOG.md, P2.1)
-- [ ] P2.2 `foc_seq`: position reference state (turns + angle), online trapezoid profile, square-root position
+- [x] P2.2 `foc_seq`: position reference state (turns + angle), online trapezoid profile, square-root position
   controller with speed and acceleration feedforward, speed mode on the position loop (drag at a target ≠ 0, hold at
   0), mode switching. New `foc_seq_cfg` fields (position bandwidth, speed-mode lag, J/K_t for the feedforward). Unit
   tests: profile shape (reaches the target, no overshoot of the reference, limits kept, retarget mid-move both ways),
-  return from errors of many turns within the limits, bumpless switches, non-finite inputs
+  return from errors of many turns within the limits, bumpless switches, non-finite inputs. Core and unit tests done
+  (off by default); closed-loop probes: lock loss in moves from the speed-average delay, low speed not yet better
+  than v2: loop analysis and tuning in P2.2b (LOG.md, P2.2)
+- [ ] P2.2b Loop analysis and tuning: speed feedback for the position loop with a short delay (candidate: the position
+  difference over each 1 ms step, an exact average), noise path from the estimator through K and the speed PI, gains
+  vs the 1 kHz sampling; keep lock in moves through the blend region with the detent plant; low-speed lag spread
+  towards the 1° target. The v2 speed loop stays unchanged
 - [ ] P2.3 Sim scenarios (`tests/sim/src/test_position.c`, salient plant with detent, noise on): moves of ±90° and
   ±10 turns through the blend region; the 20-cycle repeatability sequence; hold against load steps; the sim "hand"
   turning the rotor ¼, 1 and 10 turns slow and fast, release, back to the setpoint; 1 and 30 rpm in speed mode;

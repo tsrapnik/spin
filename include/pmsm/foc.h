@@ -37,6 +37,7 @@
 
 #include <float.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -125,6 +126,21 @@ FOC_INLINE float foc_pos_diff(uint32_t turns_a, float theta_a, uint32_t turns_b,
 }
 
 /**
+ * \brief Unwrapped angle as whole turns (modulo 2^32) plus an angle in
+ *        [-pi, pi], rad: no float ever holds a large absolute angle.
+ */
+struct foc_pos {
+	uint32_t turns;
+	float theta;
+};
+
+/** \brief a - b, see foc_pos_diff(). */
+FOC_INLINE float foc_pos_sub(struct foc_pos a, struct foc_pos b)
+{
+	return foc_pos_diff(a.turns, a.theta, b.turns, b.theta);
+}
+
+/**
  * \brief Wrap an angle to [-pi, pi].
  *
  * The error grows with |x| / 2pi (about 1e-6 rad per turn removed), so this
@@ -137,6 +153,27 @@ FOC_INLINE float foc_wrap_pi(float x)
 	float r = x - FOC_2PI_F * roundf(x * FOC_INV_2PI_F);
 
 	return foc_sanitizef(r, FOC_PI_F);
+}
+
+/** \brief Largest angle foc_pos_add() adds in one call, rad (2^24 turns). */
+#define FOC_POS_ADD_MAX 1.0e8f
+
+/**
+ * \brief Unwrapped angle \p p plus \p d, rad.
+ *
+ * \p d is clamped to +-#FOC_POS_ADD_MAX, NaN counts as 0; \p p.theta is
+ * wrapped first (NaN as 0). The result's angle is in [-pi, pi], its
+ * resolution that of a float of the size of \p d.
+ */
+FOC_INLINE struct foc_pos foc_pos_add(struct foc_pos p, float d)
+{
+	float x = foc_wrap_pi(p.theta) + foc_sanitizef(d, FOC_POS_ADD_MAX);
+	float n = roundf(x * FOC_INV_2PI_F);
+
+	/* |n| <= 2^24: exact in float and in int32. */
+	p.turns += (uint32_t)(int32_t)n;
+	p.theta = foc_wrap_pi(x - n * FOC_2PI_F);
+	return p;
 }
 
 /**
@@ -1185,7 +1222,35 @@ struct foc_seq_cfg {
 	float t_pol_ramp; /**< Bias ramp time (up and down each), s. */
 	float t_pol_meas; /**< Each measurement window, s. */
 			  /** \} */
+	/**
+	 * \name Position loop (hfi = 1 only; docs/PLAN.md v3)
+	 *
+	 * bw_pos_hz > 0: RUN closes a position loop around the speed PI. The
+	 * position reference (turns + angle, 0 where RUN began) follows an
+	 * online trapezoid (speed and acceleration limited) to the target of
+	 * foc_seq_set_position(), or integrates the ramped speed reference in
+	 * speed mode. Speed reference to the PI = profile speed + sign(e)
+	 * min(K e, sqrt(2 accel |e|), v_lim) for the position error e, K =
+	 * 2 pi bw_pos_hz; i_q gets the acceleration feedforward J a / K_t. A
+	 * position error is never limited in position mode or while holding a
+	 * speed target of 0 (the rotor returns from any distance); with a
+	 * speed target != 0 the reference is dragged to within \p lag of the
+	 * rotor (no catch-up after a stall). bw_pos_hz = 0: the v2 speed loop.
+	 * \{
+	 */
+	float bw_pos_hz; /**< Position-loop gain K / 2 pi, Hz; 0: off. */
+	float lag;       /**< Speed mode: largest position error, rad mechanical. */
+			 /** \} */
 };
+
+/** \brief What RUN follows (position loop on, see foc_seq_cfg.bw_pos_hz). */
+enum foc_seq_mode {
+	FOC_SEQ_SPEED,    /**< foc_seq_set_speed(): ramped speed, position integrated. */
+	FOC_SEQ_POSITION, /**< foc_seq_set_position(): trapezoid to a position. */
+};
+
+/** \brief Largest |target| of foc_seq_set_position(), rad mechanical (~16000 turns). */
+#define FOC_SEQ_POS_MAX 1.0e5f
 
 /**
  * \brief Smallest polarity contrast |ratio - 1| accepted; below it the
@@ -1212,6 +1277,20 @@ struct foc_seq {
 	float t;             /**< Time in the current state, s. */
 	unsigned char run;   /**< Start requested and no stop since. */
 	struct foc_cmd cmd;  /**< Last command written. */
+	/* Position loop (k_pos > 0). Positions in rad mechanical, 0 at RUN entry. */
+	float k_pos;              /**< Position gain, 1/s; 0: off. */
+	float lag;                /**< Speed-mode drag distance, rad mechanical. */
+	float k_ff;               /**< J / K_t: A per rad/s^2 of acceleration. */
+	enum foc_seq_mode mode;   /**< What RUN follows. */
+	float pos_target;         /**< Position mode: target. */
+	float w_move;             /**< Position mode: speed limit of the move, rad/s. */
+	unsigned char origin_set; /**< RUN has seen the controller in RUN: origin valid. */
+	struct foc_pos origin;    /**< Electrical angle at position 0. */
+	struct foc_pos ref;       /**< Position reference, electrical. */
+	float pos;                /**< Measured position at the last step. */
+	float pos_ref;            /**< Position reference at the last step. */
+	float i_ff;               /**< Acceleration feedforward of the last step, A. */
+	float w_cmd;              /**< Speed setpoint to the speed PI at the last step, rad/s. */
 };
 
 /**
@@ -1230,8 +1309,32 @@ void foc_seq_init(struct foc_seq *s, const struct foc_seq_cfg *cfg);
  */
 void foc_seq_start(struct foc_seq *s, float w);
 
-/** \brief Change the target speed; see struct foc_seq_cfg for the clamping. */
+/**
+ * \brief Change the target speed; see struct foc_seq_cfg for the clamping.
+ *        With the position loop: speed mode, continuing from the present
+ *        reference speed.
+ */
 void foc_seq_set_speed(struct foc_seq *s, float w);
+
+/**
+ * \brief Position mode: move to \p pos (rad mechanical, 0 where RUN began)
+ *        at up to \p w (rad/s; <= 0 or NaN: w_max, at most w_max).
+ *
+ * Only with the position loop (foc_seq_cfg.hfi and bw_pos_hz); ignored
+ * otherwise, and for a NaN \p pos. \p pos is clamped to
+ * +-#FOC_SEQ_POS_MAX. Before RUN the target is kept and applies from RUN
+ * entry. The profile continues from the present reference position and
+ * speed (no jump).
+ *
+ * \return true if accepted.
+ */
+bool foc_seq_set_position(struct foc_seq *s, float pos, float w);
+
+/** \brief Whether foc_seq_set_position() is available. */
+FOC_INLINE bool foc_seq_has_position(const struct foc_seq *s)
+{
+	return s->hfi != 0U && s->k_pos > 0.0f;
+}
 
 /** \brief Request a stop; also clears a FAULT. Takes effect at the next step. */
 FOC_INLINE void foc_seq_stop(struct foc_seq *s)
