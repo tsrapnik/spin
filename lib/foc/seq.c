@@ -90,7 +90,7 @@ static void fail(struct foc_seq *s, unsigned int bits)
 }
 
 /*
- * Polarity test, one-sided (docs/PLAN.md, Polarity): window 1 at i_d = 0,
+ * Polarity test, one-sided (docs/DESIGN.md, v2 Polarity): window 1 at i_d = 0,
  * ramp up, window 2 at +i_pol, ramp down, decide, flip if the bias raised
  * the incremental inductance (the PLL sits on -d), then RUN from 0.
  *

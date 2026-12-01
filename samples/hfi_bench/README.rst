@@ -3,7 +3,7 @@
 HFI bench
 #########
 
-Bench sample for the v2 measurements (``docs/PLAN.md``, Z1): the AS5600 on
+Bench sample for the v2 measurements (``docs/LOG.md``, Z1–Z5): the AS5600 on
 the DFRobot FIT1036 as the reference encoder (I2C1, PB6/PB7, 400 kHz), and a
 fixed-angle current hold on the X-NUCLEO-IHM16M1. No ``pmsm,motor`` device:
 the sample registers its own power-stage callback. ``nucleo_c542rc`` only.

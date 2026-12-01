@@ -176,7 +176,8 @@ properties:
       motor with saliency (geometric or saturation, |k_s| >= 1 %):
       d-inductance-nano-henries and q-inductance-nano-henries. Fades over to
       the observer between hfi-blend-low-rpm and hfi-blend-high-rpm. See
-      docs/PLAN.md (v2) and docs/BRINGUP.md for measuring the inductances.
+      README.md ("Zero speed: HF injection"), docs/DESIGN.md (v2) and
+      docs/BRINGUP.md (stage 12) for measuring the inductances.
 
   d-inductance-nano-henries:
     type: int

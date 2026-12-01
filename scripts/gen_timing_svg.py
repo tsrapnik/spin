@@ -5,7 +5,6 @@
 """
 import sys
 
-OUT = sys.argv[1]
 X0, TS = 100.0, 190.0
 P = [X0 + i * TS for i in range(4)]          # peaks: sample instants k-1, k, k+1, k+2
 V = [p + TS / 2 for p in P[:3]]              # valleys: centre of the high-side pulse
@@ -201,5 +200,7 @@ def build(half):
     return "\n".join(o) + "\n"
 
 
-open(f"{OUT}/timing.svg", "w").write(build(False))
-open(f"{OUT}/timing-half.svg", "w").write(build(True))
+if __name__ == "__main__":
+    OUT = sys.argv[1]
+    open(f"{OUT}/timing.svg", "w").write(build(False))
+    open(f"{OUT}/timing-half.svg", "w").write(build(True))

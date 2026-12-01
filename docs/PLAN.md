@@ -162,10 +162,13 @@ Patents dates are estimates.
   Z5.3 timing and V_h)
 
 ### Z6 Docs
-- [ ] Z6.1 README (HFI section + diagram of the injection/sampling timing, start states; the physics of **saturation
+- [x] Z6.1 README (HFI section + diagram of the injection/sampling timing, start states; the physics of **saturation
   saliency**: incremental vs apparent inductance, why a round SPMSM rotor is salient for HF, polarity from the ±i_d
   asymmetry, cross-saturation; derivation of the square-wave response and ε, from LOG.md, Z1.2 HF response),
-  integration guide properties, BRINGUP stage, DESIGN.md gets the v2 decisions, FEATURES cleaned up
+  integration guide properties, BRINGUP stage, DESIGN.md gets the v2 decisions, FEATURES cleaned up: README "Zero speed: HF injection" (physics, `docs/img/hfi-timing.svg` from
+  `scripts/gen_hfi_svg.py`, derivation, start/blend), both start paths in the state diagram, HFI properties and
+  `CONFIG_PMSM_RAM_TEXT` in the integration guide; DESIGN.md v2 goal, decisions, rejected alternatives and the IP
+  table; BRINGUP stage 14 + checklist rows 11–14; FEATURES and CHANGELOG (LOG.md, Z6.1 docs)
 
 ## Verification
 

@@ -1,12 +1,12 @@
-# Feature backlog (not in v1)
+# Feature backlog
 
 Candidates that would improve the library. Move an item into `docs/PLAN.md` when scheduled.
 
 ## Deferred from v1 scope
 - Auto-restart after fault (configurable retries/back-off)
 - Stall / observer-loss detection (inputs exist: `foc_pll.err`, `foc_pll.f_err`, `|ê|` vs ψ·ω̂)
-- Sensorless reversal through zero speed for motors **without** saliency (HFI motors: PLAN v2): I/f through zero with a
-  stabilising loop (torque without position; recorded as not chosen for v2 in PLAN.md)
+- Sensorless reversal through zero speed for motors **without** saliency (motors with saliency: done in v2, HF
+  injection): I/f through zero with a stabilising loop (torque without position; not chosen for v2, DESIGN.md)
 - Smooth angle-error blend from forced angle to observer (v1: hard switch)
 - Lower handover speed: reduce i_d before the switch, or compensate the Rs error in I/f (v1 switches at 30 rad/s
   because ΔR·i_d reads as EMF, see LOG.md, M3.2–M3.4)
@@ -15,7 +15,7 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   to go beyond it
 - Active damping of the align/I/f swing (q current from the EMF in the forced frame), if the hardware needs it
 - Minimum running speed below the handover speed on the v1 (I/f) path (the observer tracks down to ≈ 5 rad/s once
-  locked); HFI motors get it from PLAN v2
+  locked); HFI motors run down to 0 since v2
 - Runtime parameter override (API + shell `motor params`)
 - Gain/parameter persistence via Zephyr settings
 - Fault callback in the public API
@@ -32,10 +32,15 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   in i_q (θ-indexed) if it matters
 - Measure the rotor inertia (HARDWARE.md) and retune the speed loop
 - ADC interrupt as zero-latency / `IRQ_DIRECT_CONNECT`: entry jitter 1.9–13.5 µs after the peak (kernel
-  `irq_lock` sections and other interrupts), worst end 29 µs of 50 µs (M5.5). Needed before running two motors or a
+  `irq_lock` sections and other interrupts), worst end 32.5 µs of 50 µs with HFI (Z5.3). Needed before running two motors or a
   higher PWM frequency; the motor callback makes no kernel calls already
-- Faster per-cycle code: 14 µs mean / 18–20 µs max in the ADC interrupt while running (≈ 2000 cycles at 144 MHz,
-  28 % CPU); profile `foc_cycle_step` (observer, PLL, sincos) with the DWT counter
+- Faster per-cycle code: with HFI the ADC interrupt takes 20–21 µs (41 %) from SRAM, of which `foc_cycle_step` is
+  ≈ 2350 cycles (16.3 µs) of plain arithmetic (LOG.md, Z5.3). Measured per call: PLL mix 479, current step 396,
+  observer 277, SVPWM 101, sincos 93 cycles; ≈ 1000 more in `foc_cycle_step` itself (split, measure, schedule,
+  `omega_avg` with three `%` and two divisions, `fill_status` with a sqrt and a division every cycle). Candidates:
+  status fields computed only when read, power-of-two history index, one sincos per angle, the EMF error skipped at
+  w = 1, `atomic_get` inlined (3 out-of-line calls into flash per cycle). Needed for a higher PWM frequency or a
+  second motor
 - Measure phase voltages (resistor dividers) → better observer at low speed, dead-time-free voltage
 - Current-loop decoupling feed-forward (−ωL·iq on d, +ω(L·id + ψ) on q): faster disturbance rejection at
   high speed; v1 relies on the PI integrators
@@ -48,10 +53,10 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   Decide after M5.2/M5.5
 - Dead-time & switch voltage-drop compensation
 - Flying start / catch spinning motor (observer pre-sync with PWM off)
-- Motor parameter identification + auto-tuning (`motor identify`; reuses `foc_hfi` from PLAN v2, so after Z3). The
+- Motor parameter identification + auto-tuning (`motor identify`; reuses `foc_hfi`). The
   gains are pole cancellation (Kp = L·ωc, Ki = R·ωc), so standstill tests cover the current loop:
   - L_d, L_q from the square-wave HF response, L = V_h·T_s/Δi along d̂ and q̂ (as Z1.2); also gives k_s, so
-    `saliency-permille` need not be set in DT. Measure with a DC bias so the current does not cross zero (dead time
+    `d-`/`q-inductance-nano-henries` need not be set in DT. Measure with a DC bias so the current does not cross zero (dead time
     eats into V_h there), use the measured Vbus. Incremental L at 10 kHz (eddy currents lower it slightly): fine for
     PI gains
   - R not from the HF signal (ωL ≫ R at 10 kHz; R is a T_s/τ correction and the HF resistance ≠ DC): from the
@@ -79,20 +84,20 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - Torque mode, position control layer, Zephyr `sensor`-based encoder/Hall fallback
 - Regenerative braking / DC-bus over-voltage chopper control
 
-## Zero speed: options beyond PLAN v2
+## Zero speed: beyond v2
 
-- **Micro-motion estimation for motors without saliency** (extends backup B1 in PLAN.md): a deliberate
+- **Micro-motion estimation for motors without saliency** (extends backup B1, DESIGN.md v2): a deliberate
   small rotor oscillation, angle from the correlated motional EMF in the observer. Works on ironless/slotless motors
-  where HFI cannot. Limits: stiction, stiff or clamped loads, buzz. IP: US10992245 (see PLAN)
-- **d-bias saturation boost for HFI**: add a constant +i_d while injecting to deepen the stator saturation if Z1 finds
-  |k_s| marginal. FIT1036: L·i_max ≈ 0.63 mH · 2 A ≈ 1.3 mWb against ψ = 9.6 mWb (≈ 13 %), so expect a modest gain
+  where HFI cannot. Limits: stiction, stiff or clamped loads, buzz. IP: US10992245 (DESIGN.md, IP)
+- **d-bias saturation boost for HFI**: add a constant +i_d while injecting to deepen the stator saturation, for motors
+  where |k_s| is marginal (not needed on the FIT1036: k_s 22–36 %). FIT1036: L·i_max ≈ 0.63 mH · 2 A ≈ 1.3 mWb against ψ = 9.6 mWb (≈ 13 %), so expect a modest gain
   for extra copper loss; measure k_s vs i_d in Z1.2 before scheduling
 - **Commissioning of the cross-saturation map**: identify θ_c(i_q) automatically (clamped rotor, encoder or
-  HF-lock-vs-load sweep) instead of hand-entered DT points (PLAN Z5 uses DT points)
+  HF-lock-vs-load sweep). v2 does not compensate: ≈ 9° el per A on the FIT1036, < 1 % torque at the current limit
 - **Research: less audible HF injection at low speed** (Z5.3: the 10 kHz tone of the square wave was annoying at
   2 V and still a little at 1–1.5 V; above hfi-off the motor is silent). Options to evaluate:
   - **Higher PWM frequency** (e.g. 40 kHz → f_h = 20 kHz, at the edge of hearing): needs the ISR in half the time
-    (today 21–26 µs of 50, see the Z5.3 timing), more switching loss and dead-time distortion in the STSPIN830, and a
+    (today 20–21 µs of 50, see the Z5.3 timing), more switching loss and dead-time distortion in the STSPIN830, and a
     smaller Δi per period (V_h·T_s/L halves: 2× V_h for the same angle noise, or average over more periods)
   - **Injection every other period at higher PWM** or a sample-rate decoupled design, so the control ISR need not run
     at the injection rate
@@ -131,10 +136,10 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   in-line shunts or phase-voltage sensing would be required
 - **Pulsed-off EMF measurement near zero speed** (also US6552509): briefly stop the PWM, read the induced voltage on the
   IHM16M1 BEMF dividers (PC0/PC3/PC5). Lowers the observer's minimum speed but gives nothing at true standstill
-- **CPU note** for all of the above: v1 ISR is ≈ 2000 cycles (28 % at 20 kHz, 144 MHz). Square-wave HFI and EMF
-  correlation add only tens to a few hundred cycles; sinusoidal injection with heterodyne filters adds ~300–1500
+- **CPU note** for all of the above: the ISR with square-wave HFI is ≈ 2950 cycles (41 % at 20 kHz, 144 MHz), HFI
+  itself ≈ 330 of them; EMF correlation would add a few hundred cycles; sinusoidal injection with heterodyne filters adds ~300–1500
   (5–15 %); the binding limits are current-sense resolution, ADC timing and audible noise, not the core
-- **FTO candidates not yet in the PLAN IP table**: US11456687 and US11722082 (sensorless control by one-to-one
+- **FTO candidates not yet in the IP table** (DESIGN.md): US11456687 and US11722082 (sensorless control by one-to-one
   assignment of admittance / flux linkage to rotor position; assignee not checked)
 
 ## Hardware
@@ -153,7 +158,7 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   of the Zephyr guideline subset (ECLAIR/Coverity, commercial). Only if safety-style compliance is wanted
 - Real-time data logging (ring buffer → RTT/shell), scope/tuning host tool
 - Non-ideal inverter in sim (dead-time, switch drops); the sim power stage reports `dead-time-ns` but does not model
-  it. ADC quantisation/noise: PLAN v2, Z2.2
+  it. ADC quantisation and noise are modelled since v2
 - Userspace access to the power-stage API (syscalls); v1 calls it from the kernel only (ISR + motor thread)
 
 ## Documentation

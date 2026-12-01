@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Sensorless operation through zero speed for motors with saliency: square-wave HF injection along the
+  estimated d axis, sample-pair split (no filters), normalised angle error into the PLL, blend with the
+  back-EMF observer and injection fade (`foc_hfi`, `foc_pll_step_err`/`_mix`). Start path HF lock →
+  one-sided polarity test → closed loop from 0 rpm; the speed may cross zero.
+- `pmsm,motor`: `zero-speed` (`"align-if"` default, `"hfi"`), `d-`/`q-inductance-nano-henries`, injection
+  voltage, blend and fade speeds, lock time and polarity test settings; `motor status` shows the HF level,
+  weight and polarity result; trace fields for the HF error and weight.
+- Plant: d/q saliency, d-axis saturation and cross-saturation with flux-linkage states; sim power stage
+  with seeded current-sense noise and ADC quantisation.
+- `CONFIG_PMSM_RAM_TEXT`: the per-cycle code runs from SRAM (default with the STM32 power stage).
+- `samples/hfi_bench`: AS5600 reference encoder, HF response sweeps, zero-speed start statistics.
+
+### Changed
+
+- `samples/motor_basic` on nucleo_c542rc starts with HF injection (`zero-speed = "hfi"`).
+
 ## [0.1.1] - 2026-11-30
 
 ### Changed

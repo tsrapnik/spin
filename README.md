@@ -1,7 +1,8 @@
 # spin
 
 Sensorless field-oriented control (FOC) for PMSMs, as an out-of-tree Zephyr module.
-Textbook algorithms, float32, MCU-agnostic except for one power-stage driver.
+Textbook algorithms, float32, MCU-agnostic except for one power-stage driver. Starts and runs **through zero speed**
+without a position sensor on motors with saliency (square-wave HF injection), and with align + I/f on any PMSM.
 
 Current plan: [docs/PLAN.md](docs/PLAN.md) · design decisions: [docs/DESIGN.md](docs/DESIGN.md) · engineering log:
 [docs/LOG.md](docs/LOG.md) · hardware: [docs/HARDWARE.md](docs/HARDWARE.md)
@@ -33,17 +34,24 @@ position sensor: an observer estimates angle and speed from the measured current
 stateDiagram-v2
   direction TB
   [*] --> STOP
-  STOP --> ALIGN: start
+  STOP --> ALIGN: start (align-if)
   ALIGN --> IF: t_align
   IF --> RUN: |ω_f| ≥ ω_handover, preload speed PI
+  STOP --> HF_LOCK: start (hfi)
+  HF_LOCK --> POLARITY: t_lock
+  POLARITY --> RUN: ratio > 1 keep θ̂, < 1 turn θ̂ by π
+  POLARITY --> FAULT: contrast < 1 %
   ALIGN --> STOP: stop
   IF --> STOP: stop
+  HF_LOCK --> STOP: stop
+  POLARITY --> STOP: stop
   RUN --> STOP: stop
-  ALIGN --> FAULT: OC / OV / UV / BRK
-  IF --> FAULT: OC / OV / UV / BRK
-  RUN --> FAULT: OC / OV / UV / BRK
+  RUN --> FAULT: OC / OV / UV / BRK (any active state)
   FAULT --> STOP: stop
 ```
+
+The devicetree property `zero-speed` picks the start path per motor: `"align-if"` (default, any PMSM) or `"hfi"`
+(motors with saliency; see [Zero speed: HF injection](#zero-speed-hf-injection)).
 
 The per-cycle part (`foc_cycle`, ADC interrupt) and the sequencer (`foc_seq`, 1 kHz motor thread) each own one
 struct: the sequencer writes the command (state, current reference, forced speed), the ISR the status (state,
@@ -60,6 +68,11 @@ faults, PLL angle and speed, δ). Both live in the math core; the default timing
   at i_start·sin δ, the torque the rotor already gets, and the speed reference at the forced speed.
 - **RUN**: speed reference ramped to the target; the speed PI sets i_q. The direction is fixed at start
   and the handover speed is the minimum speed (reversal = stop + start).
+
+With `"hfi"` there is no align and no I/f: **HF_LOCK** (50 ms) injects and locks the PLL onto the saliency axis with
+no fundamental current, **POLARITY** (≈ 16 ms) decides whether that axis is +d or −d, then **RUN** starts at 0 with
+the speed PI at 0. The target may be anywhere in ±max speed, also 0, and the speed may cross zero. On the FIT1036 RUN
+begins 66 ms after `start`, with the rotor moved ≤ 3° mechanical.
 
 Why 30 rad/s: in I/f the observer reads an Rs error as EMF along d (ΔR·i_d), and for this motor R·i at 1 A
 (2.5 V, winding plus bridge) exceeds the true EMF below ≈ 24 rad/s. Above the handover speed the true EMF dominates.
@@ -98,7 +111,8 @@ $$
 ## Motor model
 
 PMSM in the rotor frame with **flux linkages as states**, used by the simulation plant ([lib/plant/](lib/plant/)),
-behind the simulated power stage. The controller (v1) treats the motor as round, L_d = L_q = L.
+behind the simulated power stage. The controller treats the fundamental as round, L_d = L_q = L; only the HF
+injection uses the incremental L_d and L_q.
 
 $$
 \begin{aligned}
@@ -117,17 +131,10 @@ $$
 (plus the 5th/7th PM flux harmonics, see [include/pmsm/plant.h](include/pmsm/plant.h)). With L_d0 = L_q0 = L and
 c = k = 0 this is the round surface PMSM, *L di_d/dt = v_d − R i_d + ωL i_q*, *T_e = 3/2 p ψ i_q*.
 
-**Saturation saliency.** The real FIT1036 is round only for the fundamental: its **incremental** inductances differ,
-L_d0 ≈ 0.47 mH and L_q0 ≈ 0.81 mH at i = 0 (k_s ≈ 26 %; [docs/LOG.md](docs/LOG.md), Z1.2 HF response). The magnets are
-magnetically almost air and the rotor iron is round, so this is not geometry: the magnet flux loads the iron on the d
-path (stator teeth, yoke, rotor back-iron) towards saturation, so a small current change along d sees a lower
-incremental inductance than along q, where the iron carries no magnet flux. It turns with the rotor, depends on i_d
-(incremental L_d = L_d0·e^(−c·i_d), c ≈ 0.18 /A: +i_d lowers it, −i_d raises it, which is the polarity signal) and moves
-with i_q (the mutual incremental inductance −k·i_q turns the low-L axis by ½·atan(2k·i_q / (L_q0 − L_d0)), ≈ 9° el
-per A, k ≈ 53 µH/A). The incremental inductance (∂λ/∂i, what a small HF signal sees) and the apparent one (λ/i, what
-the fundamental sees) differ once c ≠ 0; flux states keep them consistent. Both λ follow from one co-energy, so the
-mutual terms are equal (∂λ_d/∂i_q = ∂λ_q/∂i_d = −k·i_q) and T_e does no work over a closed current cycle. Zero-speed
-operation by HF injection (PLAN v2) relies on this saliency.
+L_d0, L_q0, c and k describe the **saturation saliency** that the zero-speed method uses (see
+[Zero speed: HF injection](#zero-speed-hf-injection)). Incremental (∂λ/∂i) and apparent (λ/i) inductances differ once
+c ≠ 0; flux states keep them consistent. Both λ follow from one co-energy, so the mutual terms are equal
+(∂λ_d/∂i_q = ∂λ_q/∂i_d = −k·i_q) and T_e does no work over a closed current cycle.
 
 T_c is Coulomb friction (a passive load, sign smoothed in the sim), T_load an active torque. With the PWM off the
 sim holds the currents at 0 (valid while the line-to-line EMF stays below V_bus). The simulated power stage can add
@@ -146,6 +153,11 @@ current) is centred on the peak. Sampling there gives the average of the rippled
 ISR *k* is latched at the next peak, one PWM period of delay. The inverse Park uses
 θ + ω·1.5 T_s, the angle at the centre of the period the duty acts in. The observer pairs each sample with the
 duty that was actually applied before it. The simulation models the same delay.
+
+The whole per-cycle path (ADC interrupt, `foc_cycle_step`, duty write) must end well before the next latch. On the
+STM32C542 at 144 MHz it takes 20–21 µs of the 50 µs period with HF injection (`ps timing`). `CONFIG_PMSM_RAM_TEXT` (default with the STM32 power stage) runs that code from SRAM: from flash the mean is
+only 2 % higher, but a cycle after thread code evicted the instruction cache took up to 4 µs longer
+([docs/LOG.md](docs/LOG.md), Z5.3).
 
 ## Gains
 
@@ -219,6 +231,101 @@ once per millisecond. The ISR therefore averages the PLL speed over the last 60�
 from 5th/7th back-EMF harmonics at any speed (on the FIT1036: speed-feedback spread 29 → 9 rpm sd at 400 rpm,
 see docs/BRINGUP.md, stage 10).
 
+## Zero speed: HF injection
+
+At standstill there is no back-EMF, and a round PMSM is then unobservable from its currents: no estimator can tell
+the angle. A motor with **saliency** (an inductance that depends on the direction relative to the rotor) gives the
+angle away to a small high-frequency voltage, at any speed including 0. `zero-speed = "hfi"` uses that below a few
+hundred rpm and fades over to the back-EMF observer above.
+
+### Why a round surface-magnet rotor is salient for HF
+
+The FIT1036 has surface magnets on a round rotor, so its fundamental inductance is the same along d and q. Its
+**incremental** inductances still differ: L_d ≈ 0.47 mH, L_q ≈ 0.81 mH at i = 0, k_s = (L_q − L_d)/(L_q + L_d) ≈ 26 %
+(22–36 % with the rotor position; [docs/LOG.md](docs/LOG.md), Z1.2 HF response).
+
+- The magnets are magnetically almost air (μ_r ≈ 1.05), so there is no geometric saliency. The magnet flux, however,
+  runs through the stator teeth, the yoke and the thin rotor back-iron along d and loads that iron towards
+  saturation. A small current change along d works on a flatter part of the B–H curve than one along q, where the
+  iron carries no magnet flux: **∂λ_d/∂i_d < ∂λ_q/∂i_q**.
+- What a small HF signal sees is the incremental inductance ∂λ/∂i. What the fundamental (and torque) sees is the
+  apparent inductance λ/i, which stays nearly equal on both axes. That is why the v1 controller can treat the motor
+  as round while the HF method sees a strongly salient one.
+- **Polarity.** The low-L axis repeats every 180°: the HF response alone cannot tell +d from −d. Saturation can: a
+  current +i_d adds to the magnet flux and lowers the incremental L_d further, −i_d relieves the iron and raises it
+  (plant model L_d,incr = L_d0·e^(−c·i_d), c ≈ 0.18 /A; bench 433 / 472 / 519 µH at +0.5 / 0 / −0.5 A). A geometric
+  saliency would be symmetric in ±i_d.
+- **Cross-saturation.** q current also loads the iron and turns the low-L axis: ½·atan(2k·i_q/(L_q0 − L_d0)), ≈ 9° el
+  per A on the FIT1036. Under load the HF angle leads or lags by that much (≈ 7° at the 0.8 A limit, < 1 % torque),
+  so no compensation is applied.
+
+### Injection and sampling
+
+![Square-wave HF injection](docs/img/hfi-timing.svg)
+
+A square wave ±V_h is added to the voltage along the estimated d axis d̂, after the current PIs (their voltage limit
+shrinks by V_h), with the sign alternating every PWM period: f_h = f_PWM/2 = 10 kHz. Sampling stays as in v1, one
+sample per period at the counter peak. Each sample pair gives:
+
+$$
+i_f = \tfrac12\,(i_k + i_{k-1}), \qquad \Delta i_k = s\,(i_k - i_{k-1})
+$$
+
+with s the sign of the injection applied between the two samples (kept in an injection history, like the duty
+history, so the pairing matches the write-to-apply delay). The fundamental current i_f goes to the current PIs and
+the observer (with the applied voltage minus the injection); Δi is the HF response; the fault checks keep the raw
+samples, since the peak includes the ripple. No band-pass or low-pass filter: a ramp of the fundamental cancels in
+Δi, the triangle of the injection cancels in i_f.
+
+### Angle error from the response
+
+Over one period the injection dominates (ωL·i, R·i and the EMF change little in T_s = 50 µs), so the current change is
+the inverse incremental inductance times the volt-seconds. In the rotor frame Γ = diag(1/L_d, 1/L_q); with the
+rotor d axis at θ̃ = θ − θ̂ from the injection axis and u = ±V_h along it, the response in the injection frame is
+
+$$
+\begin{bmatrix}\Delta i_{\hat d}\\ \Delta i_{\hat q}\end{bmatrix}
+= V_h T_s\,\mathbf R(\tilde\theta)\,\Gamma\,\mathbf R(-\tilde\theta)\begin{bmatrix}1\\0\end{bmatrix}
+= V_h T_s\, S \begin{bmatrix}1 + k_s\cos 2\tilde\theta \\ k_s \sin 2\tilde\theta\end{bmatrix},
+\qquad S = \tfrac12\Big(\tfrac{1}{L_d} + \tfrac{1}{L_q}\Big),\;
+k_s = \frac{1/L_d - 1/L_q}{1/L_d + 1/L_q} = \frac{L_q - L_d}{L_q + L_d}
+$$
+
+(after s·Δi the sign of u drops out). The cross term vanishes on the low-L axis; the ratio removes V_h, T_s, S and
+so the bus voltage:
+
+$$
+\varepsilon = \frac{1 + k_s}{2 k_s}\,\frac{\Delta i_{\hat q}}{\Delta i_{\hat d}}
+= \frac{1 + k_s}{2}\,\frac{\sin 2\tilde\theta}{1 + k_s\cos 2\tilde\theta} \approx \tilde\theta
+$$
+
+scaled to slope 1 at lock, like the back-EMF error, and limited to ±1 (k_s from the devicetree inductances). Δi is
+demodulated in the axis that was injected in that period, not in the current PLL angle: in a frame turned by δ the
+large along-axis term leaks into the cross term and biases ε by ≈ −δ·(1 + k_s)/(2k_s). The PLL gets ε plus the offset
+of that axis to its own angle (`foc_pll_step_err`), taken modulo π because ε has period π.
+
+Noise: ≈ 2.4 mA per sample across the axis on the IHM16M1 (1.5 ADC LSB), so the angle noise falls as 1/V_h: 0.9° el
+at the default 1.5 V (a compromise with the audible 10 kHz tone, [docs/LOG.md](docs/LOG.md), Z5.3).
+
+### Start, blend and fade
+
+- **HF_LOCK**: injection on, no fundamental current, PLL on ε only. It settles on the nearest low-L axis, +d or −d.
+- **POLARITY** (one-sided test): average the along-axis response per volt over a 5 ms window at i_d = 0, ramp a bias
+  +I_p (0.5 A) onto d̂ in 3 ms, average again, ramp down. A larger response with the bias (ratio > 1) means d̂ is +d;
+  smaller means −d, and the PLL angle, the speed-average history and the current-PI integrators turn by π. A contrast
+  below 1 % faults (`FOC_FAULT_HFI`) instead of guessing. FIT1036: contrast 2.2–20 % depending on the rotor position,
+  72/72 starts right on the bench. The windows are short on purpose: the bias makes torque wherever the HF axis is a
+  few degrees off the magnet axis.
+- **RUN**: the PLL error blends the two estimators, w·ε_HF + (1 − w)·ε_EMF (frequency aid × (1 − w)). The weight w is 1
+  below `hfi-blend-low-rpm`, 0 above `hfi-blend-high-rpm`, linear between, and rate-limited to `hfi-fade-ms`, so a
+  speed-estimate transient at standstill cannot hand the angle to an EMF that is not there. The injection fades out
+  above `hfi-off-rpm` (the motor is silent there) and back in below `hfi-blend-high-rpm`. The observer runs all the
+  time on the fundamental, so the EMF estimate is ready when the weight moves.
+
+Bench (FIT1036, 24 V, AS5600 as reference only): standstill angle error +2 ± 4° el (the HF axis sits a few degrees off
+the magnet axis, repeatable per rotor position), held at 0 rpm against ±0.8 A by hand, ±100 and ±300 rpm through zero
+and the blend region without a fault ([docs/LOG.md](docs/LOG.md), Z5.1 and Z5.2).
+
 ## Layers
 
 ```mermaid
@@ -265,6 +372,10 @@ your own driver for the API in `include/pmsm/power_stage.h`. A complete STM32 ex
 		vbus-min-millivolts = <9000>;
 		vbus-max-millivolts = <30000>;
 		max-speed-rpm = <500>;
+
+		/* Optional: sensorless through zero speed, for a motor with saliency. */
+		zero-speed = "hfi";
+		FIT1036_DT_HFI;               /* d- and q-inductance-nano-henries (incremental, at i = 0) */
 	};
 };
 ```
@@ -284,6 +395,22 @@ docs/BRINGUP.md, stage 5). All gains follow from these values and the bandwidth 
 | `speed-average-degrees` | 60 | 0 if the back-EMF is a clean sine |
 | `speed-filter-hz` | 0 (off) | Extra low-pass if noise remains |
 
+With `zero-speed = "hfi"` (`handover-speed-rpm`, `align-time-ms`, `start-acceleration-rpm-per-s` and
+`start-current-milliamps` are then unused):
+
+| Property | Default | Change when |
+|---|---|---|
+| `d-inductance-nano-henries`, `q-inductance-nano-henries` | — (required) | Measure as in docs/BRINGUP.md, stage 12; \|k_s\| must be ≥ 1 % |
+| `hfi-voltage-millivolts` | 1500 | Angle noise ∝ 1/V_h against the audible 10 kHz tone; ≤ vbus-min / 4 |
+| `hfi-blend-low-rpm`, `hfi-blend-high-rpm`, `hfi-off-rpm` | 90, 180, 260 | Blend where the EMF is already clean (≳ 10× the observer's noise) |
+| `hfi-fade-ms` | 20 | Rarely |
+| `hf-lock-time-ms` | 50 | Rarely; ≥ a few PLL time constants |
+| `polarity-current-milliamps` | 500 | Contrast too small at some rotor position (docs/BRINGUP.md, stage 13) |
+| `polarity-window-ms`, `polarity-ramp-ms` | 5, 3 | Rotor moves during the test: shorter |
+
+Build-time checks (`BUILD_ASSERT`) reject missing or round inductances, a voltage above vbus-min / 4 and blend speeds
+out of order.
+
 **3. Kconfig.** `CONFIG_PMSM_MOTOR` follows from the devicetree; useful extras:
 
 | Option | Purpose |
@@ -292,6 +419,7 @@ docs/BRINGUP.md, stage 5). All gains follow from these values and the bandwidth 
 | `CONFIG_PMSM_MOTOR_TRACE` | Per-cycle trace buffer, `motor trace <n>` ([scripts/motor_trace.py](scripts/motor_trace.py)) |
 | `CONFIG_PMSM_POWER_STAGE_STM32_TIMING` | Interrupt timing, `power_stage_stm32_timing()` (shell `ps timing` in motor_basic) |
 | `CONFIG_PMSM_MOTOR_PERIOD_US` | Speed-loop period (whole kernel ticks) |
+| `CONFIG_PMSM_RAM_TEXT` | Per-cycle code in SRAM (default y with the STM32 power stage; ≈ 9 KiB SRAM) |
 
 **4. Use the API** ([include/pmsm/motor.h](include/pmsm/motor.h)); speeds in mechanical rad/s, the sign is the
 direction:
@@ -301,11 +429,11 @@ direction:
 
 static const struct device *const motor = DEVICE_DT_GET(DT_NODELABEL(motor0));
 
-int ret = motor_start(motor, 40.0f);   /* calibrates the current offsets, then align, I/f, closed loop */
-motor_set_speed(motor, 50.0f);
+int ret = motor_start(motor, 40.0f);   /* offsets, then align + I/f, or HF lock + polarity ("hfi") */
+motor_set_speed(motor, -5.0f);         /* "hfi": any speed in +-max, also 0 and through zero */
 
 struct motor_status st;
-motor_get_status(motor, &st);          /* state, faults, speed, currents, voltages, EMF */
+motor_get_status(motor, &st);          /* state, faults, speed, currents, voltages, EMF, HF level/weight */
 motor_stop(motor);                     /* coast; also clears a latched fault */
 ```
 
@@ -322,6 +450,8 @@ LINT_OUT=<outdir> spin/scripts/lint.sh     # format, checkpatch, GCC analyzer, t
 
 With `CONFIG_SHELL=y` the motor device adds `motor start <rpm>`, `motor speed <rpm>`, `motor stop` and
 `motor status` (optional device name last; speeds in mechanical rpm, the sign is the direction). Try it in
-`samples/motor_basic` on native_sim, or on the NUCLEO-C542RC + IHM16M1 (see its README).
+`samples/motor_basic` on native_sim (align + I/f), or on the NUCLEO-C542RC + IHM16M1 (HF injection; see its README).
+`samples/hfi_bench` is the measurement bench of the zero-speed work (AS5600 reference encoder, HF sweeps, start
+statistics).
 
 License: MIT.

@@ -1,6 +1,7 @@
 # Bring-up: from simulation to a tuned sensorless drive
 
-How this project went from an empty repository to a sensorless FOC drive spinning a real motor, written as a
+How this project went from an empty repository to a sensorless FOC drive spinning a real motor (and, in v2,
+starting and reversing through zero speed), written as a
 method to repeat on the next board, motor or MCU. Each stage below has the setup, what to measure, the
 go/no-go criteria and what actually happened here (NUCLEO-C542RC + X-NUCLEO-IHM16M1 + DFRobot FIT1036, 12 V).
 Details and raw numbers are in the engineering log [LOG.md](LOG.md); the pin map and board mods are in
@@ -376,6 +377,23 @@ Here: 72/72 correct, angle error +2 ± 4° el (the HF axis offset), motion ≤ 3
    by averaging the two directions). Then `zs prof 0 0 0 0 0` and twist the rotor by hand up to the current limit:
    the lock must hold. Here: no fault, error −13…+10° el at ±0.8 A.
 
+## Stage 14: injection amplitude and interrupt timing with HFI (v2, Z5.3)
+
+**Setup:** stage 13 done, `samples/motor_basic` with `zero-speed = "hfi"` (or `zs` in hfi_bench), 24 V.
+
+1. **V_h by ear and by angle noise:** at standstill, step `hfi-voltage-millivolts` (hfi_bench: `zs vh <mV>`) and
+   log the PLL angle against the encoder. Angle noise falls as 1/V_h, the 10 kHz tone rises with it. Here: σ 1.34 /
+   0.92 / 0.72 / 0.47° el at 1 / 1.5 / 2 / 3 V; 1.5 V was no louder than 1 V, 2 V and up annoying. Check that the
+   polarity ratio noise at the chosen V_h stays well below the weakest contrast of stage 13 (here 0.2 % vs 2.2 %).
+2. **Timing as in stage 9**, at 0 rpm, in the blend region and above hfi-off: `ps timing` (3 s windows). HFI adds
+   ≈ 2.3 µs here and costs the same in all regions (everything is computed every cycle).
+3. **Look at the max, not the mean, and find what makes it.** Here the max was 25.8 µs (52 %) against a mean of
+   21.4 µs. A DWT window around `foc_cycle_step` alone showed the tail: 2400 cycles normally, up to 2940 after thread
+   code (shell, log, motor thread) had evicted the ISR from the direct-mapped instruction cache. Running the per-cycle
+   code from SRAM (`CONFIG_PMSM_RAM_TEXT`) removed it: max 20.6 µs (41 %), mean − max < 0.5 µs.
+
+Here: 1.5 V default; 41 % of the period with HFI, end ≤ 32.5 µs after the peak.
+
 ## Checklist for the next project
 
 | # | Stage | Power | Go/no-go |
@@ -391,6 +409,10 @@ Here: 72/72 correct, angle error +2 ± 4° el (the HF axis offset), motion ≤ 3
 | 8 | First spin, low limits, clamped | 12 V, 1.5 A limit | Both directions; both power-up orders; EMF matches ψ |
 | 9 | Interrupt timing | Running | Max run time < 50 % of the period; end before the next latch |
 | 10 | Trace + spectrum at three speeds | Running | Every line explained (where, how it scales, real or estimated) |
+| 11 | Reference encoder: gap, noise, offset map at two currents | 24 V, motor held | Status ok, offset from a map (not one align) |
+| 12 | HF sweep, polarity, cross-saturation, rotor-fixed check | 24 V, rotor clamped / free | \|k_s\| ≥ a few %, low-L axis follows the rotor, contrast with ±i_d |
+| 13 | Zero-speed starts at ≥ 36 positions, through zero, by hand | 24 V, rotor free | Every polarity right, motion < 5° mech, lock holds at the current limit |
+| 14 | V_h by ear and noise; timing with HFI | Running | Angle noise acceptable, tone tolerable; max run < 50 % |
 
 Firmware instruments worth having from day one: a debug pin per cycle, the per-cycle timing counters, a trace
 buffer readable over SWD, a status command showing both raw and filtered estimates, and a built-in check of
@@ -404,7 +426,10 @@ every timer configuration assumption at init.
   last duty.
 - Register writes that take effect a few clocks later (main output enable, break polarity) read back stale
   immediately: poll with a bound.
-- A debugger detaching may switch debug features (cycle counter) off again.
+- A debugger detaching may switch debug features (cycle counter) off again; so does every `pyocd commander` attach.
+- A benchmark loop is not the ISR: with a plant model between the calls the instruction cache was cold every time and
+  flash looked 30 % slower than SRAM; in the drive the difference was 2 % on the mean and only the max moved. Measure
+  inside the real interrupt before deciding.
 - Twister merges `common: platform_allow` into every scenario; keep it per scenario.
 - Out of tree, a driver-class header must be registered with `zephyr_syscall_header()` or the API section is
   not generated.
