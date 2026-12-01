@@ -1,0 +1,194 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Position control through the motor device (scenario pmsm.motor.hfi):
+ * motor_set_position(), the status fields, snap back after the rotor is
+ * pushed away, speed mode holding position at 0, errors, and the shell
+ * command. The align/I-f build checks the refusal (-ENOTSUP).
+ */
+
+#include <errno.h>
+#include <math.h>
+#include <string.h>
+#include <zephyr/shell/shell.h>
+#include <zephyr/shell/shell_dummy.h>
+#include <zephyr/ztest.h>
+#include <pmsm/motor.h>
+#include <pmsm/plant.h>
+#include <pmsm/power_stage_sim.h>
+
+#include "common.h"
+
+#define PI_D 3.14159265358979323846
+#define DEG  (PI_D / 180.0)
+
+static const char *out;
+
+static int run(const char *cmd)
+{
+	const struct shell *sh = shell_backend_dummy_get_ptr();
+	size_t len;
+
+	for (int t = 0; t < 1000 && sh->ctx->state != SHELL_STATE_ACTIVE; t++) {
+		k_msleep(1);
+	}
+	shell_backend_dummy_clear_output(sh);
+
+	int ret = shell_execute_cmd(sh, cmd);
+
+	out = shell_backend_dummy_get_output(sh, &len);
+	return ret;
+}
+
+#if MOTOR_HFI
+
+/* Torque on the rotor from outside (a hand), Nm; positive turns it backwards. */
+static void push(double t)
+{
+	k_spinlock_key_t key;
+	struct plant *p = power_stage_sim_lock(ps, &key);
+
+	p->t_load = t;
+	power_stage_sim_unlock(ps, key);
+}
+
+/* Start at 0, wait for RUN and for the position origin; returns the rotor angle there. */
+static double start_hold(void)
+{
+	zassert_ok(motor_start(motor, 0.0f));
+	zassert_true(wait_state(FOC_STATE_RUN, 500));
+	k_msleep(20);
+
+	struct motor_status st = status();
+
+	zassert_true(st.position_loop);
+	zassert_false(st.position_mode);
+	return plant_get().theta_m - (double)st.position;
+}
+
+ZTEST(motor_position, test_move_and_back)
+{
+	double off = start_hold();
+
+	zassert_ok(motor_set_position(motor, (float)(2.0 * PI_D), 30.0f));
+
+	struct motor_status st = status();
+
+	zassert_true(st.position_mode);
+	zassert_within((double)st.position_target, 2.0 * PI_D, 1e-6);
+	/* 1 turn at 30 rad/s with 5000 rpm/s: about 0.27 s. */
+	k_msleep(500);
+	st = status();
+	zassert_equal(st.state, FOC_STATE_RUN);
+	zassert_within((double)st.position_ref, 2.0 * PI_D, 1e-4);
+	zassert_within((double)st.position, 2.0 * PI_D, 1.0 * DEG, "%f", (double)st.position);
+	zassert_within(plant_get().theta_m - off, 2.0 * PI_D, 1.0 * DEG, "rotor %f",
+		       plant_get().theta_m - off);
+
+	/* Back, at max-speed-rpm (speed 0). */
+	zassert_ok(motor_set_position(motor, 0.0f, 0.0f));
+	k_msleep(500);
+	zassert_within(plant_get().theta_m - off, 0.0, 1.0 * DEG, "rotor %f",
+		       plant_get().theta_m - off);
+	zassert_equal(status().late, 0U);
+}
+
+/* Holding 0 in speed mode: pushed away by more than a turn, it returns once released. */
+ZTEST(motor_position, test_snap_back)
+{
+	double off = start_hold();
+	double kt = 1.5 * 11.0 * 9.6e-3; /* FIT1036 */
+
+	/* Twice the 0.8 A limit for 0.15 s: the rotor is driven backwards over a turn. */
+	push(2.0 * 0.8 * kt);
+	k_msleep(150);
+	push(0.0);
+
+	double pushed = plant_get().theta_m - off;
+
+	zassert_true(pushed < -2.0 * PI_D, "pushed only %f rad", pushed);
+	k_msleep(1500);
+
+	struct motor_status st = status();
+
+	zassert_equal(st.state, FOC_STATE_RUN);
+	zassert_within(plant_get().theta_m - off, 0.0, 1.0 * DEG, "pushed %f, rests at %f", pushed,
+		       plant_get().theta_m - off);
+	zassert_within((double)st.position, 0.0, 1.0 * DEG);
+}
+
+/* Speed mode: set_speed leaves position mode; a ramp, then hold at the new place. */
+ZTEST(motor_position, test_speed_mode)
+{
+	(void)start_hold();
+	zassert_ok(motor_set_position(motor, 1.0f, 0.0f));
+	zassert_true(status().position_mode);
+	zassert_ok(motor_set_speed(motor, 2.0f));
+	zassert_false(status().position_mode);
+	k_msleep(500);
+
+	struct motor_status st = status();
+
+	/* 2 rad/s for about 0.5 s from where the move was. */
+	zassert_true(st.position > 0.5f && st.position < 2.5f, "%f", (double)st.position);
+	zassert_ok(motor_set_speed(motor, 0.0f));
+	k_msleep(100);
+
+	float hold = status().position_ref;
+
+	k_msleep(300);
+	st = status();
+	zassert_equal((double)st.position_ref, (double)hold);
+	zassert_within((double)st.position, (double)hold, 1.0 * DEG);
+}
+
+ZTEST(motor_position, test_errors)
+{
+	zassert_equal(motor_set_position(motor, 1.0f, 0.0f), -EAGAIN, "not started");
+	(void)start_hold();
+	zassert_equal(motor_set_position(motor, NAN, 0.0f), -EINVAL);
+	zassert_equal(motor_set_position(motor, INFINITY, 0.0f), -EINVAL);
+	zassert_equal(motor_set_position(motor, 1.0f, NAN), -EINVAL);
+	zassert_ok(motor_set_position(motor, 1.0f, -5.0f), "negative speed: max speed");
+	zassert_ok(motor_stop(motor));
+	zassert_true(wait_state(FOC_STATE_STOP, 5));
+	zassert_equal(motor_set_position(motor, 1.0f, 0.0f), -EAGAIN);
+}
+
+ZTEST(motor_position, test_shell)
+{
+	(void)start_hold();
+	zassert_ok(run("motor pos 90"));
+	zassert_within((double)status().position_target, 90.0 * DEG, 1e-5);
+	k_msleep(300);
+	zassert_ok(run("motor status"));
+	zassert_not_null(strstr(out, "pos     90."), "%s", out);
+	zassert_not_null(strstr(out, "target 90.0), position mode"), "%s", out);
+	zassert_ok(run("motor pos -720 60"));
+	zassert_within((double)status().position_target, -720.0 * DEG, 1e-4);
+	zassert_ok(run("motor pos 0 motor"), "a name in third place");
+	zassert_within((double)status().position_target, 0.0, 1e-6);
+	zassert_ok(run("motor pos 0 100 motor"));
+	zassert_not_ok(run("motor pos ninety"));
+	zassert_not_ok(run("motor pos 90 fast motor"));
+	zassert_not_ok(run("motor pos 90 60 nomotor"));
+	zassert_ok(run("motor speed 0"));
+	zassert_ok(run("motor status"));
+	zassert_not_null(strstr(out, "), speed mode"), "%s", out);
+}
+
+#else /* align/I-f */
+
+ZTEST(motor_position, test_not_supported)
+{
+	zassert_equal(motor_set_position(motor, 1.0f, 0.0f), -ENOTSUP);
+	zassert_false(status().position_loop);
+	zassert_not_ok(run("motor pos 90"));
+	zassert_not_null(strstr(out, "no position loop"), "%s", out);
+	zassert_ok(run("motor status"));
+	zassert_is_null(strstr(out, "pos "), "%s", out);
+}
+
+#endif
+
+ZTEST_SUITE(motor_position, NULL, NULL, motor_test_before, NULL, NULL);

@@ -71,5 +71,10 @@
 		/* Start and run through zero speed with HFI (docs/LOG.md, Z5). */
 		zero-speed = "hfi";
 		FIT1036_DT_HFI;
+		/*
+		 * Speed loop inside the position loop (15 Hz by default, a fifth):
+		 * sim tuning for the FIT1036, stable for inertia x0.5..2 (docs/LOG.md, P2.2b).
+		 */
+		speed-bandwidth-hz = <75>;
 	};
 };

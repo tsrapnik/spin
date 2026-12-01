@@ -135,9 +135,12 @@ result here.
   180° to 26° el. Scenario `test_hand_instant_stop` (LOG.md, P2.4)
 
 ### P3 Device and shell
-- [ ] P3.1 Binding: `position-bandwidth-hz`, `speed-mode-lag-degrees`; BUILD_ASSERTs (position bandwidth ≤ speed
+- [x] P3.1 Binding: `position-bandwidth-hz`, `speed-mode-lag-degrees`; BUILD_ASSERTs (position bandwidth ≤ speed
   bandwidth / 4). `motor_set_position`, status fields, shell `motor pos` and status lines; `tests/motor` scenario
-  `pmsm.motor.position` (move, hold, mode switch, `-ENOTSUP` on align-if)
+  `pmsm.motor.position` (move, hold, mode switch, `-ENOTSUP` on align-if). Done: `position-bandwidth-hz` (0 = speed /
+  5), `speed-mode-lag-degrees` (30); `motor_set_position()` (`-EAGAIN` when not started); suite `motor_position` in the
+  existing scenarios (pmsm.motor.hfi: move, snap back, speed mode, errors, shell; align-if: `-ENOTSUP`); motor_basic
+  on nucleo: speed 75 Hz (LOG.md, P3.1)
 
 ### P4 Hardware
 - [ ] P4.1 `samples/hfi_bench`: `zs` position profiles logged against the AS5600 (position error, following error,

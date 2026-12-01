@@ -392,7 +392,7 @@ docs/BRINGUP.md, stage 5). All gains follow from these values and the bandwidth 
 | Property | Default | Change when |
 |---|---|---|
 | `current-bandwidth-hz` | 500 | ≤ f_PWM/20 |
-| `speed-bandwidth-hz` | 50 | Inertia measured; slower for noisy loads |
+| `speed-bandwidth-hz` | 50 | Inertia measured; slower for noisy loads. Under the position loop (`"hfi"`): FIT1036 75 |
 | `observer-bandwidth-hz`, `pll-bandwidth-hz` | 2000, 150 | Rarely |
 | `handover-speed-rpm` | 290 | p·ψ·ω_handover must clearly exceed R·i_start |
 | `align-time-ms`, `start-acceleration-rpm-per-s` | 100, 3000 | Heavy loads / high inertia |
@@ -411,6 +411,8 @@ With `zero-speed = "hfi"` (`handover-speed-rpm`, `align-time-ms`, `start-acceler
 | `hf-lock-time-ms` | 50 | Rarely; ≥ a few PLL time constants |
 | `polarity-current-milliamps` | 500 | Contrast too small at some rotor position (docs/BRINGUP.md, stage 13) |
 | `polarity-window-ms`, `polarity-ramp-ms` | 5, 3 | Rotor moves during the test: shorter |
+| `position-bandwidth-hz` | 0 = speed-bandwidth-hz / 5 | At most speed-bandwidth-hz / 4 (build check) |
+| `speed-mode-lag-degrees` | 30 | How far a stalled rotor may fall behind in speed mode before the reference is dragged (no catch-up) |
 
 Build-time checks (`BUILD_ASSERT`) reject missing or round inductances, a voltage above vbus-min / 4 and blend speeds
 out of order.
@@ -435,6 +437,7 @@ static const struct device *const motor = DEVICE_DT_GET(DT_NODELABEL(motor0));
 
 int ret = motor_start(motor, 40.0f);   /* offsets, then align + I/f, or HF lock + polarity ("hfi") */
 motor_set_speed(motor, -5.0f);         /* "hfi": any speed in +-max, also 0 and through zero */
+motor_set_position(motor, 6.28f, 0.0f);/* "hfi": one turn on, at up to max-speed-rpm; then holds */
 
 struct motor_status st;
 motor_get_status(motor, &st);          /* state, faults, speed, currents, voltages, EMF, HF level/weight */
@@ -452,8 +455,9 @@ west twister -T spin/tests -T spin/samples -p native_sim -p native_sim/native/64
 LINT_OUT=<outdir> spin/scripts/lint.sh     # format, checkpatch, GCC analyzer, tests (+ ASan/UBSan)
 ```
 
-With `CONFIG_SHELL=y` the motor device adds `motor start <rpm>`, `motor speed <rpm>`, `motor stop` and
-`motor status` (optional device name last; speeds in mechanical rpm, the sign is the direction). Try it in
+With `CONFIG_SHELL=y` the motor device adds `motor start <rpm>`, `motor speed <rpm>`, `motor pos <deg> [rpm]`
+(`"hfi"`), `motor stop` and `motor status` (optional device name last; speeds in mechanical rpm, positions in
+mechanical degrees from where the closed loop began, the sign is the direction). Try it in
 `samples/motor_basic` on native_sim (align + I/f), or on the NUCLEO-C542RC + IHM16M1 (HF injection; see its README).
 `samples/hfi_bench` is the measurement bench of the zero-speed work (AS5600 reference encoder, HF sweeps, start
 statistics).

@@ -271,6 +271,26 @@ int motor_set_speed(const struct device *dev, float speed)
 	return 0;
 }
 
+int motor_set_position(const struct device *dev, float position, float speed)
+{
+	struct motor_data *d = dev->data;
+	int ret = 0;
+
+	if (!isfinite(position) || isnan(speed)) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&d->lock, K_FOREVER);
+	if (!foc_seq_has_position(&d->seq)) {
+		ret = -ENOTSUP;
+	} else if (d->seq.run == 0U || d->seq.state == FOC_STATE_FAULT) {
+		ret = -EAGAIN;
+	} else {
+		(void)foc_seq_set_position(&d->seq, position, speed);
+	}
+	k_mutex_unlock(&d->lock);
+	return ret;
+}
+
 int motor_get_status(const struct device *dev, struct motor_status *st)
 {
 	struct motor_data *d = dev->data;
@@ -293,6 +313,11 @@ int motor_get_status(const struct device *dev, struct motor_status *st)
 		.hfi_weight = is_on(d->st.state) ? d->st.hf_w : 0.0f,
 		.pol_ratio = d->seq.pol_ratio,
 		.pol_flipped = d->seq.pol_flipped != 0U,
+		.position_loop = foc_seq_has_position(&d->seq),
+		.position_mode = d->seq.mode == FOC_SEQ_POSITION,
+		.position = (d->seq.origin_set != 0U) ? d->seq.pos : 0.0f,
+		.position_ref = (d->seq.origin_set != 0U) ? d->seq.pos_ref : 0.0f,
+		.position_target = d->seq.pos_target,
 	};
 	k_mutex_unlock(&d->lock);
 	return 0;
@@ -394,7 +419,12 @@ static int motor_init(const struct device *dev)
 #define W_MAX_ELEC(n) (2.0f * DT_INST_PROP(n, pole_pairs) * DT_INST_PROP(n, max_speed_rpm) * RPM)
 
 /* zero-speed = "hfi" (enum index 1). */
-#define IS_HFI(n)         (DT_INST_ENUM_IDX(n, zero_speed) == 1)
+#define IS_HFI(n) (DT_INST_ENUM_IDX(n, zero_speed) == 1)
+/* Position-loop gain in Hz: the property, or a fifth of the speed bandwidth. */
+#define POS_BW_HZ(n)                                                                               \
+	((DT_INST_PROP(n, position_bandwidth_hz) > 0)                                              \
+		 ? (float)DT_INST_PROP(n, position_bandwidth_hz)                                   \
+		 : (float)DT_INST_PROP(n, speed_bandwidth_hz) / 5.0f)
 #define LD_NH(n)          ((int64_t)DT_INST_PROP(n, d_inductance_nano_henries))
 #define LQ_NH(n)          ((int64_t)DT_INST_PROP(n, q_inductance_nano_henries))
 /* |k_s| in [FOC_HFI_KS_MIN, FOC_HFI_KS_MAX] = [1 %, 90 %], in integers. */
@@ -428,6 +458,12 @@ static int motor_init(const struct device *dev)
 		     "hf-lock-time and polarity-window must be > 0")
 
 #define MOTOR_DEFINE(n)                                                                            \
+	BUILD_ASSERT(DT_INST_PROP(n, position_bandwidth_hz) >= 0 &&                                \
+			     4 * DT_INST_PROP(n, position_bandwidth_hz) <=                         \
+				     DT_INST_PROP(n, speed_bandwidth_hz),                          \
+		     "position-bandwidth-hz must be in 0..speed-bandwidth-hz / 4");                \
+	BUILD_ASSERT(DT_INST_PROP(n, speed_mode_lag_degrees) >= 0,                                 \
+		     "speed-mode-lag-degrees must be >= 0");                                       \
 	BUILD_ASSERT(DT_INST_PROP(n, pole_pairs) > 0, "pole-pairs must be > 0");                   \
 	BUILD_ASSERT(DT_INST_PROP(n, trip_current_milliamps) >                                     \
 				     DT_INST_PROP(n, max_current_milliamps) &&                     \
@@ -490,6 +526,9 @@ static int motor_init(const struct device *dev)
 				.i_pol = DT_INST_PROP(n, polarity_current_milliamps) * 1e-3f,      \
 				.t_pol_ramp = DT_INST_PROP(n, polarity_ramp_ms) * 1e-3f,           \
 				.t_pol_meas = DT_INST_PROP(n, polarity_window_ms) * 1e-3f,         \
+				.bw_pos_hz = POS_BW_HZ(n),                                         \
+				.lag = DT_INST_PROP(n, speed_mode_lag_degrees) *                   \
+				       (FOC_PI_F / 180.0f),                                        \
 			},                                                                         \
 		.stack = motor_stack_##n,                                                          \
 		.stack_size = K_KERNEL_STACK_SIZEOF(motor_stack_##n),                              \

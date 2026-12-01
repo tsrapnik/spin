@@ -1101,3 +1101,16 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - Risk: a ψ set too high in DT makes |ê|/ψ read low, so the schedule leans to the HF side (injection on and HF weight
   up at higher speed than the blend speeds say); too low has no effect (|ω̂_f| is the smaller one). Cost per cycle: a
   multiply and a VMINNM.
+
+#### P3.1 device and shell
+
+- 2026-12-01 (P3.1): binding `position-bandwidth-hz` (default 0 = `speed-bandwidth-hz` / 5, so the 50 Hz default
+  passes the build check ≤ speed / 4) and `speed-mode-lag-degrees` (30); every `"hfi"` motor runs on the position loop
+  from now on. `motor_set_position(dev, pos, speed)`: `-EINVAL` (non-finite position, NaN speed), `-ENOTSUP`
+  (align-if), `-EAGAIN` (not started or in FAULT); accepted between `motor_start()` and RUN (applies from the origin).
+  `motor_status`: `position_loop`, `position_mode`, `position`, `position_ref`, `position_target`. Shell `motor pos
+  <deg> [rpm] [device]` (a non-number third argument is the device), `pos` line in `motor status`. Device tests: suite
+  `motor_position` in the existing scenarios instead of a new one (pmsm.motor.hfi: 1 turn there and back within 1°,
+  pushed back 1+ turn at twice the current limit and released: back within 1°, speed mode ramp and hold, errors, shell;
+  align-if: `-ENOTSUP`, no `pos` line). The v2 `motor_hfi` device tests pass unchanged on the position loop.
+  samples/motor_basic on nucleo: `speed-bandwidth-hz = <75>` (P2.2b tuning).

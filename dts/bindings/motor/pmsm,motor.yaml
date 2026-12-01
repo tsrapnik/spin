@@ -151,7 +151,31 @@ properties:
   speed-bandwidth-hz:
     type: int
     default: 50
-    description: Speed-loop crossover.
+    description: |
+      Speed-loop crossover. With zero-speed = "hfi" the speed loop sits
+      inside the position loop; the FIT1036 sim tuning is 75 Hz under a
+      15 Hz position loop (docs/LOG.md, P2.2b). The loop runs at 1 kHz:
+      above about 150 Hz it goes unstable.
+
+  position-bandwidth-hz:
+    type: int
+    default: 0
+    description: |
+      zero-speed = "hfi" only: gain of the position loop around the speed
+      loop, K = 2 pi * this, in Hz; 0 (default) uses speed-bandwidth-hz / 5.
+      At most speed-bandwidth-hz / 4. The position loop holds position at
+      speed 0 and runs speed mode as a position ramp (no creep at low
+      speed); motor_set_position() moves to a position.
+
+  speed-mode-lag-degrees:
+    type: int
+    default: 30
+    description: |
+      zero-speed = "hfi", speed mode with a target speed other than 0: the
+      position reference stays at most this far (mechanical degrees) ahead
+      of or behind the rotor, so a stalled rotor gets no catch-up move after
+      release. Holding a target of 0 and position mode have no such limit:
+      the rotor returns from any distance.
 
   emf-min-millivolts:
     type: int

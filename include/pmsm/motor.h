@@ -67,6 +67,16 @@ struct motor_status {
 	 */
 	float pol_ratio;
 	bool pol_flipped; /**< The last polarity test turned the angle by pi. */
+	/**
+	 * The position loop runs (zero-speed = "hfi"): the fields below are
+	 * valid. Positions are mechanical rad, 0 where the closed loop began
+	 * after the start; the sign is the direction of positive speed.
+	 */
+	bool position_loop;
+	bool position_mode;    /**< Following motor_set_position(), else a speed. */
+	float position;        /**< Estimated rotor position, rad. */
+	float position_ref;    /**< Position reference (profile), rad. */
+	float position_target; /**< Target of the last motor_set_position(), rad. */
 };
 
 /**
@@ -103,13 +113,33 @@ int motor_stop(const struct device *dev);
  * \brief Change the target speed while running (rad/s).
  *
  * Clamped as in motor_start(). With "align-if" the direction cannot
- * change (stop, then start); with "hfi" the target may cross zero.
+ * change (stop, then start); with "hfi" the target may cross zero, and
+ * this also leaves position mode (see motor_set_position()). With "hfi"
+ * the speed runs as a position ramp: a target of 0 holds position.
  * motor_start() sets the target anew.
  *
  * \retval 0 Done.
  * \retval -EINVAL \p speed is not finite.
  */
 int motor_set_speed(const struct device *dev, float speed);
+
+/**
+ * \brief Move to \p position (mechanical rad) at up to \p speed (rad/s).
+ *
+ * zero-speed = "hfi" only. The position is relative to where the closed
+ * loop began after motor_start() (sensorless: no absolute position across
+ * starts). The move follows a trapezoid limited by \p speed (<= 0 or +Inf:
+ * max-speed-rpm) and acceleration-rpm-per-s, starting from the present
+ * reference position and speed. The position then holds; a rotor pushed
+ * away, by any distance, returns at up to \p speed. motor_set_speed()
+ * switches back to speed mode.
+ *
+ * \retval 0 Accepted (before the closed loop began: applies from then on).
+ * \retval -EINVAL \p position is not finite or \p speed is NaN.
+ * \retval -ENOTSUP No position loop (zero-speed = "align-if").
+ * \retval -EAGAIN Not started, or in FAULT.
+ */
+int motor_set_position(const struct device *dev, float position, float speed);
 
 /**
  * \brief Read a consistent snapshot, at most one motor-thread period old.

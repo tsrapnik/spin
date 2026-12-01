@@ -6,11 +6,13 @@
  *   motor start <rpm> [device]
  *   motor stop [device]
  *   motor speed <rpm> [device]
+ *   motor pos <deg> [rpm] [device]    (zero-speed = "hfi")
  *   motor status [device]
  *   motor trace <div>|dump [device]   (CONFIG_PMSM_MOTOR_TRACE)
  *
- * Speeds are mechanical rpm, the sign is the direction. Without a device
- * name the commands act on the first pmsm,motor instance.
+ * Speeds are mechanical rpm, positions mechanical degrees (0 where the
+ * closed loop began), the sign is the direction. Without a device name the
+ * commands act on the first pmsm,motor instance.
  */
 
 #define DT_DRV_COMPAT pmsm_motor
@@ -32,6 +34,12 @@
 
 /* Speed limit for the argument; far above any motor, keeps the float conversion exact. */
 #define RPM_ARG_MAX 1000000L
+
+/* Position limit for the argument, degrees: within FOC_SEQ_POS_MAX (~16000 turns). */
+#define DEG_ARG_MAX 5000000L
+
+/* Degrees <-> rad. */
+#define DEG (3.14159265359f / 180.0f)
 
 #define MOTOR_DEV(n) DEVICE_DT_INST_GET(n),
 
@@ -139,6 +147,56 @@ static int cmd_speed(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
+/* pos <deg> [rpm] [device]: a third argument that is not a number names the device. */
+static int cmd_pos(const struct shell *sh, size_t argc, char **argv)
+{
+	int err = 0;
+	long deg = shell_strtol(argv[1], 10, &err);
+	float speed = 0.0f;
+	const char *name = NULL;
+
+	if (err != 0 || deg < -DEG_ARG_MAX || deg > DEG_ARG_MAX) {
+		shell_error(sh, "%s: not a position in degrees", argv[1]);
+		return -EINVAL;
+	}
+	if (argc == 3) {
+		(void)shell_strtol(argv[2], 10, &err);
+	}
+	if (argc == 3 && err != 0) {
+		name = argv[2];
+	} else if (argc > 2) {
+		if (parse_rpm(sh, argv[2], &speed) != 0) {
+			return -EINVAL;
+		}
+		/* A speed limit: the sign has no meaning. */
+		speed = fabsf(speed);
+		name = (argc > 3) ? argv[3] : NULL;
+	}
+
+	const struct device *dev = get_motor(sh, name);
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+
+	int ret = motor_set_position(dev, (float)deg * DEG, speed);
+
+	switch (ret) {
+	case 0:
+		break;
+	case -ENOTSUP:
+		shell_error(sh, "%s: no position loop (needs zero-speed = \"hfi\")", dev->name);
+		break;
+	case -EAGAIN:
+		shell_error(sh, "%s: not running (start first; stop clears a fault)", dev->name);
+		break;
+	default:
+		shell_error(sh, "%s: set position failed (%d)", dev->name, ret);
+		break;
+	}
+	return ret;
+}
+
 static const char *state_name(enum foc_state s)
 {
 	switch (s) {
@@ -216,6 +274,13 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 		    fmt(b[1], sizeof(b[1]), st.speed_ref / RPM, 1),
 		    fmt(b[2], sizeof(b[2]), st.speed_target / RPM, 1),
 		    fmt(b[3], sizeof(b[3]), st.speed_pll / RPM, 1));
+	if (st.position_loop) {
+		shell_print(sh, "  pos     %s deg (ref %s, target %s), %s mode",
+			    fmt(b[0], sizeof(b[0]), st.position / DEG, 1),
+			    fmt(b[1], sizeof(b[1]), st.position_ref / DEG, 1),
+			    fmt(b[2], sizeof(b[2]), st.position_target / DEG, 1),
+			    st.position_mode ? "position" : "speed");
+	}
 	shell_print(sh, "  i_dq    %s %s A", fmt(b[0], sizeof(b[0]), st.i.d, 3),
 		    fmt(b[1], sizeof(b[1]), st.i.q, 3));
 	shell_print(sh, "  v_dq    %s %s V", fmt(b[0], sizeof(b[0]), st.v.d, 2),
@@ -314,6 +379,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_motor,
 		      "Stop (coast) and clear a fault: stop [device]", cmd_stop, 1, 1),
 	SHELL_CMD_ARG(speed, NULL,
 		      "Change the target speed: speed <rpm> [device]", cmd_speed, 2, 1),
+	SHELL_CMD_ARG(pos, NULL,
+		      "Move to a position: pos <deg> [rpm] [device]", cmd_pos, 2, 2),
 	SHELL_CMD_ARG(status, &dsub_motor_name,
 		      "Show state, speed, currents: status [device]", cmd_status, 1, 1),
 	IF_ENABLED(CONFIG_PMSM_MOTOR_TRACE, (
