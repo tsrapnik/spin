@@ -1125,3 +1125,24 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   returns to the same place cancel the encoder error; the bin-2 encoder error would be ≈ 0.35° mech in a move),
   unwrapped while sampled every ≤ 10 ms. native_sim: `zs pos self-check` (one ±2 turn cycle at 300 rpm): returns
   within 0.061° mech. Board build: flash 119 KiB, RAM 35 KiB. Not yet run on the board.
+
+#### P4.1 bench results (automated)
+
+- 2026-12-01 (P4.1, bench, FIT1036 at 24.1 V, rotor free, no load; `samples/hfi_bench` `zs` at 1f12091; encoder raw
+  counts, 0.088° per count). The AS5600 was disconnected at first ("I2C error" on every read); reconnected by the
+  user.
+- HFI start: RUN, polarity flipped (ratio 0.914), PLL − encoder 2.35° el.
+- `zs step ±90` (twice each, at full speed: profile ≈ 110 ms): overshoot 0.00 / 0.26° (≤ 0.3 %), within 1° of the
+  target after 136 / 99 ms from the command, end 0.53–0.62° mech off the encoder target (encoder error over 90° plus the
+  position-dependent HF axis offset; not the loop: the estimate is on its reference).
+- `zs rep 20` (±10 turns at 300 rpm, 80 moves through the blend): all 40 returns to 0 within **0.11° mech** of the
+  start (−0.114…+0.089, about ±1 count), trend −0.12° over 20 cycles. No drift of the sensorless position over 400
+  turns of travel.
+- `zs slow` (lag spread behind the ideal ramp, ° mech): +1 rpm 30 s (½ turn) 2.73, −1 rpm 3.81; +30 rpm 10 s (5
+  turns) 4.27, −30 rpm 4.31. Sim: 1.2 / 2.4; target 1. Part of this is measurement and estimate, not loop error: the
+  raw encoder's 2-per-turn error (bin 2 of the Z1.1 map, 3.9° el ≈ 0.35° mech amplitude, ≈ 0.7° p-p over a turn) and
+  the HF axis offset that varies with the rotor position (−5…+8° el ≈ 1.2° mech p-p, Z5.1). Not separated yet.
+- ISR (samples/motor_basic, `motor start 0`, `ps timing`): standstill run mean 20.5 µs, max 20.8 µs (**42 %**, v2
+  41 %), end max 33.8 µs; during `motor pos 3600 300` the same (max 20.8 µs, end 33.5 µs). `motor pos 3600 300` and
+  `motor pos 0` landed with position = reference = target. Motor-thread `late` = 11 since boot (in the start or
+  the shell traffic; not investigated).
