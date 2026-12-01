@@ -1021,3 +1021,43 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
     So the position loop as tuned amplifies both the estimator noise and the detent at low speed; v2's speed-PI
     integrator alone did better against noise. Open: loop analysis (noise path through the speed feedback and K,
     gains vs the 1 kHz sampling), before the P2.3 scenarios.
+
+#### P2.2b loop analysis
+
+- 2026-12-01 (P2.2b, speed feedback): the position loop no longer uses `omega_f` (60° average, up to 6.4 ms window at
+  low speed) but the PLL angle difference over its own 1 ms step, `foc_seq.w_meas`: an exact mean of the PLL speed
+  (no aliasing of the per-cycle PLL noise), 0.5 ms of delay. The v2 speed loop and the HF blend keep `omega_f`.
+- Probe matrix (scratch harness, detent plant, friction 2.1 mNm sticking below 0.01 rad/s, i_max 0.8 A; moves =
+  ±10 turns at 30 rad/s, max angle error over two moves; lag = peak-to-peak lag behind the ideal ramp, ° mech):
+
+  | Loop (K / speed bw, Hz) | Noise | Detent | Moves: max angle err | Lag 1 rpm | Lag 30 rpm |
+  |---|---|---|---|---|---|
+  | v2 speed loop | 2 mA | on | 12.8° el | 7.57 | 7.19 |
+  | 10 / 50 | 2 mA | on | 2.8° el | 5.90 | 4.51 |
+  | 10 / 50 | 2 mA | off | 2.7° el | 0.20 | 0.22 |
+  | 10 / 50 | 0 | on | 1.8° el | 5.84 | 4.17 |
+  | 10 / 50 | 0 | off | 0.4° el | 0.00 | 0.00 |
+
+  Lock in moves fixed, and the noise is no longer amplified (P2.2: 6.3° with noise only). What is left is the detent
+  against the loop: the estimate stays within −0.07…+0.15° mech of the rotor, the control error is ±3° mech with
+  i_q only ±0.1 A (≈ the 13 mNm detent). The loop is too soft at these gains, not wrong.
+- Gains (same matrix, noise and detent on; J × = plant inertia over the 6e-6 kg·m² estimate the gains assume):
+
+  | K / speed bw | J × | Moves | Lag 1 rpm | Lag 30 rpm |
+  |---|---|---|---|---|
+  | 20 / 50 | 1 | 3.2° | 1.53 | 3.49 |
+  | 20 / 100 | 1 | 3.2° | 1.11 | 1.57 |
+  | 20 / 100 | 0.5 | **lock lost** | 7.36 | 2.48 |
+  | 20 / 100 | 2 / 4 | 3.1 / 3.0° | 0.90 / 1.27 | 1.40 / 1.70 |
+  | 25 / 100 | 1 | 3.3° | 0.95 | 1.60 |
+  | 30 / 150, 40 / 200 | 1 | **lock lost** | 6.5–6.8 | 6.1–6.2 |
+  | **15 / 75** | 0.5 / 1 / 2 | 3.2 / 2.7 / 2.8° | 1.18 / 1.15 / 1.27 | 2.45 / 2.30 / 2.36 |
+  | 20 / 100, noise 4 mA | 1 | 6.4° | 1.24 | 1.68 |
+
+  Limit: the speed loop runs at 1 kHz with ≈ 1.3 ms of loop delay (0.5 ms feedback mean, 0.5 ms hold, command
+  hand-over and the 500 Hz current loop): ≈ 35° of phase at 75 Hz, 47° at 100 Hz, 70° at 150 Hz, on top of the
+  PI zero (ω/4, 14°) and the position loop (K at a fifth, ≈ 11°). An effective speed bandwidth of ≈ 150 Hz goes
+  unstable (30/150 at J × 1, 20/100 at J × 0.5). **15 / 75 Hz** is the robust choice while the inertia is an estimate:
+  stable over J × 0.5…2, 1 rpm at 1.15–1.27° (target 1°), 30 rpm at 2.3–2.5° (target 1°): at 30 rpm the 2·f_e
+  detent is at 11 Hz, near K, and the 264-per-turn cogging at 132 Hz above the speed bandwidth. That is what the
+  detent feedforward would remove (decision in P2.3/P4.2). Measuring J (FEATURES) would allow 20 / 100.

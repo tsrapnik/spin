@@ -1287,6 +1287,8 @@ struct foc_seq {
 	unsigned char origin_set; /**< RUN has seen the controller in RUN: origin valid. */
 	struct foc_pos origin;    /**< Electrical angle at position 0. */
 	struct foc_pos ref;       /**< Position reference, electrical. */
+	struct foc_pos fb_prev;   /**< Measured angle at the previous step, electrical. */
+	float w_meas;             /**< Speed feedback of the last step, rad/s mechanical. */
 	float pos;                /**< Measured position at the last step. */
 	float pos_ref;            /**< Position reference at the last step. */
 	float i_ff;               /**< Acceleration feedforward of the last step, A. */

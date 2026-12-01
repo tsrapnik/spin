@@ -136,6 +136,7 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 		}
 		s->origin = fb;
 		s->ref = fb;
+		s->fb_prev = fb;
 		s->origin_set = 1U;
 	}
 
@@ -175,10 +176,19 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 
 	s->w_cmd = v;
 	s->i_ff = foc_sanitizef(i_ff, s->i_max);
-	c->i_ref.q = foc_clampf(foc_pi_step(&s->speed, v - st->omega_f / pp, -s->i_max - s->i_ff,
-					    s->i_max - s->i_ff) +
-					s->i_ff,
-				-s->i_max, s->i_max);
+	/*
+	 * Speed feedback: the mean PLL speed over the last step, from the angle
+	 * difference. Exact average (no aliasing of the per-cycle PLL noise) with
+	 * half a step of delay, where omega_f's 60 degree average is up to 6.4 ms
+	 * late at low speed (LOG.md, P2.2).
+	 */
+	s->w_meas = (ts > 0.0f) ? foc_sanitizef(foc_pos_sub(fb, s->fb_prev) / (pp * ts), FLT_MAX)
+				: 0.0f;
+	s->fb_prev = fb;
+	c->i_ref.q = foc_clampf(
+		foc_pi_step(&s->speed, v - s->w_meas, -s->i_max - s->i_ff, s->i_max - s->i_ff) +
+			s->i_ff,
+		-s->i_max, s->i_max);
 	s->pos = foc_sanitizef(foc_pos_sub(fb, s->origin) / pp, FLT_MAX);
 	s->pos_ref = foc_sanitizef(foc_pos_sub(s->ref, s->origin) / pp, FLT_MAX);
 }

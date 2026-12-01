@@ -463,6 +463,28 @@ ZTEST(foc_seq, test_speed_mode_drag_and_hold)
 	zassert_within(s.w_cmd, c.w_max, 1e-3f, "full speed back: %f", (double)s.w_cmd);
 }
 
+/*
+ * Speed feedback of the position loop: the angle difference over one step
+ * (an exact mean of the PLL speed), not omega_f; across the turn-count wrap.
+ */
+ZTEST(foc_seq, test_position_speed_feedback)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+	struct foc_status st = at(origin0, 0.0f, 0.0f);
+	float x = 0.0f;
+
+	enter_run(&s, &c);
+	(void)foc_seq_step(&s, &st);
+	for (int k = 0; k < 50; k++) {
+		x += 7.5f * c.ts;
+		/* omega_f says something else: it must not be used. */
+		st = at(origin0, x, -100.0f);
+		(void)foc_seq_step(&s, &st);
+		zassert_within(s.w_meas, 7.5f, 1e-3f, "k %d: %f", k, (double)s.w_meas);
+	}
+}
+
 /* Acceleration feedforward J a / K_t while the profile accelerates. */
 ZTEST(foc_seq, test_position_feedforward)
 {
