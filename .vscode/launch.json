@@ -1,0 +1,111 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            // F5: build, flash via pyOCD, run to main. App from settings.json (spin.app).
+            "name": "Debug: nucleo (flash)",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "pyocd",
+            "serverpath": "/opt/python/venv/bin/pyocd",
+            "targetId": "stm32c542rct6",
+            // pyOCD 0.45 prints "listening on", cortex-debug 1.12 waits for "started on".
+            "overrideGDBServerStartedRegex": "GDB server (started|listening) (at|on) port",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/zephyr/zephyr.elf",
+            "armToolchainPath": "/opt/toolchains/zephyr-sdk-1.0.1/gnu/arm-zephyr-eabi/bin",
+            "toolchainPrefix": "arm-zephyr-eabi",
+            "gdbPath": "/opt/toolchains/zephyr-sdk-1.0.1/gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-gdb",
+            // Extracted from the pyOCD STM32C5 pack (not redistributable, kept out of the repo).
+            "svdFile": "${workspaceFolder}/.vscode/STM32C542.svd",
+            "runToEntryPoint": "main",
+            "preLaunchTask": "Build: nucleo"
+        },
+        {
+            // Attach to the running target without flashing or resetting.
+            "name": "Attach: nucleo",
+            "type": "cortex-debug",
+            "request": "attach",
+            "servertype": "pyocd",
+            "serverpath": "/opt/python/venv/bin/pyocd",
+            "targetId": "stm32c542rct6",
+            // pyOCD 0.45 prints "listening on", cortex-debug 1.12 waits for "started on".
+            "overrideGDBServerStartedRegex": "GDB server (started|listening) (at|on) port",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/build/zephyr/zephyr.elf",
+            "armToolchainPath": "/opt/toolchains/zephyr-sdk-1.0.1/gnu/arm-zephyr-eabi/bin",
+            "toolchainPrefix": "arm-zephyr-eabi",
+            "gdbPath": "/opt/toolchains/zephyr-sdk-1.0.1/gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-gdb",
+            "svdFile": "${workspaceFolder}/.vscode/STM32C542.svd"
+        },
+        {
+            // Shell on the integrated terminal (UART on stdin/stdout instead of a PTY).
+            "name": "Sim: motor_basic",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-native/motor_basic/zephyr/zephyr.exe",
+            "args": ["-uart_stdinout"],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "/usr/bin/gdb",
+            "setupCommands": [{ "text": "-enable-pretty-printing", "ignoreFailures": true }],
+            "preLaunchTask": "Build: sim motor_basic"
+        },
+        {
+            "name": "Test: lib/foc",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-native/test_foc/zephyr/zephyr.exe",
+            "args": ["-test=${input:ztestFilter}"],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "/usr/bin/gdb",
+            "setupCommands": [{ "text": "-enable-pretty-printing", "ignoreFailures": true }],
+            "preLaunchTask": "Build: test lib/foc"
+        },
+        {
+            "name": "Test: motor",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-native/test_motor/zephyr/zephyr.exe",
+            "args": ["-test=${input:ztestFilter}"],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "/usr/bin/gdb",
+            "setupCommands": [{ "text": "-enable-pretty-printing", "ignoreFailures": true }],
+            "preLaunchTask": "Build: test motor"
+        },
+        {
+            "name": "Test: power_stage",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-native/test_power_stage/zephyr/zephyr.exe",
+            "args": ["-test=${input:ztestFilter}"],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "/usr/bin/gdb",
+            "setupCommands": [{ "text": "-enable-pretty-printing", "ignoreFailures": true }],
+            "preLaunchTask": "Build: test power_stage"
+        },
+        {
+            "name": "Test: sim",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-native/test_sim/zephyr/zephyr.exe",
+            "args": ["-test=${input:ztestFilter}"],
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "/usr/bin/gdb",
+            "setupCommands": [{ "text": "-enable-pretty-printing", "ignoreFailures": true }],
+            "preLaunchTask": "Build: test sim"
+        }
+    ],
+    "inputs": [
+        {
+            "id": "ztestFilter",
+            "type": "promptString",
+            "description": "ztest filter: suite::test, '*' wildcards (e.g. foc_pi::*)",
+            "default": "*"
+        }
+    ]
+}

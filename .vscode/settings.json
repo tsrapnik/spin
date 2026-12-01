@@ -1,0 +1,6 @@
+{
+    "cmake.sourceDirectory": "/workdir/spin",
+    // Target app for Ctrl+Shift+B / F5 (tasks.json, launch.json). Builds into /workdir/build.
+    "spin.app": "spin/samples/motor_basic",
+    "spin.board": "nucleo_c542rc"
+}

@@ -1,0 +1,77 @@
+{
+    "version": "2.0.0",
+    "options": {
+        "cwd": "${workspaceFolder}"
+    },
+    "presentation": {
+        "clear": true
+    },
+    "tasks": [
+        {
+            // Ctrl+Shift+B. App/board from settings.json (spin.app, spin.board).
+            "label": "Build: nucleo",
+            "type": "shell",
+            "command": "west build -p auto -b ${config:spin.board} ${config:spin.app} -d ${workspaceFolder}/build",
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+        },
+        {
+            "label": "Build: nucleo (pristine)",
+            "type": "shell",
+            "command": "west build -p always -b ${config:spin.board} ${config:spin.app} -d ${workspaceFolder}/build",
+            "group": "build",
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+        },
+        {
+            // Flash without debugging (F5 flashes too).
+            "label": "Flash: nucleo",
+            "type": "shell",
+            "command": "pyocd flash -t stm32c542rct6 ${workspaceFolder}/build/zephyr/zephyr.hex",
+            "dependsOn": "Build: nucleo",
+            "problemMatcher": []
+        },
+        {
+            "label": "Build: sim motor_basic",
+            "type": "shell",
+            "command": "west build -p auto -b native_sim spin/samples/motor_basic -d ${workspaceFolder}/build-native/motor_basic",
+            "group": "build",
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+        },
+        {
+            "label": "Build: test lib/foc",
+            "type": "shell",
+            "command": "west build -p auto -b native_sim spin/tests/lib/foc -d ${workspaceFolder}/build-native/test_foc",
+            "group": "build",
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+        },
+        {
+            "label": "Build: test motor",
+            "type": "shell",
+            "command": "west build -p auto -b native_sim spin/tests/motor -d ${workspaceFolder}/build-native/test_motor",
+            "group": "build",
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+        },
+        {
+            "label": "Build: test power_stage",
+            "type": "shell",
+            "command": "west build -p auto -b native_sim spin/tests/power_stage -d ${workspaceFolder}/build-native/test_power_stage",
+            "group": "build",
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+        },
+        {
+            "label": "Build: test sim",
+            "type": "shell",
+            "command": "west build -p auto -b native_sim spin/tests/sim -d ${workspaceFolder}/build-native/test_sim",
+            "group": "build",
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+        },
+        {
+            // Same matrix as CI: native_sim, ASan/UBSan (native_sim/native/64), ARM build-only.
+            "label": "Test: all (twister)",
+            "type": "shell",
+            "command": "west twister -T spin/tests -T spin/samples -p native_sim -p native_sim/native/64 -p nucleo_c542rc -O ${workspaceFolder}/twister-out",
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] }
+        }
+    ]
+}

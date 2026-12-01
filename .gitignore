@@ -2,3 +2,5 @@ build/
 twister-out*/
 # Vendor datasheets/schematics: copyrighted, kept local only
 docs/ref/*.pdf
+# ST SVD, extracted from the pyOCD pack by post-create.sh (not redistributable)
+.vscode/*.svd
