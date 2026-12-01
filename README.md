@@ -318,10 +318,13 @@ at the default 1.5 V (a compromise with the audible 10 kHz tone, [docs/LOG.md](d
   72/72 starts right on the bench. The windows are short on purpose: the bias makes torque wherever the HF axis is a
   few degrees off the magnet axis.
 - **RUN**: the PLL error blends the two estimators, w·ε_HF + (1 − w)·ε_EMF (frequency aid × (1 − w)). The weight w is 1
-  below `hfi-blend-low-rpm`, 0 above `hfi-blend-high-rpm`, linear between, and rate-limited to `hfi-fade-ms`, so a
-  speed-estimate transient at standstill cannot hand the angle to an EMF that is not there. The injection fades out
-  above `hfi-off-rpm` (the motor is silent there) and back in below `hfi-blend-high-rpm`. The observer runs all the
-  time on the fundamental, so the EMF estimate is ready when the weight moves.
+  below `hfi-blend-low-rpm`, 0 above `hfi-blend-high-rpm`, linear between. The speed it is scheduled on is
+  min(|ω̂_f|, |ê|/ψ): when the rotor stops from speed (a hand, a stall) the EMF estimate falls within the observer's
+  time constant, while the averaged speed ω̂_f still reports the old speed for tens of milliseconds. Towards the HF
+  estimate (injection level and weight up) the schedule acts at once; towards the EMF it is rate-limited to
+  `hfi-fade-ms`, so a speed-estimate transient at standstill cannot hand the angle to an EMF that is not there. The
+  injection fades out above `hfi-off-rpm` (the motor is silent there) and comes back below `hfi-blend-high-rpm`. The
+  observer runs all the time on the fundamental, so the EMF estimate is ready when the weight moves.
 
 Bench (FIT1036, 24 V, AS5600 as reference only): standstill angle error +2 ± 4° el (the HF axis sits a few degrees off
 the magnet axis, repeatable per rotor position), held at 0 rpm against ±0.8 A by hand, ±100 and ±300 rpm through zero

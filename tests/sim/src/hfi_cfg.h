@@ -49,6 +49,7 @@ static inline struct foc_cycle_cfg hfi_cycle_cfg(void)
 	c.hfi_w_hi = 200.0f;
 	c.hfi_w_off = 300.0f;
 	c.hfi_t_fade = 0.02f;
+	c.hfi_psi = FIT1036_PSI;
 	return c;
 }
 

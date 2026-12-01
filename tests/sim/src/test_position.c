@@ -170,20 +170,17 @@ ZTEST(sim_position, test_repeatability)
 	zassert_true(ps.err_max < 10.0 * DEG);
 }
 
-/*
- * Time a hand takes to stop the rotor. A stop within a few ms (the stiff
- * spring alone) can slip the estimate by whole electrical turns when it
- * comes from the blend or EMF region (LOG.md, P2.3); 20 ms is a firm grip.
- */
+/* Time a hand takes to stop the rotor: a firm grip. 0: the stiff spring alone, ~2 ms. */
 #define HAND_T_STOP 0.02
 
 /*
  * The hand grabs the rotor, turns it by dist at w, slows to rest over
- * #HAND_T_STOP, holds 0.2 s and lets go. Returns the rest position relative
- * to where the hand grabbed it, after \p wait; *over: the largest swing past
+ * t_stop, holds 0.2 s and lets go. Returns the rest position relative to
+ * where the hand grabbed it, after \p wait; *over: the largest swing past
  * that position after release.
  */
-static double hand_turn(struct pos_sim *ps, double dist, double w, double wait, double *over)
+static double hand_turn_stop(struct pos_sim *ps, double dist, double w, double t_stop, double wait,
+			     double *over)
 {
 	double th0 = ps->d.p.theta_m;
 	double dir = (dist > 0.0) ? 1.0 : -1.0;
@@ -195,7 +192,7 @@ static double hand_turn(struct pos_sim *ps, double dist, double w, double wait, 
 
 	while (t_hold < 0.2) {
 		if (fabs(th - th0) >= fabs(dist)) {
-			wh = fmax(wh - w * ts / HAND_T_STOP, 0.0);
+			wh = (t_stop > 0.0) ? fmax(wh - w * ts / t_stop, 0.0) : 0.0;
 		}
 		if (wh == 0.0) {
 			t_hold += ts;
@@ -213,6 +210,11 @@ static double hand_turn(struct pos_sim *ps, double dist, double w, double wait, 
 		*over = fmax(*over, -dir * (ps->d.p.theta_m - th0));
 	}
 	return ps->d.p.theta_m - th0;
+}
+
+static double hand_turn(struct pos_sim *ps, double dist, double w, double wait, double *over)
+{
+	return hand_turn_stop(ps, dist, w, HAND_T_STOP, wait, over);
 }
 
 /* Held at 0: turned by hand a quarter, one and ten turns, both ways, slow and fast; snaps back. */
@@ -238,6 +240,38 @@ ZTEST(sim_position, test_hand_snap_back)
 		zassert_equal(ps.d.s.state, FOC_STATE_RUN);
 		zassert_true(fabs(rest) < 1.0 * DEG, "push %zu: rest %f deg", k, rest / DEG);
 		zassert_true(over < 5.0 * DEG, "push %zu: overshoot %f deg", k, over / DEG);
+	}
+}
+
+/*
+ * A fast turn stopped dead (the rotor stops in ~2 ms): above the blend the
+ * angle comes from the EMF alone, which vanishes at once. The injection
+ * must come back on |e| / psi, not on the lagging omega_f (LOG.md, P2.4:
+ * before, 5 of 32 such stops slipped by whole electrical turns).
+ */
+ZTEST(sim_position, test_hand_instant_stop)
+{
+	const double rpms[] = {200.0, 300.0, 500.0};
+
+	for (size_t i = 0; i < ARRAY_SIZE(rpms); i++) {
+		for (int dir = -1; dir <= 1; dir += 2) {
+			struct pos_sim ps;
+			double over;
+
+			init(&ps);
+
+			double rest =
+				hand_turn_stop(&ps, dir * TURN, rpms[i] * RPM, 0.0, 1.5, &over);
+
+			printf("hand %+.0f turn at %3.0f rpm, stopped dead: rest %+.2f deg mech, "
+			       "max "
+			       "angle err %.1f deg el\n",
+			       (double)dir, rpms[i], rest / DEG, ps.err_max / DEG);
+			zassert_true(fabs(rest) < 1.0 * DEG, "%f rpm dir %d: rest %f deg", rpms[i],
+				     dir, rest / DEG);
+			zassert_true(ps.err_max < 45.0 * DEG, "%f rpm dir %d: err %f deg el",
+				     rpms[i], dir, ps.err_max / DEG);
+		}
 	}
 }
 

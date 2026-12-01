@@ -1039,7 +1039,12 @@ struct foc_cycle_cfg {
 	 * \name HF injection (zero speed), see struct foc_hfi
 	 *
 	 * Active in RUN when hfi_vh > 0 and |hfi_ks| is accepted; otherwise
-	 * the v1 path runs unchanged. Speeds are |omega_f|, rad/s electrical.
+	 * the v1 path runs unchanged. Speeds are rad/s electrical, compared with
+	 * the schedule speed min(|omega_f|, |e| / hfi_psi): the EMF magnitude
+	 * falls with the observer bandwidth when the rotor stops, while
+	 * omega_f lags by its average. Towards the injection (level and HF
+	 * weight up) the schedule acts at once; towards the EMF it is
+	 * rate-limited by hfi_t_fade (LOG.md, P2.4).
 	 * \{
 	 */
 	float hfi_vh;     /**< Injection amplitude, V; 0: off. */
@@ -1047,8 +1052,10 @@ struct foc_cycle_cfg {
 	float hfi_w_lo;   /**< Below: PLL on the HF error only. */
 	float hfi_w_hi;   /**< Above: PLL on the EMF only; injection back on below it. */
 	float hfi_w_off;  /**< Above: injection fades out (hysteresis to hfi_w_hi). */
-	float hfi_t_fade; /**< Injection fade time 0 <-> full, s; 0: immediate. */
-			  /** \} */
+	float hfi_t_fade; /**< Fade time towards the EMF (full -> 0), s; 0: immediate. */
+	/** Flux linkage for the schedule speed |e| / psi, Wb; 0: |omega_f| only. */
+	float hfi_psi;
+	/** \} */
 };
 
 /**
@@ -1119,6 +1126,8 @@ struct foc_cycle {
 	float hfi_vh;          /**< Full amplitude, V. */
 	float hfi_w_lo, hfi_w_hi, hfi_w_off; /**< Sanitised speeds, rad/s electrical. */
 	float hfi_k_fade;                    /**< Level change per cycle. */
+	float hfi_inv_psi;                   /**< 1 / hfi_psi, 1/Wb; 0: not used. */
+	float e_mag;                         /**< |e| of the last step, V. */
 	float hfi_level;         /**< Injection level 0..1 (amplitude = level * hfi_vh). */
 	float hfi_s;             /**< Speed part of the HF weight, rate-limited, 0..1. */
 	float hfi_w;             /**< Weight of the HF error in the PLL of the last step, 0..1. */

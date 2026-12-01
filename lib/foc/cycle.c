@@ -32,6 +32,10 @@ static void hfi_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 	float t = pos_or_zero(cfg->hfi_t_fade);
 
 	c->hfi_k_fade = (t > c->ts) ? c->ts / t : 1.0f;
+
+	float psi = pos_or_zero(cfg->hfi_psi);
+
+	c->hfi_inv_psi = (psi > 0.0f) ? pos_or_zero(1.0f / psi) : 0.0f;
 }
 
 void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
@@ -103,6 +107,7 @@ static void reset(struct foc_cycle *c)
 	c->meas_id = 0U;
 	c->meas_n = 0U;
 	c->meas_sum = 0.0f;
+	c->e_mag = 0.0f;
 	c->turns = 0U;
 	c->th_prev = c->pll.theta;
 }
@@ -196,9 +201,7 @@ static void fill_status(const struct foc_cycle *c, struct foc_status *st, float 
 	st->omega = c->pll.omega;
 	st->omega_f = c->omega_f;
 	st->delta = foc_wrap_pi(c->theta_f - c->pll.theta);
-	st->e_mag =
-		foc_clampf(sqrtf(c->obs.e.alpha * c->obs.e.alpha + c->obs.e.beta * c->obs.e.beta),
-			   0.0f, FLT_MAX);
+	st->e_mag = c->e_mag;
 	st->i = c->cur.i;
 	st->v = c->cur.v;
 	st->vbus = vbus;
@@ -253,31 +256,43 @@ static void measure(struct foc_cycle *c, const struct foc_cmd *cmd, const struct
 	}
 }
 
-/* Speed part of the HF weight: 1 below w_lo, 0 above w_hi. */
-static float hfi_speed_weight(const struct foc_cycle *c)
+/* Speed part of the HF weight at the schedule speed w: 1 below w_lo, 0 above w_hi. */
+static float hfi_speed_weight(const struct foc_cycle *c, float w)
 {
 	float span = c->hfi_w_hi - c->hfi_w_lo;
-	float w = fabsf(c->omega_f);
 	float k = (span > 0.0f) ? (c->hfi_w_hi - w) / span : ((w < c->hfi_w_hi) ? 1.0f : 0.0f);
 
 	return foc_clampf(k, 0.0f, 1.0f);
 }
 
-/* Move x towards target by at most step. */
-static float ramp(float x, float target, float step)
+/* Towards target: up at once, down by at most step (towards the EMF only slowly). */
+static float up_now_down_slow(float x, float target, float step)
 {
-	return foc_clampf(target, x - step, x + step);
+	return (target >= x) ? target : foc_clampf(target, x - step, x);
 }
 
 /*
- * Injection level and the speed part of the HF weight for the next cycle,
- * from |omega_f|; \p entered: first cycle of RUN (start without fading).
- * HF_LOCK and POLARITY (\p hf): full injection, HF error only.
+ * Schedule speed: |omega_f|, or less when the EMF estimate says so. When
+ * the rotor stops from speed (a hand, a stall) |e| falls within the
+ * observer's time constant, while omega_f still reports the old speed for
+ * tens of milliseconds: without this the injection stays off while the
+ * EMF is gone and the angle drifts (LOG.md, P2.3).
  */
-static void hfi_schedule(struct foc_cycle *c, bool run, bool hf, bool entered)
+static float hfi_sched_speed(const struct foc_cycle *c)
 {
 	float w = fabsf(c->omega_f);
 
+	return (c->hfi_inv_psi > 0.0f) ? fminf(w, c->e_mag * c->hfi_inv_psi) : w;
+}
+
+/*
+ * Injection level and the speed part of the HF weight for the next cycle;
+ * \p entered: first cycle of RUN (start without fading). HF_LOCK and
+ * POLARITY (\p hf): full injection, HF error only. Towards the injection
+ * the schedule acts at once, towards the EMF it fades over hfi_t_fade.
+ */
+static void hfi_schedule(struct foc_cycle *c, bool run, bool hf, bool entered)
+{
 	if (hf) {
 		c->hfi_req = 1U;
 		c->hfi_level = 1.0f;
@@ -290,6 +305,9 @@ static void hfi_schedule(struct foc_cycle *c, bool run, bool hf, bool entered)
 		c->hfi_s = 0.0f;
 		return;
 	}
+
+	float w = hfi_sched_speed(c);
+
 	if (w < c->hfi_w_hi) {
 		c->hfi_req = 1U;
 	} else if (w > c->hfi_w_off) {
@@ -297,14 +315,14 @@ static void hfi_schedule(struct foc_cycle *c, bool run, bool hf, bool entered)
 	}
 
 	float lvl = (c->hfi_req != 0U) ? 1.0f : 0.0f;
-	float s = hfi_speed_weight(c);
+	float s = hfi_speed_weight(c, w);
 
 	if (entered) {
 		c->hfi_level = lvl;
 		c->hfi_s = s;
 	} else {
-		c->hfi_level = ramp(c->hfi_level, lvl, c->hfi_k_fade);
-		c->hfi_s = ramp(c->hfi_s, s, c->hfi_k_fade);
+		c->hfi_level = up_now_down_slow(c->hfi_level, lvl, c->hfi_k_fade);
+		c->hfi_s = up_now_down_slow(c->hfi_s, s, c->hfi_k_fade);
 	}
 }
 
@@ -341,6 +359,8 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 	v.beta -= u.beta;
 
 	struct foc_ab e = foc_obs_step(&c->obs, r.fund, v, c->pll.omega);
+
+	c->e_mag = foc_clampf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), 0.0f, FLT_MAX);
 
 	c->theta_f = foc_wrap_pi(c->theta_f + w_f * c->ts);
 	c->hfi_w = 0.0f;
@@ -431,6 +451,8 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	float w_f = foc_sanitizef(cmd->w_forced, c->w_max);
 	struct foc_ab v = foc_duty_to_ab(foc_duty_hist_applied(&c->hist), vbus);
 	struct foc_ab e = foc_obs_step(&c->obs, foc_clarke(i_abc), v, c->pll.omega);
+
+	c->e_mag = foc_clampf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), 0.0f, FLT_MAX);
 
 	c->theta_f = foc_wrap_pi(c->theta_f + w_f * c->ts);
 	if (c->state == FOC_STATE_RUN || cmd->pll_hold == 0U) {

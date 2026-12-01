@@ -52,6 +52,7 @@ static struct foc_cycle_cfg cycle_cfg = {
 	.hfi_w_hi = 180.0f * RPM_E,
 	.hfi_w_off = 260.0f * RPM_E,
 	.hfi_t_fade = 0.02f,
+	.hfi_psi = FIT1036_PSI,
 };
 
 static struct foc_seq_cfg seq_cfg = {

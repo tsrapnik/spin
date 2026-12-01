@@ -469,6 +469,7 @@ static int motor_init(const struct device *dev)
 				.hfi_w_hi = RPM_ELEC(n, hfi_blend_high_rpm),                       \
 				.hfi_w_off = RPM_ELEC(n, hfi_off_rpm),                             \
 				.hfi_t_fade = DT_INST_PROP(n, hfi_fade_ms) * 1e-3f,                \
+				.hfi_psi = DT_INST_PROP(n, flux_linkage_micro_webers) * 1e-6f,     \
 			},                                                                         \
 		.seq =                                                                             \
 			{                                                                          \

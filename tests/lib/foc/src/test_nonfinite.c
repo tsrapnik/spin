@@ -846,6 +846,7 @@ static struct foc_cycle_cfg cyc_cfg_hfi(void)
 	c.hfi_w_hi = 200.0f;
 	c.hfi_w_off = 300.0f;
 	c.hfi_t_fade = 0.02f;
+	c.hfi_psi = 0.0096f;
 	return c;
 }
 
@@ -872,6 +873,7 @@ static const size_t cyc_fields[] = {
 	offsetof(struct foc_cycle_cfg, hfi_w_hi),
 	offsetof(struct foc_cycle_cfg, hfi_w_off),
 	offsetof(struct foc_cycle_cfg, hfi_t_fade),
+	offsetof(struct foc_cycle_cfg, hfi_psi),
 };
 
 static bool cycle_hfi_ok(const struct foc_cycle *c)
@@ -881,7 +883,8 @@ static bool cycle_hfi_ok(const struct foc_cycle *c)
 	       in_range(c->hfi_vh, 0.0f, FLT_MAX) && in_range(c->hfi_k_fade, 0.0f, 1.0f) &&
 	       in_range(c->hfi_w_lo, 0.0f, FLT_MAX) && c->hfi_w_hi >= c->hfi_w_lo &&
 	       c->hfi_w_off >= c->hfi_w_hi && isfinite(c->hfi_w_off) &&
-	       in_range(c->th_prev, -FOC_PI_F, FOC_PI_F);
+	       in_range(c->th_prev, -FOC_PI_F, FOC_PI_F) && in_range(c->e_mag, 0.0f, FLT_MAX) &&
+	       in_range(c->hfi_inv_psi, 0.0f, FLT_MAX);
 }
 
 static void set_field(void *cfg, size_t off, float x)

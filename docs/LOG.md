@@ -1084,3 +1084,20 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   (60° average, low-passed) still reports the old speed for tens of ms, so the injection stays faded out while the EMF
   is gone, and the angle drifts. The scenarios use a 20 ms stop. A fix belongs in the estimator (bring the injection
   back when |ê| collapses below ψ·|ω̂|, or schedule it on a faster speed), not in the position loop.
+
+#### P2.4 injection after an abrupt stop
+
+- 2026-12-01 (P2.4, user decision: fix the P2.3 slip in the estimator): two changes in `foc_cycle`'s HF schedule.
+  (1) Schedule speed min(|ω̂_f|, |ê|/ψ) for the injection hysteresis and the speed weight, `foc_cycle_cfg.hfi_psi`
+  (DT flux linkage in the motor device, sim and hfi_bench; 0 keeps |ω̂_f|). |ê| is now computed once per cycle in the
+  step and reused by the status (no extra sqrt). (2) Asymmetric fade: level and speed weight rise at once, fall at
+  most by the fade step (v2 ramped both ways; the limit exists for the fade towards the EMF only).
+- Instant hand stops (sim hand alone, rotor stops in ≈ 2 ms) from 1 turn (+0…22° in 4 steps) at 100/200/300/500 rpm,
+  both ways, from a fresh start each (32 runs): old code 5 of 32 slipped by whole electrical turns; asymmetric fade
+  alone 0 of 32 but transient angle errors up to 180° el (mean of the per-run maxima 124°: it came back by luck);
+  both 0 of 32, worst 25.6° el, mean 16°. 20 ms stops: 25.6° el worst either way. New scenario
+  `sim_position::test_hand_instant_stop` (200/300/500 rpm, both ways: rest within 0.04° mech, ≤ 25.6° el); the other
+  scenarios, v2 HFI ones included, pass unchanged.
+- Risk: a ψ set too high in DT makes |ê|/ψ read low, so the schedule leans to the HF side (injection on and HF weight
+  up at higher speed than the blend speeds say); too low has no effect (|ω̂_f| is the smaller one). Cost per cycle: a
+  multiply and a VMINNM.
