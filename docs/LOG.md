@@ -872,4 +872,6 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - User, by hand at low speed: 30 rpm visibly uneven, 1 rpm stick-slip (creep, stick, jump). Mostly detent/cogging
   torque against a speed-only loop and speed-estimate noise at that speed, not the HF angle error (≤ 0.5 % torque):
   backlog items (position-controlled low speed, detent feedforward) in FEATURES.md.
-
+- 2026-12-01: samples/motor_basic on nucleo_c542rc now sets `zero-speed = "hfi"` and `FIT1036_DT_HFI` in its board
+  overlay (was the scratch overlay above). Without it, F5 / Ctrl+Shift+B on this branch built the v1 align and I/f
+  start, which looked like a stale build. native_sim keeps align-if.

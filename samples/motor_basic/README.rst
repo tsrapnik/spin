@@ -48,10 +48,14 @@ At 24 V the bridge runs out of voltage at about 980 rpm with this friction:
 higher targets settle there (``v_dq`` at about 12.5 V).
 
 On the NUCLEO-C542RC + IHM16M1 the overlay is set up for a 24 V supply
-with a current limit of about 1.5 A: 0.5 A align and I/f, 0.8 A maximum,
-2 A trip, 20 V under-voltage trip, 1000 rpm maximum (the 24 V no-load
-voltage limit is about 1130 rpm). For 12 V runs lower ``vbus-min`` to 9 V
-and ``max-speed-rpm`` to 500 (the 12 V voltage limit is about 560 rpm). Secure the motor (the rotor jumps during align), then::
+with a current limit of about 1.5 A: 0.8 A maximum, 2 A trip, 20 V
+under-voltage trip, 1000 rpm maximum (the 24 V no-load voltage limit is
+about 1130 rpm). For 12 V runs lower ``vbus-min`` to 9 V and
+``max-speed-rpm`` to 500 (the 12 V voltage limit is about 560 rpm). It
+starts and runs through zero speed with HF injection (``zero-speed =
+"hfi"``): the motor hums below the HFI off speed and holds at
+``motor start 0``. Remove those two lines from the overlay for the v1
+align and I/f start (0.5 A). Secure the motor, then::
 
    west build -b nucleo_c542rc spin/samples/motor_basic -d <build>
    pyocd flash -t stm32c542rct6 <build>/zephyr/zephyr.hex

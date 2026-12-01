@@ -68,5 +68,8 @@
 		 * 1000 rpm (EMF 11.1 V) leaves 1.4 V for R * i_q and acceleration.
 		 */
 		max-speed-rpm = <1000>;
+		/* Start and run through zero speed with HFI (docs/LOG.md, Z5). */
+		zero-speed = "hfi";
+		FIT1036_DT_HFI;
 	};
 };
