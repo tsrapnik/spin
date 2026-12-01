@@ -143,12 +143,12 @@ result here.
   on nucleo: speed 75 Hz (LOG.md, P3.1)
 
 ### P4 Hardware
-- [~] P4.1 `samples/hfi_bench`: `zs` position profiles logged against the AS5600 (position error, following error,
+- [x] P4.1 `samples/hfi_bench`: `zs` position profiles logged against the AS5600 (position error, following error,
   speed sd). Snap back after hand turns, repeatability sequence, ±90° steps, 1 / 30 rpm. ISR timing (`ps timing`)
   Bench code done (`zs pos/hold/rep/step/slow`, native_sim self-check). Automated bench runs done: steps ≤ 0.3 %
   overshoot, within 1° after ≤ 136 ms; repeatability 20 × ±10 turns within 0.11° mech, no trend; low speed lag spread
-  2.7–3.8° (1 rpm) and 4.3° (30 rpm) against 1°, partly encoder and HF-axis error; ISR max 42 %. Open: hand test
-  (`zs hold`), separating the low-speed error (LOG.md, P4.1)
+  2.7–3.8° (1 rpm) and 4.3° (30 rpm) against 1°, partly encoder and HF-axis error; ISR max 42 %. Hand test: pushed
+  3.09 turns, rests 0.00° mech from the start. The low-speed gap goes to P4.2 (LOG.md, P4.1)
 - [ ] P4.2 Tune the defaults (position bandwidth, speed-mode lag) from P4.1; decide on the detent feedforward (only if
   the low-speed target is missed; then plan it here as P4.3, with a patent search first)
 

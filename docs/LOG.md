@@ -1146,3 +1146,6 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   41 %), end max 33.8 µs; during `motor pos 3600 300` the same (max 20.8 µs, end 33.5 µs). `motor pos 3600 300` and
   `motor pos 0` landed with position = reference = target. Motor-thread `late` = 11 since boot (in the start or
   the shell traffic; not investigated).
+- 2026-12-01 (P4.1, hand test by the user): `zs start`, `zs hold 20`, rotor turned by hand and let go: "pushed up to
+  1111.8 deg (3.09 turns), rests -0.00 deg mech from the start (encoder), estimate +0.00 deg". Snap back from more than
+  three turns to within one encoder count (0.088°); no slip, no fault.
