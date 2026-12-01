@@ -7,10 +7,10 @@ X-NUCLEO-IHM16M1 + DFRobot FIT1036; CI runs on `native_sim`.
 
 ## Living docs — update after every step
 
-- `docs/PLAN.md`: the **current phase** (v2: zero-speed operation by HF injection): goal, decisions (binding),
-  IP rules, backup plan and rejected alternatives, milestones (Z0…) with status markers. Mark progress as you go.
+- `docs/PLAN.md`: the **current phase** (v3: sensorless position control): goal, decisions (binding),
+  IP rules and rejected alternatives, milestones (P0…) with status markers. Mark progress as you go.
 - `docs/DESIGN.md`: **binding decisions of finished phases** (v1 table), module layout, power-stage contract,
-  verification. Read it and the plan's decisions before designing anything.
+  verification (v1 and v2 tables). Read it and the plan's decisions before designing anything.
 - `docs/LOG.md`: **engineering log**, append-only: findings with numbers, cause and fix after every step, in the
   current phase's section. Refer to entries as "LOG.md, <heading>".
 - `docs/FEATURES.md`: backlog. Anything not needed for v1 goes here, not into code.

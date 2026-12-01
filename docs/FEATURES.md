@@ -81,7 +81,7 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   commissioning heat-up/cool-down with a DC current (same R measurement). The filter averages noise, **not** the
   systematic error of z (bridge, dead time): that bias sets the accuracy floor. Gives the average winding
   temperature, not the hot spot. Use: derating, overtemperature fault, Rs feed to the observer
-- Torque mode, position control layer, Zephyr `sensor`-based encoder/Hall fallback
+- Torque mode, Zephyr `sensor`-based encoder/Hall fallback (position control layer: scheduled, PLAN.md v3)
 - Regenerative braking / DC-bus over-voltage chopper control
 
 ## Zero speed: beyond v2
@@ -109,7 +109,7 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
     during HF_LOCK/POLARITY and under load, less while holding at light load
   - Measure: sound level (phone app or microphone) and angle noise against the encoder per option, as in the Z5.3
     V_h table
-- **Position-controlled very-low-speed mode** (from Z5.3 hand tests): at 30 rpm the motor runs visibly uneven, at
+- **Position-controlled very-low-speed mode** (scheduled: PLAN.md v3, "Speed mode on the position loop"; from Z5.3 hand tests): at 30 rpm the motor runs visibly uneven, at
   1 rpm it creeps, sticks and jumps (stick-slip). Cause: detent/cogging torque (24N22P cogging, 8 mNm at 2·f_e and
   ≈ 2 mNm friction, LOG.md Z1.1) against a speed-only PI on a tiny inertia, and a speed estimate whose noise (σ ≈ 3 rpm
   at 1.5 V injection) exceeds the reference at 1 rpm. Fix: below a few tens of rpm ramp an angle reference and close
