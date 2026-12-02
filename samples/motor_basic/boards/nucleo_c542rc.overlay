@@ -72,9 +72,10 @@
 		zero-speed = "hfi";
 		FIT1036_DT_HFI;
 		/*
-		 * Speed loop inside the position loop (15 Hz by default, a fifth):
-		 * sim tuning for the FIT1036, stable for inertia x0.5..2 (docs/LOG.md, P2.2b).
+		 * Speed loop inside the position loop (20 Hz by default, 0.8 of it):
+		 * bench tuning with the measured inertia; quiet up to 25 Hz, audible
+		 * from 30 Hz (docs/LOG.md, P4.2).
 		 */
-		speed-bandwidth-hz = <75>;
+		speed-bandwidth-hz = <25>;
 	};
 };

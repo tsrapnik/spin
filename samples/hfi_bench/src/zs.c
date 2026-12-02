@@ -12,8 +12,8 @@
  * detent), at each an HFI start from standstill; PLL angle and polarity
  * against the encoder, rotor motion before RUN.
  *
- * v3 (P4.1), position loop as the pmsm,motor defaults (15 Hz over a 75 Hz
- * speed loop, 30 deg lag): "zs pos", "zs hold" (push by hand, it returns),
+ * v3 (P4.1), position loop as samples/motor_basic (20 Hz over a 25 Hz
+ * speed loop, measured inertia, 30 deg lag): "zs pos", "zs hold" (push by hand, it returns),
  * "zs rep" (repeatability), "zs step" (overshoot, settling), "zs slow"
  * (lag behind the ideal ramp at low speed). Positions against the raw
  * encoder counts, unwrapped while sampling every <= 10 ms.
@@ -66,7 +66,7 @@ static struct foc_seq_cfg seq_cfg = {
 	.pole_pairs = FIT1036_PP,
 	.j = FIT1036_J,
 	.psi = FIT1036_PSI,
-	.bw_speed_hz = 75.0f,
+	.bw_speed_hz = 25.0f,
 	.i_max = 0.8f,
 	.i_start = 0.5f,
 	.t_align = 0.1f,
@@ -79,7 +79,7 @@ static struct foc_seq_cfg seq_cfg = {
 	.i_pol = 0.5f,
 	.t_pol_ramp = 0.003f,
 	.t_pol_meas = 0.005f,
-	.bw_pos_hz = 15.0f,
+	.bw_pos_hz = 20.0f,
 	.lag = 30.0f * (FOC_PI_F / 180.0f),
 };
 

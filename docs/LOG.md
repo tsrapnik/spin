@@ -1190,3 +1190,30 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   (missing delay or noise in the sim: HF angle noise through the 1 ms speed difference, PLL dynamics, current limit);
   postponed by the user, as is the detent feedforward. Next: measured J in the FIT1036 parameters and the sim, then
   bench tuning in small steps around 20–30 Hz speed.
+
+#### P4.2 measured inertia in the parameters, bench gains
+
+- 2026-12-02 (P4.2, user: rework with the measured J): `FIT1036_INERTIA_NANO_KG_M2` 6000 → 24000 (HARDWARE.md).
+  Plant and controller in the sim now both use it, so every sim number before this entry that depends on the
+  dynamics (P1.1 baseline, P2.2b gain sweep, P2.3 and P2.4 scenarios) was for a rotor 4× too light.
+- 15 test cases (both builds) failed with the new J; each was checked:
+  - plant `test_mechanics`: 20 mNm no longer reverses 100 rad/s within 50 ms: load 0.1 Nm (test arithmetic only).
+  - v1 start (`sim_startup`): with the real J the align/I-f current is an undamped ≈ 43 Hz spring (K_t·i·p =
+    1.74 Nm/rad): the rotor swings 60–80 rad/s p-p in I/f, the handover catches δ at any phase (preload 0.51 A where
+    the steady lag gives 0.36 A), and from the dead point without friction the observer locks only ≈ 30 ms into RUN
+    (3 rad error). With the measured standstill friction (2.1 mNm, now in the tests) all 14 starts lock (≤ 0.079 rad
+    0.2 s into RUN); overshoot into RUN up to 19 % from the dead point. **Known v1 limit**, not a code regression:
+    the light sim rotor hid it; active damping (FEATURES) would fix it. The bench uses the HFI start. Bounds:
+    transient angle 0.1 rad, overshoot 25 %, preload (load + J·a)/K_t ± 50 %.
+  - `sim_speed` voltage limit: stepping down from the limit saturates the current ≈ 7 ms: 8 % undershoot (bound 10 %).
+  - v2 baseline (`sim_low_speed`, v2 speed loop, 50 Hz): 1 rpm stuck 44 % (was 75 %), lag 4.0° (8.2°); 30 rpm speed sd
+    27 % (105 %), 2.1° (6.5°); the v2 "position spring" K_i·K_t is 0.6 Nm/rad, so pushes below the current limit are
+    now ≈ 10° (8° in the test, back within 1°), a turn stays at 346°. Bounds updated; the problem stays visible.
+  - v3 position (`sim_position`), gains now 25 / 20 Hz (bench): all scenarios pass; 1 / 30 rpm lag 1.23 / 2.33°
+    (bench 2.1 / 3.7°: the sim lacks the position-dependent HF axis error); instant stops rest within 0.43°; load
+    step deviation 10.2° (bound 15°, the softer loop).
+  - device tests (`motor_hfi`, `motor_position`): pass with `speed-bandwidth-hz = <25>` in `hfi.overlay`.
+- Defaults (user: 25 / 20 Hz): `position-bandwidth-hz` default 0.8 × `speed-bandwidth-hz` (was a fifth), build check
+  ≤ speed (was ≤ speed / 4): on the bench the textbook ratio was too soft against the detent and stiffer speed loops
+  got loud. samples/motor_basic and hfi_bench: speed 25 Hz, position 20 Hz. Why the hardware's speed-loop limit is
+  so far below the sim's is postponed (user), as is the detent feedforward.

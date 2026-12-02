@@ -392,7 +392,7 @@ docs/BRINGUP.md, stage 5). All gains follow from these values and the bandwidth 
 | Property | Default | Change when |
 |---|---|---|
 | `current-bandwidth-hz` | 500 | ≤ f_PWM/20 |
-| `speed-bandwidth-hz` | 50 | Inertia measured; slower for noisy loads. Under the position loop (`"hfi"`): FIT1036 75 |
+| `speed-bandwidth-hz` | 50 | Inertia measured (the gains follow from it); slower for noisy loads. Under the position loop (`"hfi"`): FIT1036 25 (audible from 30) |
 | `observer-bandwidth-hz`, `pll-bandwidth-hz` | 2000, 150 | Rarely |
 | `handover-speed-rpm` | 290 | p·ψ·ω_handover must clearly exceed R·i_start |
 | `align-time-ms`, `start-acceleration-rpm-per-s` | 100, 3000 | Heavy loads / high inertia |
@@ -411,7 +411,7 @@ With `zero-speed = "hfi"` (`handover-speed-rpm`, `align-time-ms`, `start-acceler
 | `hf-lock-time-ms` | 50 | Rarely; ≥ a few PLL time constants |
 | `polarity-current-milliamps` | 500 | Contrast too small at some rotor position (docs/BRINGUP.md, stage 13) |
 | `polarity-window-ms`, `polarity-ramp-ms` | 5, 3 | Rotor moves during the test: shorter |
-| `position-bandwidth-hz` | 0 = speed-bandwidth-hz / 5 | At most speed-bandwidth-hz / 4 (build check) |
+| `position-bandwidth-hz` | 0 = 0.8 × speed-bandwidth-hz | At most speed-bandwidth-hz (build check) |
 | `speed-mode-lag-degrees` | 30 | How far a stalled rotor may fall behind in speed mode before the reference is dragged (no catch-up) |
 
 Build-time checks (`BUILD_ASSERT`) reject missing or round inductances, a voltage above vbus-min / 4 and blend speeds

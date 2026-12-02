@@ -420,11 +420,11 @@ static int motor_init(const struct device *dev)
 
 /* zero-speed = "hfi" (enum index 1). */
 #define IS_HFI(n) (DT_INST_ENUM_IDX(n, zero_speed) == 1)
-/* Position-loop gain in Hz: the property, or a fifth of the speed bandwidth. */
+/* Position-loop gain in Hz: the property, or 0.8 of the speed bandwidth (bench, LOG.md P4.2). */
 #define POS_BW_HZ(n)                                                                               \
 	((DT_INST_PROP(n, position_bandwidth_hz) > 0)                                              \
 		 ? (float)DT_INST_PROP(n, position_bandwidth_hz)                                   \
-		 : (float)DT_INST_PROP(n, speed_bandwidth_hz) / 5.0f)
+		 : 0.8f * (float)DT_INST_PROP(n, speed_bandwidth_hz))
 #define LD_NH(n)          ((int64_t)DT_INST_PROP(n, d_inductance_nano_henries))
 #define LQ_NH(n)          ((int64_t)DT_INST_PROP(n, q_inductance_nano_henries))
 /* |k_s| in [FOC_HFI_KS_MIN, FOC_HFI_KS_MAX] = [1 %, 90 %], in integers. */
@@ -459,9 +459,9 @@ static int motor_init(const struct device *dev)
 
 #define MOTOR_DEFINE(n)                                                                            \
 	BUILD_ASSERT(DT_INST_PROP(n, position_bandwidth_hz) >= 0 &&                                \
-			     4 * DT_INST_PROP(n, position_bandwidth_hz) <=                         \
+			     DT_INST_PROP(n, position_bandwidth_hz) <=                             \
 				     DT_INST_PROP(n, speed_bandwidth_hz),                          \
-		     "position-bandwidth-hz must be in 0..speed-bandwidth-hz / 4");                \
+		     "position-bandwidth-hz must be in 0..speed-bandwidth-hz");                    \
 	BUILD_ASSERT(DT_INST_PROP(n, speed_mode_lag_degrees) >= 0,                                 \
 		     "speed-mode-lag-degrees must be >= 0");                                       \
 	BUILD_ASSERT(DT_INST_PROP(n, pole_pairs) > 0, "pole-pairs must be > 0");                   \

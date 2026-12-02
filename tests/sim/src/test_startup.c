@@ -7,13 +7,21 @@
 
 #include <math.h>
 #include <zephyr/ztest.h>
+#include <pmsm/motors/fit1036.h>
 
 #include "drive.h"
 #include "sim.h"
 
+/*
+ * With the bearing friction measured at standstill (Z1.1 map). Without any,
+ * the measured inertia swings so far in align and I/f (60-80 rad/s p-p) that
+ * the observer locks only ~30 ms after the handover from the dead point
+ * (LOG.md, P4.2 inertia); the friction damps that, as on the bench.
+ */
 static void start(struct drive *d, double theta0, float w)
 {
 	drive_init(d, &sim_motor, &drive_cycle_cfg, &drive_seq_cfg);
+	d->p.t_fric = FIT1036_FRICTION;
 	d->p.theta_e = theta0;
 	foc_seq_start(&d->s, w);
 }
@@ -64,9 +72,15 @@ ZTEST(sim_startup, test_start_any_angle)
 			/* Rotor follows the forced angle in the start direction. */
 			zassert_true(d.p.wm * (double)ws[w] > 0.0, "th0 %f: wm %f", th0[n], d.p.wm);
 			r = watch(&d, 0.2f);
-			zassert_true(r.ang < 0.05, "th0 %f w %f: angle %e", th0[n], (double)ws[w],
+			/* 0.07 rad with the measured inertia: 12 mNm to accelerate to 50 rad/s. */
+			zassert_true(r.ang < 0.1, "th0 %f w %f: angle %e", th0[n], (double)ws[w],
 				     r.ang);
-			zassert_true(fabs(r.hi) < 1.05 * 50.0 && fabs(r.lo) < 1.05 * 50.0,
+			/*
+			 * The align/I-f swing carries into RUN: with the measured inertia
+			 * the current is an undamped ~43 Hz spring, up to 19 % overshoot
+			 * from the dead point. Known v1 limit: active damping (FEATURES).
+			 */
+			zassert_true(fabs(r.hi) < 1.25 * 50.0 && fabs(r.lo) < 1.25 * 50.0,
 				     "th0 %f: overshoot %f %f", th0[n], r.lo, r.hi);
 			r = watch(&d, 0.1f);
 			zassert_within(d.p.wm, (double)ws[w], 1e-3, "th0 %f: wm %f", th0[n],
@@ -100,7 +114,15 @@ ZTEST(sim_startup, test_start_loaded)
 	zassert_within((double)d.st.delta, delta, 0.1, "delta %f expected %f", (double)d.st.delta,
 		       delta);
 	zassert_true(drive_until(&d, FOC_STATE_RUN, 0.1f) > 0.0);
-	zassert_within((double)d.s.speed.integ, load / kt, 0.15 * load / kt, "preload %f",
+	/*
+	 * The preload is the torque the rotor gets at the switch, i_start sin(delta).
+	 * With the measured inertia the rotor swings in I/f (+-4 rad/s around the
+	 * forced speed, delta 0.23..0.55 rad; no damping in I/f, FEATURES), so it
+	 * is load + J a at the mean, plus the swing: within half of that.
+	 */
+	double pre = (load + (double)sim_motor.j * (double)drive_seq_cfg.accel_start) / kt;
+
+	zassert_within((double)d.s.speed.integ, pre, 0.5 * pre, "preload %f",
 		       (double)d.s.speed.integ);
 	r = watch(&d, 0.02f);
 	zassert_true(r.lo > 0.9 * (double)drive_seq_cfg.w_handover, "dip to %f", r.lo);

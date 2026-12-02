@@ -247,7 +247,8 @@ ZTEST(plant, test_mechanics)
 	prm.b = 0.0f;
 	init(&p, prm);
 	p.wm = wm0;
-	p.t_load = 2e-2;
+	/* Enough to reverse 100 rad/s within the 50 ms (J from fit1036.h). */
+	p.t_load = 1e-1;
 	for (int k = 0; k < 1000; k++) {
 		plant_step(&p, zero);
 	}

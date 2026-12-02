@@ -13,7 +13,9 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - Report voltage saturation in `motor_status` (and `motor status`): at the voltage limit the speed silently
   settles below the target (sample at 24 V with 1 mNm·s/rad friction tops out at ≈ 980 rpm); SPMSM field weakening
   to go beyond it
-- Active damping of the align/I/f swing (q current from the EMF in the forced frame), if the hardware needs it
+- Active damping of the align/I/f swing (q current from the EMF in the forced frame). Needed with the measured
+  inertia (2.4e-5 kg·m², LOG.md P4.2): the align/I-f current is an undamped ≈ 43 Hz spring on the FIT1036, 60–80 rad/s
+  p-p speed swing in I/f in the sim, up to 19 % overshoot into RUN from the dead point; only friction damps it
 - Minimum running speed below the handover speed on the v1 (I/f) path (the observer tracks down to ≈ 5 rad/s once
   locked); HFI motors run down to 0 since v2
 - Runtime parameter override (API + shell `motor params`)

@@ -15,4 +15,6 @@
 &motor0 {
 	zero-speed = "hfi";
 	FIT1036_DT_HFI;
+	/* As samples/motor_basic on the bench (docs/LOG.md, P4.2). */
+	speed-bandwidth-hz = <25>;
 };

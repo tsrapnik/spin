@@ -91,16 +91,17 @@ static double hand_push(struct drive *d, double dist, double w)
 ZTEST(sim_low_speed, test_push_at_zero_speed)
 {
 	struct drive d;
-	const double dist[] = {30.0 * DEG, -30.0 * DEG, 360.0 * DEG, -360.0 * DEG};
+	/* K_i K_t = 0.6 Nm/rad with the measured inertia: 0.8 A at ~12 deg. */
+	const double dist[] = {8.0 * DEG, -8.0 * DEG, 360.0 * DEG, -360.0 * DEG};
 
 	init(&d);
 	for (size_t k = 0; k < ARRAY_SIZE(dist); k++) {
 		double rest = hand_push(&d, dist[k], 60.0 * RPM);
 
 		zassert_equal(d.s.state, FOC_STATE_RUN);
-		if (fabs(dist[k]) < 90.0 * DEG) {
+		if (fabs(dist[k]) < 10.0 * DEG) {
 			/* Below the current limit: springs back to within a few degrees. */
-			zassert_true(fabs(rest) < 5.0 * DEG, "rest %f deg", rest / DEG);
+			zassert_true(fabs(rest) < 3.0 * DEG, "rest %f deg", rest / DEG);
 		} else {
 			/* Baseline: most of a saturating push stays. */
 			zassert_true(fabs(rest) > 0.5 * fabs(dist[k]), "rest %f deg", rest / DEG);
@@ -156,8 +157,11 @@ ZTEST(sim_low_speed, test_1rpm)
 	init(&d);
 	run_at(&d, 1.0, 6.0f, &sd, &stuck, &lag);
 	zassert_equal(d.s.state, FOC_STATE_RUN);
-	/* Baseline (stick-slip, as on the bench); the position loop: test_position.c. */
-	zassert_true(stuck > 0.5 && lag > 3.0 * DEG, "stuck %f lag %f deg", stuck, lag / DEG);
+	/*
+	 * Baseline (stick-slip, as on the bench); the position loop: test_position.c.
+	 * Measured inertia: stuck 44 % of the time, 4.0 deg (was 75 %, 8.2 deg).
+	 */
+	zassert_true(stuck > 0.3 && lag > 3.0 * DEG, "stuck %f lag %f deg", stuck, lag / DEG);
 }
 
 ZTEST(sim_low_speed, test_30rpm)
@@ -168,8 +172,11 @@ ZTEST(sim_low_speed, test_30rpm)
 	init(&d);
 	run_at(&d, 30.0, 1.0f, &sd, &stuck, &lag);
 	zassert_equal(d.s.state, FOC_STATE_RUN);
-	/* Baseline (uneven, as on the bench); the position loop: test_position.c. */
-	zassert_true(sd > 0.5 && lag > 3.0 * DEG, "sd %f lag %f deg", sd, lag / DEG);
+	/*
+	 * Baseline (uneven, as on the bench); the position loop: test_position.c.
+	 * Measured inertia: speed sd 27 %, 2.1 deg (was 105 %, 6.5 deg).
+	 */
+	zassert_true(sd > 0.15 && lag > 1.5 * DEG, "sd %f lag %f deg", sd, lag / DEG);
 }
 
 ZTEST_SUITE(sim_low_speed, NULL, NULL, NULL, NULL, NULL);

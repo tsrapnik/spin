@@ -9,7 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Sensorless position control for `zero-speed = "hfi"` motors: a position loop around the speed loop
-  (`position-bandwidth-hz`, default a fifth of `speed-bandwidth-hz`), online trapezoid profile,
+  (`position-bandwidth-hz`, default 0.8 of `speed-bandwidth-hz`), online trapezoid profile,
   `motor_set_position()`, shell `motor pos <deg> [rpm]`, position fields in `motor_status`. Positions are
   relative to where the closed loop began. A held rotor pushed away by any distance returns; speed mode
   runs as a position ramp (no creep at low speed, holds position at 0), with `speed-mode-lag-degrees`
@@ -31,7 +31,8 @@ All notable changes to this project are documented here. The format follows
 
 - HFI: the injection schedule uses min(|ω̂|, |ê|/ψ) and comes back at once (only the fade towards the
   back-EMF is rate-limited), so a rotor stopped abruptly from speed keeps its angle.
-- `samples/motor_basic` on nucleo_c542rc: `speed-bandwidth-hz` 75.
+- FIT1036 inertia measured: 2.4e-5 kg·m² (was the estimate 6e-6); `samples/motor_basic` on nucleo_c542rc:
+  `speed-bandwidth-hz` 25 (position 20 Hz).
 - `samples/motor_basic` on nucleo_c542rc starts with HF injection (`zero-speed = "hfi"`).
 
 ## [0.1.1] - 2026-11-30

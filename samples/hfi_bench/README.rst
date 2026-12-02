@@ -61,7 +61,7 @@ On ``native_sim`` the plant angle replaces the encoder and ``main()`` first
 checks a sweep against the round-rotor plant (``hfi self-check: ok``).
 
 Zero-speed drive with the library (``zs``; ``foc_cycle`` + ``foc_seq`` as the
-``pmsm,motor`` defaults: HFI start, position loop 15 Hz over a 75 Hz speed
+``samples/motor_basic``: HFI start, position loop 20 Hz over a 25 Hz speed
 loop, 0.8 A). The encoder is only read for comparison:
 
 - ``zs start [rpm]``, ``zs speed <rpm>``, ``zs stop``, ``zs status``,

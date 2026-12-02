@@ -18,7 +18,8 @@
  *   Z1.2 HF response): L_d 0.47 mH, L_q 0.81 mH, saliency ratio 26 % at
  *   one position, 22-36 % over a turn. Saturation saliency: L_d falls
  *   with +i_d (polarity), the axis moves about 9 degrees el per A of i_q.
- * - Inertia: estimate (rotor ring), not measured yet.
+ * - Inertia: measured with a torque step on the bench (LOG.md, P4.2 inertia):
+ *   2.4e-5 kg m^2, 4x the first estimate from the rotor ring.
  *
  * Devicetree: include <pmsm/fit1036.dtsi> and expand FIT1036_DT_MOTOR in a
  * pmsm,motor or pmsm,sim-power-stage node.
@@ -51,8 +52,8 @@
 #define FIT1036_FLUX_LINKAGE_MICRO_WEBERS  9600
 /** \brief Pole pairs. */
 #define FIT1036_POLE_PAIRS                 11
-/** \brief Rotor inertia, nano-kg-m^2 (estimate). */
-#define FIT1036_INERTIA_NANO_KG_M2         6000
+/** \brief Rotor inertia, nano-kg-m^2 (measured, LOG.md, P4.2 inertia). */
+#define FIT1036_INERTIA_NANO_KG_M2         24000
 
 /*
  * Torques with zero current, from the 120-point encoder map at 0.5 and 1 A
