@@ -258,25 +258,4 @@ int zs_pol(const struct shell *sh, unsigned int n, float i_hold, struct zs_pol_r
 
 /** \} */
 
-/**
- * \name Common-mode current, touch feasibility (cm.c)
- * \{
- */
-
-/** \brief The common-mode probe owns the power-stage callback (drive.c forwards). */
-bool cm_active(void);
-/** \brief Per PWM cycle while cm_active(), from drive.c's callback. */
-void cm_isr(const struct device *dev, const struct power_stage_sample *s);
-/** \brief Per PWM cycle, always, from drive.c's callback: adds \p s to armed i0 sums. */
-void cm_tap(const struct power_stage_sample *s);
-/**
- * \brief The period written in this callback should be a probe period
- *        ("cm every"); call after cm_tap() in the same callback.
- */
-bool cm_probe_due(void);
-/** \brief Probe every \p n-th period of zs at standstill; 0: off ("cm every"). */
-void cm_set_every(unsigned int n);
-
-/** \} */
-
 #endif /* HFI_BENCH_H_ */

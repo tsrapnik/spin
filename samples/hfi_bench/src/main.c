@@ -148,43 +148,6 @@ static void self_check(void)
 	ok = ret == 0 && err < 1.0f;
 	printk("zs pos self-check: %s (%d; returns within %.3f deg mech)\n", ok ? "ok" : "FAILED",
 	       ret, (double)err);
-
-	/*
-	 * Touch probe periods (cm every 5) while holding at standstill: the
-	 * drive must stay in RUN with the angle on the rotor's, as without.
-	 */
-	struct zs_status zst;
-	float th_err[2] = {0.0f, 0.0f};
-
-	ret = zs_start(0.0f);
-	for (int t = 0; ret == 0 && t < 1000 && zs_get(NULL) != FOC_STATE_RUN; t++) {
-		k_msleep(1);
-	}
-	k_msleep(200);
-	for (int pass = 0; pass < 2 && ret == 0; pass++) {
-		cm_set_every(pass == 0 ? 0U : 5U);
-		for (int t = 0; t < 500; t++) {
-			float rotor;
-
-			k_msleep(1);
-			if (zs_get(&zst) != FOC_STATE_RUN) {
-				ret = -EIO;
-				break;
-			}
-			if (bench_rotor_theta(&rotor) == 0) {
-				th_err[pass] =
-					fmaxf(th_err[pass], fabsf(foc_wrap_pi(zst.theta - rotor)));
-			}
-		}
-	}
-	cm_set_every(0U);
-	(void)zs_get(&zst);
-	zs_stop();
-	ok = ret == 0 && th_err[1] < th_err[0] + 0.02f;
-	printk("zs probe self-check: %s (%d; state %d, faults 0x%x, angle error <= %.1f deg el "
-	       "without, %.1f with)\n",
-	       ok ? "ok" : "FAILED", ret, (int)zst.state, zst.faults,
-	       (double)(th_err[0] * 57.2958f), (double)(th_err[1] * 57.2958f));
 }
 #endif
 

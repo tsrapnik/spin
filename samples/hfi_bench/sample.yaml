@@ -43,4 +43,3 @@ tests:
         - "hfi self-check: ok"
         - "zs self-check: ok"
         - "zs pos self-check: ok"
-        - "zs probe self-check: ok"

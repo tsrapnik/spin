@@ -1594,6 +1594,31 @@ to the board ground gives that charge a return path outside the shunts, so i_a +
   squares (5 s memory, frozen while touched), touch below −1.2 mA, release above −0.6 mA, 2 blocks debounce;
   double tap = two touches of 80–600 ms, gap ≤ 700 ms, no third within 400 ms. 60 s without touching: no event,
   lowest residual −0.86 mA. Touch amplitude with the drive running not measured yet.
+- **Rebased on feature/sound (36 kHz, max duty 910 ‰, zero-latency ADC interrupt):** the probe edge is again
+  1.25 µs before the sample, 7.2 kHz probe samples at every 5. zs at 0 rpm: bin 2 −2.1 mA against +1.2 … +2.0 mA
+  in the others, per-sample sd 5.8 mA. ISR (`ps timing`, steady 4 s at 0 rpm): feature/sound 21.2 µs mean /
+  21.7 µs max (78 %); first rebased build 22.3 / 22.8 µs (82 %, over the 80 % rule). Bisected: lib and driver
+  changes cost nothing, the per-cycle hooks in the sample ≈ 0.7 µs (atomic_t accessors with barriers, two
+  out-of-line calls). Inline hooks on plain volatile words, stats only on the probe-bin samples: 21.5 / 22.2 µs,
+  with probe + stats 20.7 / 22.3 µs (80 %), late 0. Moving the sample's callbacks to SRAM did not help. Rest in
+  FEATURES.md (user: postpone).
+- **Touch with the drive holding (36 kHz, 60 s with a known sequence):** a long touch shifts the probe samples by
+  −1.7 mA (−4.44 → −6.14 mA, block sd 0.92 / 0.55) with the current unchanged. Taps on the rotor (the stator is not
+  reachable) are short (80–120 ms) and push the rotor: `ia` +9 … +20 mA, which through the current dependence
+  (≈ −0.25 mA per mA) moves i0 by −3 … −5 mA; the touch part is hidden. Two of three double taps stand out only
+  through that current transient.
+- **Decision (user): dropped.** Common-mode touch sensing works for a held touch but not for taps; demos are now
+  selected by a double knock detected from the drive's own response (motor_demo). The code is removed again (the
+  branch's code equals feature/sound); it is in commit ab11452 ("Touch on the motor housing ...") on feature/touch.
+- **Knock detection in motor_demo: does not work.** `demo log <s>` records min / mean / max of `i_q` and of the fast
+  speed every 10 ms. App 2 (position hold), 70 s with a known sequence: double knocks give 15–21 mA in the
+  high-passed 10 ms mean of `i_q` against ±5–15 mA quiet noise (the second knock of a pair does not stand out),
+  one single knock 59 mA; nothing usable in the speed. Within 10 ms `i_q` spreads over 100–185 mA (HF injection
+  ripple) and the fast speed over ±5 rad/s. The noise is real control activity (position loop on the HFI angle),
+  not ADC resolution (1.6 mA per LSB, ≈ 0.1 mA after 10 ms of averaging). Turning the rotor by hand is
+  unmistakable (800 mA current limit within 1 s); a double-twist gesture was considered and not done (user).
+- **Status:** neither touch method is in use; demos are switched by the B1 button only. `demo log` stays as a
+  diagnostic. motor_demo's main stack is now 2 KB (1 KB overflowed with the recorder inlined into main()).
 
 ## Follow-up: position-loop noise
 

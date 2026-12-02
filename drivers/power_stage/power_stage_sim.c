@@ -113,7 +113,6 @@ static void run_cycle(const struct device *dev, struct ps_sim_data *data)
 				 : 0U,
 	};
 
-	s.i0 = s.ia + s.ib + s.ic;
 	if (data->cb != NULL) {
 		data->cb(dev, &s, data->user);
 	}

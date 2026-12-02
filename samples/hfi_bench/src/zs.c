@@ -39,11 +39,6 @@
 
 static const struct device *const ps = DEVICE_DT_GET(DT_NODELABEL(ps));
 
-/* Touch probe periods ("cm every") only below this averaged speed, rpm. */
-#define CM_PROBE_RPM 20.0f
-/* Averaged PLL speed of the last cycle (ISR). */
-static float omega_last;
-
 /* As the pmsm,motor defaults with samples/motor_basic's limits (24 V, 0.8 A, 2 A trip). */
 static struct foc_cycle_cfg cycle_cfg = {
 	.rs = FIT1036_RS,
@@ -145,15 +140,8 @@ void zs_isr(const struct device *dev, const struct power_stage_sample *s)
 		foc_cycle_trip(&cyc, FOC_FAULT_EXT);
 	}
 
-	/* Touch probe ("cm every"), at standstill only: it costs the period's voltage. */
-	if (cm_probe_due() && fabsf(omega_last) < CM_PROBE_RPM * RPM_E) {
-		foc_cycle_probe(&cyc);
-	}
-
 	struct foc_abc duty =
 		foc_cycle_step(&cyc, c, (struct foc_abc){s->ia, s->ib, s->ic}, s->vbus, out);
-
-	omega_last = out->omega_f;
 
 	atomic_inc(&st_n);
 	if (!is_on(out->state)) {

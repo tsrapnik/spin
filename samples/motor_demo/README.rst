@@ -67,6 +67,7 @@ Shell commands (the same on hardware and in the simulation):
    uart:~$ demo pot           # show the pot reading
    uart:~$ demo pot 750       # override the pot (permille); "demo pot off" ends it
    uart:~$ demo show          # running application, last command, observer state
+   uart:~$ demo log 10        # i_q and speed every 10 ms for 10 s (diagnostics, CSV)
 
 Check on the bench (Kconfig, ``prj.conf`` or ``-D`` on the build line):
 

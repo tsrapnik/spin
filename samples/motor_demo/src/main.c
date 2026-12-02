@@ -115,6 +115,77 @@ static struct demo d;
 static struct demo_cmd last_cmd;
 static float pot;
 
+/*
+ * Knock recording ("demo log"): per LOG_MS the loop stores min / mean / max
+ * of i_q and of the fast speed and the mean torque command in a ring the
+ * shell command drains (printing from the 1 ms loop would block it).
+ */
+#define LOG_MS 10
+#define LOG_N  256
+struct log_rec {
+	uint32_t t;                 /* ms */
+	int16_t iq_min, iq, iq_max; /* 0.1 mA */
+	int16_t w_min, w, w_max;    /* 0.01 rad/s */
+	int16_t tq;                 /* torque command, uNm (torque modes) */
+	uint8_t app;
+};
+static struct log_rec log_ring[LOG_N];
+static atomic_t log_head; /* Records written (loop). */
+static atomic_t log_on;
+
+static int16_t sat16(float x)
+{
+	return (int16_t)CLAMP(lrintf(x), INT16_MIN, INT16_MAX);
+}
+
+/* One loop period into the record being built; stores it every LOG_MS. */
+static __noinline void log_step(uint32_t now, const struct motor_status *st, enum demo_app app)
+{
+	static struct {
+		int n;
+		float iq_s, iq_lo, iq_hi, w_s, w_lo, w_hi, tq_s;
+	} a;
+	float iq = st->i.q;
+	float w = st->position_speed;
+
+	if (atomic_get(&log_on) == 0) {
+		a.n = 0;
+		return;
+	}
+	if (a.n == 0) {
+		a.iq_lo = a.iq_hi = iq;
+		a.w_lo = a.w_hi = w;
+		a.iq_s = a.w_s = a.tq_s = 0.0f;
+	}
+	a.n++;
+	a.iq_s += iq;
+	a.iq_lo = fminf(a.iq_lo, iq);
+	a.iq_hi = fmaxf(a.iq_hi, iq);
+	a.w_s += w;
+	a.w_lo = fminf(a.w_lo, w);
+	a.w_hi = fmaxf(a.w_hi, w);
+	a.tq_s += (last_cmd.kind == DEMO_CMD_TORQUE) ? last_cmd.value : 0.0f;
+	if (a.n * PERIOD_MS < LOG_MS) {
+		return;
+	}
+
+	atomic_val_t h = atomic_get(&log_head);
+	struct log_rec *r = &log_ring[h % LOG_N];
+	float n = (float)a.n;
+
+	r->t = now;
+	r->iq_min = sat16(a.iq_lo * 1e4f);
+	r->iq = sat16(a.iq_s / n * 1e4f);
+	r->iq_max = sat16(a.iq_hi * 1e4f);
+	r->w_min = sat16(a.w_lo * 100.0f);
+	r->w = sat16(a.w_s / n * 100.0f);
+	r->w_max = sat16(a.w_hi * 100.0f);
+	r->tq = sat16(a.tq_s / n * 1e6f);
+	r->app = (uint8_t)app;
+	atomic_set(&log_head, h + 1);
+	a.n = 0;
+}
+
 static float pot_read(void)
 {
 	atomic_val_t ov = atomic_get(&pot_override);
@@ -296,6 +367,7 @@ int main(void)
 		t_prev = ticks;
 		pot += fminf(dt / POT_TAU_S, 1.0f) * (pot_read() - pot);
 		(void)motor_get_status(motor, &st);
+		log_step((uint32_t)now, &st, app);
 
 		if (button_pressed(now)) {
 			next = true;
@@ -473,12 +545,56 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/*
+ * demo log <s>: print the knock records for s seconds, CSV
+ * "k,t_ms,app,iq_min,iq,iq_max (mA),w_min,w,w_max (rad/s),torque cmd (mNm)".
+ */
+static int cmd_log(const struct shell *sh, size_t argc, char **argv)
+{
+	long secs;
+	int ret = parse(sh, argv[1], 1, 600, &secs);
+
+	ARG_UNUSED(argc);
+	if (ret != 0) {
+		return ret;
+	}
+
+	atomic_val_t tail = atomic_get(&log_head);
+	int64_t end = k_uptime_get() + secs * 1000;
+	unsigned int lost = 0U;
+
+	atomic_set(&log_on, 1);
+	while (k_uptime_get() < end) {
+		atomic_val_t h = atomic_get(&log_head);
+
+		if (h - tail > LOG_N) {
+			lost += (unsigned int)(h - tail - LOG_N);
+			tail = h - LOG_N;
+		}
+		for (; tail < h; tail++) {
+			const struct log_rec *r = &log_ring[tail % LOG_N];
+
+			shell_print(sh, "k,%u,%u,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.3f", r->t,
+				    r->app + 1U, (double)r->iq_min * 0.1, (double)r->iq * 0.1,
+				    (double)r->iq_max * 0.1, (double)r->w_min * 0.01,
+				    (double)r->w * 0.01, (double)r->w_max * 0.01,
+				    (double)r->tq * 1e-3);
+		}
+		k_msleep(20);
+	}
+	atomic_set(&log_on, 0);
+	shell_print(sh, "log end, %u records lost", lost);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(
 	demo_cmds, SHELL_CMD_ARG(next, NULL, "Next application (as the button)", cmd_next, 1, 0),
 	SHELL_CMD_ARG(app, NULL,
 		      "<1..5> Select: 1 speed, 2 position, 3 multiturn, 4 knob, 5 zero friction",
 		      cmd_app, 2, 0),
 	SHELL_CMD_ARG(show, NULL, "State of the running application", cmd_show, 1, 0),
+	SHELL_CMD_ARG(log, NULL, "<s> Record i_q and speed every 10 ms (knock data)", cmd_log, 2,
+		      0),
 	SHELL_CMD_ARG(kick, NULL, "<mNm> <ms> Add a torque (a hand) in the torque modes", cmd_kick,
 		      3, 0),
 	SHELL_CMD_ARG(pot, NULL, "[<0..1000> | off] Show the pot, or set it (permille)", cmd_pot, 1,

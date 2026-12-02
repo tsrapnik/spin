@@ -949,24 +949,6 @@ FOC_INLINE struct foc_ab foc_hfi_inject(struct foc_hfi *h, float theta, struct f
 }
 
 /**
- * \brief Record a period without injection, keeping the square wave's phase.
- *
- * For a period written with another voltage (foc_cycle_probe()): the
- * history gets amplitude 0, so foc_hfi_split() reports no HF response for
- * it and foc_hfi_applied() is 0, and the next foc_hfi_inject() has the
- * sign it would have had now, so the current ripple stays centred.
- */
-FOC_INLINE void foc_hfi_pause(struct foc_hfi *h)
-{
-	unsigned int last = (h->delay < FOC_DUTY_DELAY_MAX) ? h->delay : FOC_DUTY_DELAY_MAX;
-
-	for (unsigned int k = 0U; k < FOC_DUTY_DELAY_MAX; k++) {
-		h->h[k] = h->h[k + 1U];
-	}
-	h->h[last].u = 0.0f;
-}
-
-/**
  * \brief Drive state, shared by the per-cycle controller and the sequencer.
  *
  * STOP: PWM off. ALIGN: current on d at the forced angle 0. IF: current on
@@ -1212,7 +1194,6 @@ struct foc_cycle {
 	unsigned int meas_n;     /**< Valid samples in it. */
 	float meas_sum;          /**< Sum of the along-axis response per volt, A/V. */
 	unsigned char flip_seen; /**< Last foc_cmd.flip acted on. */
-	unsigned char probe;     /**< foc_cycle_probe() pending for the next step. */
 	uint32_t turns;          /**< Wraps of the PLL angle, see foc_status.turns. */
 	float th_prev;           /**< PLL angle the wraps were last counted at. */
 };
@@ -1242,25 +1223,6 @@ void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg);
  */
 struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, struct foc_abc i_abc,
 			      float vbus, struct foc_status *st);
-
-/**
- * \brief Make the next foc_cycle_step() write a zero-voltage probe period.
- *
- * In an active state that step returns max_duty on all three phases (no
- * phase voltage, but every leg switches at once, 1 - max_duty of the
- * half-period before the next sample: a full-V_bus common-mode edge) and
- * records it as applied: the observer sees 0 V for that period and the HF
- * injection pauses (foc_hfi_pause()). The current loop still steps; with
- * injection the PLL skips the sample of that period (it has no HF
- * response). The period's voltage is lost, which costs little at
- * standstill (the back-EMF is 0); the fundamental of that sample is off by
- * half the HF ripple. In STOP and FAULT it is dropped. Same context as
- * foc_cycle_step() (no locking).
- */
-FOC_INLINE void foc_cycle_probe(struct foc_cycle *c)
-{
-	c->probe = 1U;
-}
 
 /**
  * \brief Raise fault bits from outside, e.g. the hardware break interrupt.

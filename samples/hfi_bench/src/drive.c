@@ -119,11 +119,6 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 {
 	ARG_UNUSED(user);
 
-	cm_tap(s);
-	if (cm_active()) {
-		cm_isr(dev, s);
-		return;
-	}
 	if (zs_active()) {
 		zs_isr(dev, s);
 		return;
