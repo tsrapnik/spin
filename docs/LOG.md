@@ -1267,3 +1267,58 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   by coordinates only. BRINGUP stages 15 (measure J before tuning) and 16 (position loop by ear, acceptance runs,
   detent), checklist rows, two pitfalls. FEATURES: done items removed, "Position control: beyond v3". PLAN.md stays
   until the next phase replaces it.
+
+#### Demo applications (samples/motor_demo), torque mode, pot input
+
+- 2026-12-02 (user request, outside the P milestones): five button-selected demos driven by the R17 pot. Sim only
+  so far (native_sim, salient noisy FIT1036, viscous 20 µNm·s/rad, `sim friction 2`); not run on the bench yet.
+- Pot: ADC1 belongs to the power stage (injected ranks 1–4 full), so `aux-adc-channels` adds software-started regular
+  conversions; injected triggers pre-empt them (RM0522), the current sampling keeps its timing. 48-cycle sampling
+  for the trimmer's source impedance. Build-checked only.
+- Speed / position / multiturn in the sim: pot end → 980 rpm (24 V voltage limit with the sim friction), pot ¼ →
+  −479 rpm, centre holds; position ±135.0° at the pot ends; multiturn 3600° and back, hysteresis holds at 52 %.
+- Knob (position mode on the nearest detent, 2° hysteresis past the midpoint): holds against 120 mNm
+  (i_q −0.72 A); a flick past the end lands on detent 3 (120.0°), a push back on detent 0; flung 10 turns past the
+  end it returns at the 300 rpm knob speed.
+- Zero friction, first try as asked (speed setpoint = filtered measured speed): **does not work**. A 60 mNm push
+  from rest did not move the rotor, a 60 mNm brake did not slow 190 rpm. Speed mode holds the position within
+  `speed-mode-lag-degrees` (30°, a spring at full current); with the lag at 0 it is still held, because the speed
+  PI's integrator is a position spring itself (K_i·K_t). Fix: torque mode in the sequencer (`FOC_SEQ_CURRENT`),
+  the application computes the torque.
+- Zero friction in torque mode, three iterations: (1) feedforward + P on (slow-filtered − measured speed) + integral:
+  the integral of that difference is −τ·Δw, a pure function of the speed: it adds viscous drag (186 → 15 rpm in 2 s).
+  (2) Speed observer with a residual-friction state, both poles at 0.2 Hz: it learns the hand push as negative
+  friction (−1.1 mNm) and the rotor slows to 25 rpm. (3) 2 Hz observer, gated: an observer error beyond that of
+  2 × the Coulomb friction (4.2 mNm, a hand) restarts it without learning. With the 5 ms position difference as
+  speed it still crept to the speed limit: the 1 ms status granularity is ±20 % noise on a 5 ms difference, which
+  trips the gate at random and the restarts bias the estimate. With `motor_status.speed`: holds 225 rpm
+  (±0.5 rpm) after a push, residual 0.37 mNm = the sim's viscous 0.5 mNm minus the transient; a reverse push
+  holds −684 rpm, a further push −870 rpm (residual 1.7 mNm = viscous 1.8). A 100 mNm Coulomb "hand" for 0.5 s
+  stops it at 0 and it stays (torque 0 below 10 rpm). Loss after each push ≈ 5–10 % (learning transient). Pushes
+  below the gate (sim 4 mNm) are learnt as friction.
+- Torque mode has no speed loop, so a hard shove ran into the voltage limit (1120 rpm) and the observer wound up:
+  the sequencer now cuts i_q in the direction of motion above `max-speed-rpm`, the demo stops learning above 90 %
+  of it.
+- To check on the bench: CW sign, pot direction and travel (Kconfig `DEMO_CW_NEGATIVE`, `DEMO_POT_INVERT`,
+  `DEMO_POT_RANGE_DEG`), the real residual friction and HFI speed noise at low speed (10 rpm threshold), the knob
+  feel at 0.8 A.
+- Bench (2026-12-02, user): pot inverted (turning right lowers the reading, `CONFIG_DEMO_POT_INVERT` in
+  `boards/nucleo_c542rc.conf`); knob detents too close at 40°: now 80° (240° range). **Zero friction always stopped
+  once let go.** Friction sweep (app 1, steady-state i_q × K_t, 10 samples per point, sd 30–160 mA from the
+  detent ripple): ±30 rpm 11.0 / 9.9 mNm, ±100 11.5 / 12.1, ±200 8.4 / 11.1, ±300 11.3 / 11.4, ±500 11.6 / 11.6,
+  ±700 10.4 / 11.9, ±900 18.5 / 16.0. The running drag is ≈ 11 mNm, five times the 2.1 mNm standstill bearing
+  friction the feedforward used, and above the observer's 4.2 mNm hand gate: it never learnt it. Fix (the usual
+  haptics/exoskeleton "transparency" scheme): feedforward of the measured curve (table in the sample, linear in
+  speed), the observer only for the residual; hand gate and residual limit fixed at 5 mNm. Sim: holds 583 rpm after
+  a push, residual ≈ 0. Open: the detent (8 mNm) can still stop the rotor below ≈ 70 rpm (its energy barrier exceeds
+  the kinetic energy); the detent feedforward is not in the motor device yet.
+- Bench (user): zero friction works with the measured curve. Knob: switching between detents should be light,
+  only past 0 or 3 full force. Position mode cannot do that (the speed-PI integrator reaches the full current
+  within a few degrees: every detent was a wall). Now torque mode: detent torque 25 mNm (≈ 2 × the running
+  friction) with a smooth peak at 0.2 of the spacing (16°; a sine peaks at 0.25), 0 at the midpoint; friction
+  curve fed forward while turning; beyond the ends a wall of 0.2 Nm at 10° (above the 0.8 A ≈ 127 mNm limit, so
+  full current); damping ζ 0.7 on each spring with the 1 ms position-loop speed (new
+  `motor_status.position_speed`; `speed` lags 30 ms at 30 rpm). Demo loop 5 → 1 ms for that (dt from ticks).
+  Sim: 15 mNm deflects 6.4° and returns; 30 / 60 mNm on the wall 1.5 / 3°; single pushes step exactly one detent
+  (80.0, 160.0, 239.9°). Bench: holds still on detent 0, no late motor-thread periods from the faster loop.
+

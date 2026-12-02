@@ -102,6 +102,16 @@ bool foc_seq_set_position(struct foc_seq *s, float pos, float w)
 	return true;
 }
 
+bool foc_seq_set_current(struct foc_seq *s, float iq)
+{
+	if (!foc_seq_has_position(s)) {
+		return false;
+	}
+	s->iq_target = foc_sanitizef(iq, s->i_max);
+	s->mode = FOC_SEQ_CURRENT;
+	return true;
+}
+
 /*
  * Next profile speed towards a stop at distance d (rad), from speed v.
  * Braking curve for discrete steps: moving at v and then slowing by a ts per
@@ -127,6 +137,48 @@ static float profile(float v, float d, float v_max, float a, float ts, float eps
 		vn = d / ts;
 	}
 	return vn;
+}
+
+/*
+ * Mean speed over the last step from the angle difference: exact average
+ * (no aliasing of the per-cycle PLL noise) with half a step of delay, where
+ * omega_f's 60 degree average is up to 6.4 ms late at low speed (LOG.md,
+ * P2.2).
+ */
+static void measure(struct foc_seq *s, struct foc_pos fb)
+{
+	float pp = fmaxf(s->pp, 1.0f);
+
+	s->w_meas = (s->ts > 0.0f)
+			    ? foc_sanitizef(foc_pos_sub(fb, s->fb_prev) / (pp * s->ts), FLT_MAX)
+			    : 0.0f;
+	s->fb_prev = fb;
+	s->pos = foc_sanitizef(foc_pos_sub(fb, s->origin) / pp, FLT_MAX);
+}
+
+/*
+ * Current mode: i_q as set (none in the direction of motion beyond w_max)
+ * plus the detent feedforward; the loops track the rotor (reference on the
+ * measured position and speed, integrator on i_q) for a bumpless return.
+ */
+static void run_current(struct foc_seq *s, struct foc_pos fb, float *iq)
+{
+	measure(s, fb);
+	s->ref = fb;
+	s->w_ref = foc_sanitizef(s->w_meas, s->w_max);
+	s->w_cmd = s->w_ref;
+	s->i_ff = 0.0f;
+	s->pos_ref = s->pos;
+	/* No drive beyond the top speed (the voltage limit is near). */
+	float i = (s->iq_target * s->w_meas > 0.0f && fabsf(s->w_meas) > s->w_max) ? 0.0f
+										   : s->iq_target;
+	float pp = fmaxf(s->pp, 1.0f);
+
+	/* Detent feedforward as in the position loop: the torque is the one asked for. */
+	s->i_det = foc_sanitizef(foc_harm_eval(s->detent, fb.theta + pp * s->w_meas * 0.5f * s->ts),
+				 s->i_max);
+	s->speed.integ = i;
+	*iq = foc_clampf(i + s->i_det, -s->i_max, s->i_max);
 }
 
 /*
@@ -156,6 +208,10 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 	float ts = s->ts;
 	float w_old = s->w_ref;
 
+	if (s->mode == FOC_SEQ_CURRENT) {
+		run_current(s, fb, &c->i_ref.q);
+		return;
+	}
 	if (s->mode == FOC_SEQ_POSITION) {
 		float d = s->pos_target - foc_pos_sub(s->ref, s->origin) / pp;
 
@@ -189,15 +245,8 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 
 	s->w_cmd = v;
 	s->i_ff = foc_sanitizef(i_ff, s->i_max);
-	/*
-	 * Speed feedback: the mean PLL speed over the last step, from the angle
-	 * difference. Exact average (no aliasing of the per-cycle PLL noise) with
-	 * half a step of delay, where omega_f's 60 degree average is up to 6.4 ms
-	 * late at low speed (LOG.md, P2.2).
-	 */
-	s->w_meas = (ts > 0.0f) ? foc_sanitizef(foc_pos_sub(fb, s->fb_prev) / (pp * ts), FLT_MAX)
-				: 0.0f;
-	s->fb_prev = fb;
+	/* Speed feedback: the mean speed over the last step. */
+	measure(s, fb);
 	/*
 	 * Detent feedforward at the angle half a step ahead (the command acts
 	 * over the coming step), added to the current reference only: the
@@ -211,7 +260,6 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 	c->i_ref.q = foc_clampf(
 		foc_pi_step(&s->speed, v - s->w_meas, -s->i_max - i_add, s->i_max - i_add) + i_add,
 		-s->i_max, s->i_max);
-	s->pos = foc_sanitizef(foc_pos_sub(fb, s->origin) / pp, FLT_MAX);
 	s->pos_ref = foc_sanitizef(foc_pos_sub(s->ref, s->origin) / pp, FLT_MAX);
 }
 

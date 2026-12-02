@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: MIT
  *
  * Extras of the STM32 power stage (compatible "pmsm,stm32-power-stage"):
- * interrupt timing, with CONFIG_PMSM_POWER_STAGE_STM32_TIMING.
+ * interrupt timing, with CONFIG_PMSM_POWER_STAGE_STM32_TIMING, and the
+ * auxiliary ADC inputs (aux-adc-channels).
  */
 
 #ifndef PMSM_POWER_STAGE_STM32_H_
@@ -43,6 +44,20 @@ struct power_stage_stm32_timing {
  */
 int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_timing *t,
 			     bool reset);
+
+/**
+ * \brief Convert auxiliary ADC input \p idx (index into aux-adc-channels).
+ *
+ * Thread context; blocks for a few microseconds. The injected current
+ * sampling has priority and keeps its timing.
+ *
+ * \param ratio Set to the reading as a fraction of the ADC reference, 0..1.
+ *
+ * \retval 0 \p ratio is set.
+ * \retval -EINVAL No such input.
+ * \retval -EIO The conversion did not finish.
+ */
+int power_stage_stm32_read_aux(const struct device *dev, unsigned int idx, float *ratio);
 
 #ifdef __cplusplus
 }

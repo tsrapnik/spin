@@ -291,6 +291,29 @@ int motor_set_position(const struct device *dev, float position, float speed)
 	return ret;
 }
 
+int motor_set_torque(const struct device *dev, float torque)
+{
+	const struct motor_config *cfg = dev->config;
+	struct motor_data *d = dev->data;
+	float kt = foc_torque_constant(cfg->seq.psi, cfg->seq.pole_pairs);
+	int ret = 0;
+
+	if (!isfinite(torque)) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&d->lock, K_FOREVER);
+	if (!foc_seq_has_position(&d->seq)) {
+		ret = -ENOTSUP;
+	} else if (d->seq.run == 0U || d->seq.state == FOC_STATE_FAULT) {
+		ret = -EAGAIN;
+	} else {
+		/* kt > 0: the binding requires the flux linkage and pole pairs. */
+		(void)foc_seq_set_current(&d->seq, torque / kt);
+	}
+	k_mutex_unlock(&d->lock);
+	return ret;
+}
+
 int motor_get_status(const struct device *dev, struct motor_status *st)
 {
 	struct motor_data *d = dev->data;
@@ -315,7 +338,9 @@ int motor_get_status(const struct device *dev, struct motor_status *st)
 		.pol_flipped = d->seq.pol_flipped != 0U,
 		.position_loop = foc_seq_has_position(&d->seq),
 		.position_mode = d->seq.mode == FOC_SEQ_POSITION,
+		.torque_mode = d->seq.mode == FOC_SEQ_CURRENT,
 		.position = (d->seq.origin_set != 0U) ? d->seq.pos : 0.0f,
+		.position_speed = (d->seq.origin_set != 0U) ? d->seq.w_meas : 0.0f,
 		.position_ref = (d->seq.origin_set != 0U) ? d->seq.pos_ref : 0.0f,
 		.position_target = d->seq.pos_target,
 	};

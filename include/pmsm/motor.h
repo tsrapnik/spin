@@ -73,10 +73,17 @@ struct motor_status {
 	 * after the start; the sign is the direction of positive speed.
 	 */
 	bool position_loop;
-	bool position_mode;    /**< Following motor_set_position(), else a speed. */
+	bool position_mode;    /**< Following motor_set_position(). */
+	bool torque_mode;      /**< Following motor_set_torque(). Neither: a speed. */
 	float position;        /**< Estimated rotor position, rad. */
 	float position_ref;    /**< Position reference (profile), rad. */
 	float position_target; /**< Target of the last motor_set_position(), rad. */
+	/**
+	 * Speed of the position feedback: the angle difference over the last
+	 * motor-thread step, rad/s. Not averaged (noisy at standstill), but
+	 * without the lag of \p speed: for fast outer loops such as haptics.
+	 */
+	float position_speed;
 };
 
 /**
@@ -140,6 +147,25 @@ int motor_set_speed(const struct device *dev, float speed);
  * \retval -EAGAIN Not started, or in FAULT.
  */
 int motor_set_position(const struct device *dev, float position, float speed);
+
+/**
+ * \brief Torque mode: a fixed torque \p torque (Nm, sign = direction of
+ *        positive speed), no speed or position loop.
+ *
+ * zero-speed = "hfi" only. The torque becomes i_q = torque / K_t, clamped
+ * to +-max-current-milliamps; the rotor turns freely under it (and under
+ * any load), e.g. for haptics or friction compensation computed by the
+ * caller. Above max-speed-rpm a torque in the direction of motion is cut
+ * to 0. Position and speed estimates keep running. motor_set_speed() or
+ * motor_set_position() switch back without a jump: they continue from the
+ * present position, speed and current.
+ *
+ * \retval 0 Accepted.
+ * \retval -EINVAL \p torque is not finite.
+ * \retval -ENOTSUP No position loop (zero-speed = "align-if").
+ * \retval -EAGAIN Not started, or in FAULT.
+ */
+int motor_set_torque(const struct device *dev, float torque);
 
 /**
  * \brief Read a consistent snapshot, at most one motor-thread period old.

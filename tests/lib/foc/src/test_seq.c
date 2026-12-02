@@ -540,6 +540,69 @@ ZTEST(foc_seq, test_mode_switch_bumpless)
 	zassert_within(s.w_ref, 10.0f, 1e-4f);
 }
 
+/*
+ * Current mode: i_q as set (clamped), the loops track the rotor, none in the
+ * direction of motion beyond w_max, and back to speed mode without a jump.
+ */
+ZTEST(foc_seq, test_current_mode)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+	struct foc_status st = at(origin0, 0.0f, 0.0f);
+	float x = 0.0f;
+
+	enter_run(&s, &c);
+	(void)foc_seq_step(&s, &st);
+	zassert_true(foc_seq_set_current(&s, 0.4f));
+	zassert_equal(s.mode, FOC_SEQ_CURRENT);
+	/* A rotor at 20 rad/s, far from the old reference: no position or speed loop. */
+	for (int k = 0; k < 100; k++) {
+		x += 20.0f * c.ts;
+		st = at(origin0, x, 20.0f);
+		zassert_equal(foc_seq_step(&s, &st)->i_ref.q, 0.4f, "k %d", k);
+	}
+	zassert_within(s.pos_ref, x, 1e-4f);
+	zassert_within(s.pos, x, 1e-4f);
+	zassert_within(s.w_ref, 20.0f, 1e-2f);
+	zassert_equal(s.speed.integ, 0.4f);
+
+	(void)foc_seq_set_current(&s, -100.0f);
+	zassert_equal(s.iq_target, -c.i_max);
+	(void)foc_seq_set_current(&s, NAN);
+	zassert_equal(s.iq_target, 0.0f);
+
+	/* Beyond w_max: drive in the direction of motion cut, braking kept. */
+	float w = c.w_max * 1.1f;
+
+	(void)foc_seq_set_current(&s, 0.4f);
+	for (int k = 0; k < 3; k++) {
+		x += w * c.ts;
+		st = at(origin0, x, w);
+		(void)foc_seq_step(&s, &st);
+	}
+	zassert_equal(s.cmd.i_ref.q, 0.0f);
+	(void)foc_seq_set_current(&s, -0.4f);
+	x += w * c.ts;
+	st = at(origin0, x, w);
+	zassert_equal(foc_seq_step(&s, &st)->i_ref.q, -0.4f);
+
+	/* Back to speed mode at the rotor's speed: i_q continues from the integrator. */
+	(void)foc_seq_set_current(&s, 0.4f);
+	for (int k = 0; k < 3; k++) {
+		x += 20.0f * c.ts;
+		st = at(origin0, x, 20.0f);
+		(void)foc_seq_step(&s, &st);
+	}
+	foc_seq_set_speed(&s, 20.0f);
+	x += 20.0f * c.ts;
+	st = at(origin0, x, 20.0f);
+	float iq = foc_seq_step(&s, &st)->i_ref.q;
+
+	zassert_within(iq, 0.4f, 0.05f, "iq %f w_ref %f w_meas %f w_cmd %f i_ff %f", (double)iq,
+		       (double)s.w_ref, (double)s.w_meas, (double)s.w_cmd, (double)s.i_ff);
+	zassert_equal(s.mode, FOC_SEQ_SPEED);
+}
+
 /* Origin only once the controller reports RUN (after a flip at RUN entry). */
 ZTEST(foc_seq, test_position_origin_waits_for_run)
 {
@@ -572,6 +635,7 @@ ZTEST(foc_seq, test_position_not_available)
 	c.hfi = 0U;
 	foc_seq_init(&s, &c);
 	zassert_false(foc_seq_set_position(&s, 1.0f, 1.0f));
+	zassert_false(foc_seq_set_current(&s, 1.0f));
 	zassert_equal(s.mode, FOC_SEQ_SPEED);
 	c = cfg_pos();
 	foc_seq_init(&s, &c);

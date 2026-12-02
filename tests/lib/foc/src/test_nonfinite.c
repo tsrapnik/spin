@@ -1157,7 +1157,7 @@ static bool seq_pos_ok(const struct foc_seq *s)
 	       isfinite(s->pos) && isfinite(s->pos_ref) && isfinite(s->w_cmd) &&
 	       isfinite(s->i_ff) && in_range(s->ref.theta, -FOC_PI_F, FOC_PI_F) &&
 	       in_range(s->origin.theta, -FOC_PI_F, FOC_PI_F) && isfinite(s->pos_target) &&
-	       isfinite(s->w_move);
+	       isfinite(s->w_move) && in_range(s->iq_target, -s->i_max, s->i_max);
 }
 
 /* RUN with the position loop: n steps on status st, both modes. */
@@ -1172,6 +1172,9 @@ static void seq_pos_drive(struct foc_seq *s, struct foc_status st, const char *w
 		}
 		if (k == 40) {
 			foc_seq_set_speed(s, -5.0f);
+		}
+		if (k == 50) {
+			(void)foc_seq_set_current(s, 0.5f);
 		}
 		(void)foc_seq_step(s, &st);
 		zassert_true(seq_pos_ok(s), "%s %e step %d", what, x, k);
@@ -1212,6 +1215,10 @@ ZTEST(foc_nonfinite, test_seq_position)
 			seq_pos_drive(&s, (struct foc_status){.theta = 1.0f}, "set_position",
 				      (double)x);
 		}
+		foc_seq_init(&s, &pc);
+		zassert_true(foc_seq_set_current(&s, x), "set_current x %e", (double)x);
+		zassert_true(seq_pos_ok(&s), "set_current x %e", (double)x);
+		seq_pos_drive(&s, (struct foc_status){.theta = 1.0f}, "set_current", (double)x);
 		for (int k = 0; k <= 2; k++) {
 			struct foc_status st = {
 				.theta = (k == 0 || k == 2) ? x : 1.0f,

@@ -61,8 +61,10 @@
 
 LOG_MODULE_REGISTER(pmsm_power_stage_stm32, CONFIG_PMSM_POWER_STAGE_LOG_LEVEL);
 
-#define N_PHASES 3
-#define N_RANKS  4 /* ia, ib, ic, vbus */
+#define N_PHASES  3
+#define N_RANKS   4 /* ia, ib, ic, vbus */
+/* Auxiliary inputs on the regular group (aux-adc-channels). */
+#define N_AUX_MAX 4
 
 /* Smallest auto-reload value accepted: keeps the duty resolution below 1 %. */
 #define ARR_MIN 100U
@@ -116,8 +118,11 @@ struct ps_stm32_config {
 	uint32_t adc_div;
 	void (*adc_irq_config)(void);
 	uint8_t adc_ch[N_RANKS];
-	uint8_t adc_smp;    /* Index into adc_smp_ll. */
-	uint32_t adc_remap; /* LL_SBS_REMAP_ADC_* bits (STM32C53x/C542). */
+	uint8_t adc_smp;       /* Index into adc_smp_ll. */
+	uint32_t adc_remap;    /* LL_SBS_REMAP_ADC_* bits (STM32C53x/C542). */
+	const uint8_t *aux_ch; /* aux-adc-channels, NULL if none. */
+	uint8_t n_aux;
+	uint8_t aux_smp; /* Index into adc_smp_ll. */
 	uint32_t lead_ns;
 	uint32_t brk_pol;  /* LL_TIM_BREAK_POLARITY_*, or BRK_NONE. */
 	float i_scale;     /* A per count (sign: count above offset = current out of the motor). */
@@ -139,6 +144,7 @@ struct ps_stm32_data {
 	float d_old[N_PHASES];
 	atomic_t cal_left;
 	uint32_t cal_sum[N_PHASES];
+	struct k_mutex aux_lock; /* One regular conversion at a time. */
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
 	float tick;     /* Timer tick, s. */
 	float cpu_tick; /* CPU cycle, s. */
@@ -381,6 +387,48 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 	ARG_UNUSED(reset);
 	return -ENOTSUP;
 #endif
+}
+
+/* Wait until \p cond holds, up to \p us microseconds. */
+#define POLL_US(cond, us)                                                                          \
+	({                                                                                         \
+		uint32_t t_ = 0U;                                                                  \
+		while (!(cond) && t_ < (us)) {                                                     \
+			k_busy_wait(1);                                                            \
+			t_++;                                                                      \
+		}                                                                                  \
+		(cond);                                                                            \
+	})
+
+int power_stage_stm32_read_aux(const struct device *dev, unsigned int idx, float *ratio)
+{
+	const struct ps_stm32_config *cfg = dev->config;
+	struct ps_stm32_data *data = dev->data;
+	ADC_TypeDef *adc = cfg->adc;
+	int ret = 0;
+
+	if (idx >= cfg->n_aux) {
+		return -EINVAL;
+	}
+	(void)k_mutex_lock(&data->aux_lock, K_FOREVER);
+	/*
+	 * One software-started regular conversion. The injected sequence has
+	 * priority: a trigger during this conversion interrupts it, and the
+	 * regular conversion restarts after the injected ranks (RM0522), so
+	 * the current sampling keeps its timing.
+	 */
+	LL_ADC_REG_SetSequencerRanks(adc, LL_ADC_REG_RANK_1, adc_channel_ll[cfg->aux_ch[idx]]);
+	LL_ADC_ClearFlag_EOC(adc);
+	LL_ADC_ClearFlag_OVR(adc);
+	LL_ADC_REG_StartConversion(adc);
+	/* At most a few us, plus one injected sequence. */
+	if (!POLL_US(LL_ADC_IsActiveFlag_EOC(adc) != 0U, 100U)) {
+		ret = -EIO;
+	} else {
+		*ratio = (float)LL_ADC_REG_ReadConversionData12(adc) / ADC_FULL_SCALE;
+	}
+	k_mutex_unlock(&data->aux_lock);
+	return ret;
 }
 
 static int ps_stm32_calibrate_offsets(const struct device *dev)
@@ -689,17 +737,6 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 	return 0;
 }
 
-/* Wait until \p cond holds, up to \p us microseconds. */
-#define POLL_US(cond, us)                                                                          \
-	({                                                                                         \
-		uint32_t t_ = 0U;                                                                  \
-		while (!(cond) && t_ < (us)) {                                                     \
-			k_busy_wait(1);                                                            \
-			t_++;                                                                      \
-		}                                                                                  \
-		(cond);                                                                            \
-	})
-
 static int init_adc(const struct device *dev)
 {
 	const struct ps_stm32_config *cfg = dev->config;
@@ -769,6 +806,17 @@ static int init_adc(const struct device *dev)
 		LL_ADC_INJ_SetSequencerRanks(adc, adc_rank_ll[r], ch);
 	}
 	LL_ADC_INJ_SetSequencerLength(adc, LL_ADC_INJ_SEQ_SCAN_ENABLE_4RANKS);
+	/* Auxiliary inputs: single software-started regular conversions. */
+	for (int k = 0; k < cfg->n_aux; k++) {
+		uint32_t ch = adc_channel_ll[cfg->aux_ch[k]];
+
+		LL_ADC_SetChannelPreselection(adc, ch);
+		LL_ADC_SetChannelSamplingTime(adc, ch, adc_smp_ll[cfg->aux_smp]);
+	}
+	LL_ADC_REG_SetTriggerSource(adc, LL_ADC_REG_TRIG_SOFTWARE);
+	LL_ADC_REG_SetSequencerLength(adc, LL_ADC_REG_SEQ_SCAN_DISABLE);
+	LL_ADC_REG_SetContinuousMode(adc, LL_ADC_REG_CONV_SINGLE);
+	LL_ADC_REG_SetOverrun(adc, LL_ADC_REG_OVR_DATA_OVERWRITTEN);
 	LL_ADC_INJ_SetTriggerSource(adc, LL_ADC_INJ_TRIG_TIM1_TRGO2);
 	LL_ADC_INJ_SetTriggerEdge(adc, LL_ADC_INJ_TRIG_RISING);
 
@@ -867,72 +915,85 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 /* RCC ADCDACPRE field value for a divider of 2^k. */
 #define ADC_PRESC_FIELD(div) LOG2(div)
 
-#define PS_STM32_DEFINE(n)                                                                         \
-	BUILD_ASSERT(DT_NODE_HAS_COMPAT(TIMER(n), st_stm32_timers),                                \
-		     "pmsm,stm32-power-stage must be a child of an st,stm32-timers node");         \
-	BUILD_ASSERT(DT_INST_PROP(n, pwm_frequency_hz) > 0, "pwm-frequency-hz must be > 0");       \
-	BUILD_ASSERT(DT_INST_PROP(n, max_duty_permille) > 500 &&                                   \
-			     DT_INST_PROP(n, max_duty_permille) <= 1000,                           \
-		     "max-duty-permille must be in 501..1000");                                    \
-	BUILD_ASSERT(DT_INST_PROP_LEN(n, enable_gpios) == N_PHASES,                                \
-		     "enable-gpios needs one GPIO per phase");                                     \
-	BUILD_ASSERT(DT_INST_PROP_LEN(n, adc_channels) == N_RANKS,                                 \
-		     "adc-channels needs ia, ib, ic and vbus");                                    \
-	BUILD_ASSERT(DT_INST_PROP(n, current_sense_micro_ohms) > 0 &&                              \
-			     DT_INST_PROP(n, current_amp_gain_permille) > 0,                       \
-		     "current sensing needs a shunt and a gain");                                  \
-                                                                                                   \
-	PINCTRL_DT_INST_DEFINE(n);                                                                 \
-                                                                                                   \
-	static const struct stm32_pclken ps_stm32_pclken_##n[] = STM32_DT_CLOCKS(TIMER(n));        \
-	static const struct stm32_pclken ps_stm32_adc_pclken_##n[] = STM32_DT_CLOCKS(ADC_CC(n));   \
-                                                                                                   \
-	static void ps_stm32_adc_irq_config_##n(void)                                              \
-	{                                                                                          \
-		IRQ_CONNECT(DT_IRQN(ADC(n)), DT_IRQ(ADC(n), priority), ps_stm32_adc_isr,           \
-			    DEVICE_DT_INST_GET(n), 0);                                             \
-		irq_enable(DT_IRQN(ADC(n)));                                                       \
-	}                                                                                          \
-                                                                                                   \
-	static const struct ps_stm32_config ps_stm32_config_##n = {                                \
-		.tim = (TIM_TypeDef *)DT_REG_ADDR(TIMER(n)),                                       \
-		.pclken = ps_stm32_pclken_##n,                                                     \
-		.pclk_len = DT_NUM_CLOCKS(TIMER(n)),                                               \
-		.reset = RESET_DT_SPEC_GET(TIMER(n)),                                              \
-		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                                         \
-		.en =                                                                              \
-			{                                                                          \
-				GPIO_DT_SPEC_INST_GET_BY_IDX(n, enable_gpios, 0),                  \
-				GPIO_DT_SPEC_INST_GET_BY_IDX(n, enable_gpios, 1),                  \
-				GPIO_DT_SPEC_INST_GET_BY_IDX(n, enable_gpios, 2),                  \
-			},                                                                         \
-		.stby = GPIO_DT_SPEC_INST_GET_OR(n, standby_gpios, {0}),                           \
-		.pwm_hz = DT_INST_PROP(n, pwm_frequency_hz),                                       \
-		.max_duty = DT_INST_PROP(n, max_duty_permille) * 1e-3f,                            \
-		.dead_time = DT_INST_PROP(n, dead_time_ns) * 1e-9f,                                \
-		.adc = (ADC_TypeDef *)DT_REG_ADDR(ADC(n)),                                         \
-		.adc_pclken = ps_stm32_adc_pclken_##n,                                             \
-		.adc_presc =                                                                       \
-			{                                                                          \
-				.bus = DT_CLOCKS_CELL_BY_IDX(ADC_CC(n), 1, bus),                   \
-				.enr = ADCDACPRE_SEL(                                              \
-					ADC_PRESC_FIELD(DT_INST_PROP(n, adc_clock_divider))),      \
-			},                                                                         \
-		.adc_div = DT_INST_PROP(n, adc_clock_divider),                                     \
-		.adc_irq_config = ps_stm32_adc_irq_config_##n,                                     \
-		.adc_ch = DT_INST_PROP(n, adc_channels),                                           \
-		.adc_smp = SMP_INDEX(DT_INST_PROP(n, adc_sampling_cycles)),                        \
-		.adc_remap = ADC_REMAP(n),                                                         \
-		.lead_ns = DT_INST_PROP(n, adc_trigger_lead_ns),                                   \
-		.brk_pol = BRK_POL(n),                                                             \
-		.i_scale = ADC_LSB(n) / (DT_INST_PROP(n, current_amp_gain_permille) * 1e-3f *      \
-					 DT_INST_PROP(n, current_sense_micro_ohms) * 1e-6f),       \
-		.vbus_scale = ADC_LSB(n) * DT_INST_PROP(n, vbus_gain_permille) * 1e-3f,            \
-		.off_nominal = DT_INST_PROP(n, current_offset_millivolts) * 1e-3f / ADC_LSB(n),    \
-	};                                                                                         \
-	static struct ps_stm32_data ps_stm32_data_##n;                                             \
-                                                                                                   \
-	DEVICE_DT_INST_DEFINE(n, ps_stm32_init, NULL, &ps_stm32_data_##n, &ps_stm32_config_##n,    \
+#define PS_STM32_DEFINE(n)                                                                           \
+	BUILD_ASSERT(DT_NODE_HAS_COMPAT(TIMER(n), st_stm32_timers),                                  \
+		     "pmsm,stm32-power-stage must be a child of an st,stm32-timers node");           \
+	BUILD_ASSERT(DT_INST_PROP(n, pwm_frequency_hz) > 0, "pwm-frequency-hz must be > 0");         \
+	BUILD_ASSERT(DT_INST_PROP(n, max_duty_permille) > 500 &&                                     \
+			     DT_INST_PROP(n, max_duty_permille) <= 1000,                             \
+		     "max-duty-permille must be in 501..1000");                                      \
+	BUILD_ASSERT(DT_INST_PROP_LEN(n, enable_gpios) == N_PHASES,                                  \
+		     "enable-gpios needs one GPIO per phase");                                       \
+	BUILD_ASSERT(DT_INST_PROP_LEN(n, adc_channels) == N_RANKS,                                   \
+		     "adc-channels needs ia, ib, ic and vbus");                                      \
+	BUILD_ASSERT(DT_INST_PROP_LEN_OR(n, aux_adc_channels, 0) <= N_AUX_MAX,                       \
+		     "aux-adc-channels: at most 4 inputs");                                          \
+	BUILD_ASSERT(DT_INST_PROP(n, current_sense_micro_ohms) > 0 &&                                \
+			     DT_INST_PROP(n, current_amp_gain_permille) > 0,                         \
+		     "current sensing needs a shunt and a gain");                                    \
+                                                                                                     \
+	PINCTRL_DT_INST_DEFINE(n);                                                                   \
+                                                                                                     \
+	static const struct stm32_pclken ps_stm32_pclken_##n[] = STM32_DT_CLOCKS(TIMER(n));          \
+	static const struct stm32_pclken ps_stm32_adc_pclken_##n[] = STM32_DT_CLOCKS(ADC_CC(n));     \
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, aux_adc_channels),                                    \
+		    (static const uint8_t ps_stm32_aux_ch_##n[] =                                  \
+			     DT_INST_PROP(n, aux_adc_channels);),                                  \
+		    ()) \
+                                                                                                     \
+	static void ps_stm32_adc_irq_config_##n(void)                                                \
+	{                                                                                            \
+		IRQ_CONNECT(DT_IRQN(ADC(n)), DT_IRQ(ADC(n), priority), ps_stm32_adc_isr,             \
+			    DEVICE_DT_INST_GET(n), 0);                                               \
+		irq_enable(DT_IRQN(ADC(n)));                                                         \
+	}                                                                                            \
+                                                                                                     \
+	static const struct ps_stm32_config ps_stm32_config_##n = {                                  \
+		.tim = (TIM_TypeDef *)DT_REG_ADDR(TIMER(n)),                                         \
+		.pclken = ps_stm32_pclken_##n,                                                       \
+		.pclk_len = DT_NUM_CLOCKS(TIMER(n)),                                                 \
+		.reset = RESET_DT_SPEC_GET(TIMER(n)),                                                \
+		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(n),                                           \
+		.en =                                                                                \
+			{                                                                            \
+				GPIO_DT_SPEC_INST_GET_BY_IDX(n, enable_gpios, 0),                    \
+				GPIO_DT_SPEC_INST_GET_BY_IDX(n, enable_gpios, 1),                    \
+				GPIO_DT_SPEC_INST_GET_BY_IDX(n, enable_gpios, 2),                    \
+			},                                                                           \
+		.stby = GPIO_DT_SPEC_INST_GET_OR(n, standby_gpios, {0}),                             \
+		.pwm_hz = DT_INST_PROP(n, pwm_frequency_hz),                                         \
+		.max_duty = DT_INST_PROP(n, max_duty_permille) * 1e-3f,                              \
+		.dead_time = DT_INST_PROP(n, dead_time_ns) * 1e-9f,                                  \
+		.adc = (ADC_TypeDef *)DT_REG_ADDR(ADC(n)),                                           \
+		.adc_pclken = ps_stm32_adc_pclken_##n,                                               \
+		.adc_presc =                                                                         \
+			{                                                                            \
+				.bus = DT_CLOCKS_CELL_BY_IDX(ADC_CC(n), 1, bus),                     \
+				.enr = ADCDACPRE_SEL(                                                \
+					ADC_PRESC_FIELD(DT_INST_PROP(n, adc_clock_divider))),        \
+			},                                                                           \
+		.adc_div = DT_INST_PROP(n, adc_clock_divider),                                       \
+		.adc_irq_config = ps_stm32_adc_irq_config_##n,                                       \
+		.adc_ch = DT_INST_PROP(n, adc_channels),                                             \
+		.adc_smp = SMP_INDEX(DT_INST_PROP(n, adc_sampling_cycles)),                          \
+		.adc_remap = ADC_REMAP(n),                                                           \
+		.aux_ch = COND_CODE_1(DT_INST_NODE_HAS_PROP(n, aux_adc_channels),                  \
+				      (ps_stm32_aux_ch_##n), (NULL)),                                               \
+			 .n_aux = DT_INST_PROP_LEN_OR(n, aux_adc_channels, 0),                       \
+			 .aux_smp = SMP_INDEX(DT_INST_PROP(n, aux_adc_sampling_cycles)),             \
+			 .lead_ns = DT_INST_PROP(n, adc_trigger_lead_ns), .brk_pol = BRK_POL(n),     \
+			 .i_scale = ADC_LSB(n) /                                                     \
+				    (DT_INST_PROP(n, current_amp_gain_permille) * 1e-3f *            \
+				     DT_INST_PROP(n, current_sense_micro_ohms) * 1e-6f),             \
+			 .vbus_scale = ADC_LSB(n) * DT_INST_PROP(n, vbus_gain_permille) * 1e-3f,     \
+			 .off_nominal =                                                              \
+				 DT_INST_PROP(n, current_offset_millivolts) * 1e-3f / ADC_LSB(n),    \
+		};                                                                                   \
+	static struct ps_stm32_data ps_stm32_data_##n = {                                            \
+		.aux_lock = Z_MUTEX_INITIALIZER(ps_stm32_data_##n.aux_lock),                         \
+	};                                                                                           \
+                                                                                                     \
+	DEVICE_DT_INST_DEFINE(n, ps_stm32_init, NULL, &ps_stm32_data_##n, &ps_stm32_config_##n,      \
 			      POST_KERNEL, CONFIG_PMSM_POWER_STAGE_INIT_PRIORITY, &ps_stm32_api);
 
 DT_INST_FOREACH_STATUS_OKAY(PS_STM32_DEFINE)

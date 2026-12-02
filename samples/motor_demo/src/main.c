@@ -1,0 +1,365 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Motor demos (see README.rst): the user button cycles through five
+ * applications, the potentiometer drives each of them. The logic is in
+ * demos.c; this file reads the pot and the button, blinks the application
+ * number on the LED and passes the commands to the motor device.
+ */
+
+#include <errno.h>
+#include <math.h>
+#include <string.h>
+#include <zephyr/device.h>
+#include <zephyr/devicetree.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/kernel.h>
+#include <zephyr/shell/shell.h>
+#include <zephyr/sys/atomic.h>
+#include <zephyr/sys/printk.h>
+#include <zephyr/sys/util.h>
+#include <pmsm/motor.h>
+#include <pmsm/motors/fit1036.h>
+
+#include "demos.h"
+
+#define MOTOR_NODE DT_NODELABEL(motor0)
+#define PS_NODE    DT_PHANDLE(MOTOR_NODE, power_stage)
+
+/* The pot is the first aux-adc-channels input of the STM32 power stage. */
+#define HAS_POT_ADC                                                                                \
+	(IS_ENABLED(CONFIG_PMSM_POWER_STAGE_STM32) && DT_NODE_HAS_PROP(PS_NODE, aux_adc_channels))
+#if HAS_POT_ADC
+#include <pmsm/power_stage_stm32.h>
+#endif
+
+#define PERIOD_MS    ((int)(DEMO_PERIOD_S * 1000.0f + 0.5f))
+/* Pot low-pass time constant, s. */
+#define POT_TAU_S    0.02f
+/* Button: stable for this many periods counts; presses closer than this are ignored. */
+#define BTN_STABLE   10
+#define BTN_GAP_MS   250
+/* LED: the application number in blinks, repeated every LED_CYCLE_MS. */
+#define LED_ON_MS    150
+#define LED_PITCH_MS 400
+#define LED_CYCLE_MS 2500
+/* RUN seen this many periods before the position is valid (origin set). */
+#define RUN_SETTLE   2
+
+/*
+ * Zero-friction feedforward: friction torque over speed, mNm -> Nm.
+ * nucleo_c542rc: steady-state i_q x K_t in speed mode on the bench
+ * (FIT1036 + IHM16M1, 24 V, HFI; docs/LOG.md, demo friction sweep), mean of
+ * both directions. Far above the 2.1 mNm standstill bearing friction.
+ * native_sim: the sample's plant, "sim friction 2" + 20 uNm s/rad viscous.
+ */
+#if defined(CONFIG_PMSM_POWER_STAGE_SIM)
+static const float fric_rpm[] = {10.0f, 1000.0f};
+static const float fric_nm[] = {2.0e-3f, 4.1e-3f};
+#else
+static const float fric_rpm[] = {30.0f, 100.0f, 300.0f, 500.0f, 700.0f, 900.0f};
+static const float fric_nm[] = {10.5e-3f, 11.0e-3f, 11.3e-3f, 11.6e-3f, 11.2e-3f, 17.2e-3f};
+#endif
+
+static const struct device *const motor = DEVICE_DT_GET(MOTOR_NODE);
+
+#if DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(sw0))
+static const struct gpio_dt_spec btn = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
+#define HAS_BTN 1
+#else
+#define HAS_BTN 0
+#endif
+#if DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(led0))
+static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
+#define HAS_LED 1
+#else
+#define HAS_LED 0
+#endif
+
+/* Shell requests to the loop: next application, a given one, a pot value. */
+static atomic_t req_next;
+static atomic_t req_app = ATOMIC_INIT(-1);
+static atomic_t pot_override = ATOMIC_INIT(-1); /* permille, -1: none */
+
+/* Running state, read by "demo show" (display only, not locked). */
+static struct demo d;
+static struct demo_cmd last_cmd;
+static float pot;
+
+static float pot_read(void)
+{
+	atomic_val_t ov = atomic_get(&pot_override);
+
+	if (ov >= 0) {
+		return (float)ov * 1e-3f;
+	}
+#if HAS_POT_ADC
+	float r;
+
+	if (power_stage_stm32_read_aux(DEVICE_DT_GET(PS_NODE), 0, &r) == 0) {
+		return IS_ENABLED(CONFIG_DEMO_POT_INVERT) ? 1.0f - r : r;
+	}
+#endif
+	return 0.5f;
+}
+
+static bool button_pressed(int64_t now)
+{
+#if HAS_BTN
+	static int stable;
+	static bool state;
+	static int64_t t_last = -BTN_GAP_MS;
+	bool raw = gpio_pin_get_dt(&btn) > 0;
+
+	if (raw == state) {
+		stable = 0;
+		return false;
+	}
+	if (++stable < BTN_STABLE) {
+		return false;
+	}
+	stable = 0;
+	state = raw;
+	if (raw && now - t_last >= BTN_GAP_MS) {
+		t_last = now;
+		return true;
+	}
+#else
+	ARG_UNUSED(now);
+#endif
+	return false;
+}
+
+static void led_update(int64_t now, enum demo_app app)
+{
+#if HAS_LED
+	int64_t t = now % LED_CYCLE_MS;
+	int64_t k = t / LED_PITCH_MS;
+	bool on = k <= (int64_t)app && t % LED_PITCH_MS < LED_ON_MS;
+
+	(void)gpio_pin_set_dt(&led, on ? 1 : 0);
+#else
+	ARG_UNUSED(now);
+	ARG_UNUSED(app);
+#endif
+}
+
+static void send(const struct demo_cmd *c)
+{
+	int ret = 0;
+
+	if (c->kind == DEMO_CMD_SPEED) {
+		ret = motor_set_speed(motor, c->value);
+	} else if (c->kind == DEMO_CMD_POSITION) {
+		ret = motor_set_position(motor, c->value, c->speed);
+	} else if (c->kind == DEMO_CMD_TORQUE) {
+		ret = motor_set_torque(motor, c->value);
+	}
+	if (ret != 0) {
+		printk("motor command failed (%d)\n", ret);
+	}
+}
+
+static void start_motor(void)
+{
+	int ret = motor_start(motor, 0.0f);
+
+	if (ret != 0) {
+		printk("motor start failed (%d)\n", ret);
+	}
+}
+
+int main(void)
+{
+	if (!device_is_ready(motor)) {
+		printk("%s: not ready\n", motor->name);
+		return 0;
+	}
+#if HAS_BTN
+	if (gpio_is_ready_dt(&btn)) {
+		(void)gpio_pin_configure_dt(&btn, GPIO_INPUT);
+	}
+#endif
+#if HAS_LED
+	if (gpio_is_ready_dt(&led)) {
+		(void)gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
+	}
+#endif
+
+	const struct demo_cfg cfg = {
+		.cw = IS_ENABLED(CONFIG_DEMO_CW_NEGATIVE) ? -1.0f : 1.0f,
+		.pot_range = (float)CONFIG_DEMO_POT_RANGE_DEG * (6.28318530718f / 360.0f),
+		.inertia = FIT1036_J,
+		.fric_rpm = fric_rpm,
+		.fric_nm = fric_nm,
+		.fric_n = ARRAY_SIZE(fric_rpm),
+	};
+	enum demo_app app = DEMO_SPEED;
+	bool entered = false;
+	bool fault_shown = false;
+	int run_n = 0;
+
+	pot = pot_read();
+	int64_t t_prev = k_uptime_ticks();
+
+	demo_init(&d, &cfg);
+	printk("motor demo ready: button or 'demo next' cycles, app 1: %s\n", demo_name(app));
+	start_motor();
+
+	while (true) {
+		k_msleep(PERIOD_MS);
+
+		int64_t ticks = k_uptime_ticks();
+		int64_t now = k_ticks_to_ms_floor64(ticks);
+		float dt = (float)(ticks - t_prev) / (float)CONFIG_SYS_CLOCK_TICKS_PER_SEC;
+		struct motor_status st;
+		atomic_val_t want = atomic_set(&req_app, -1);
+		bool next = atomic_set(&req_next, 0) != 0;
+
+		t_prev = ticks;
+		pot += fminf(dt / POT_TAU_S, 1.0f) * (pot_read() - pot);
+		(void)motor_get_status(motor, &st);
+
+		if (button_pressed(now)) {
+			next = true;
+		}
+		if (st.state == FOC_STATE_FAULT) {
+			if (!fault_shown) {
+				printk("motor fault 0x%x: press the button to restart\n",
+				       st.faults);
+				fault_shown = true;
+			}
+			if (next || want >= 0) {
+				(void)motor_stop(motor);
+				k_msleep(10);
+				start_motor();
+				fault_shown = false;
+				entered = false;
+			}
+			led_update(now, app);
+			continue;
+		}
+		if (next) {
+			app = (enum demo_app)((app + 1) % DEMO_COUNT);
+		} else if (want >= 0) {
+			app = (enum demo_app)(want % DEMO_COUNT);
+		}
+		if (next || want >= 0) {
+			printk("app %d: %s\n", app + 1, demo_name(app));
+			entered = false;
+		}
+		led_update(now, app);
+
+		/* Commands need the closed loop: the position counts from its start. */
+		run_n = (st.state == FOC_STATE_RUN && st.position_loop) ? MIN(run_n + 1, RUN_SETTLE)
+									: 0;
+		if (run_n < RUN_SETTLE) {
+			entered = false;
+			continue;
+		}
+
+		const struct demo_in in = {
+			.pot = pot,
+			.pos = st.position,
+			.speed = st.speed,
+			.speed_fast = st.position_speed,
+			.dt = dt,
+		};
+		struct demo_cmd c =
+			entered ? demo_step(&d, &in) : demo_enter(&d, app, pot, st.position);
+
+		entered = true;
+		send(&c);
+		if (c.kind != DEMO_CMD_NONE) {
+			last_cmd = c;
+		}
+	}
+	return 0;
+}
+
+static int parse(const struct shell *sh, const char *arg, long min, long max, long *v)
+{
+	int err = 0;
+
+	*v = shell_strtol(arg, 10, &err);
+	if (err != 0 || *v < min || *v > max) {
+		shell_error(sh, "%s: expected an integer in [%ld, %ld]", arg, min, max);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static int cmd_next(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(sh);
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	atomic_set(&req_next, 1);
+	return 0;
+}
+
+static int cmd_app(const struct shell *sh, size_t argc, char **argv)
+{
+	long v;
+	int ret = parse(sh, argv[1], 1, DEMO_COUNT, &v);
+
+	ARG_UNUSED(argc);
+	if (ret == 0) {
+		atomic_set(&req_app, v - 1);
+	}
+	return ret;
+}
+
+static int cmd_pot(const struct shell *sh, size_t argc, char **argv)
+{
+	long v;
+	int ret;
+
+	if (argc < 2) {
+		shell_print(sh, "pot %d permille%s", (int)(pot_read() * 1000.0f + 0.5f),
+			    atomic_get(&pot_override) >= 0 ? " (set from the shell)" : "");
+		return 0;
+	}
+	if (strcmp(argv[1], "off") == 0) {
+		atomic_set(&pot_override, -1);
+		return 0;
+	}
+	ret = parse(sh, argv[1], 0, 1000, &v);
+	if (ret == 0) {
+		atomic_set(&pot_override, v);
+	}
+	return ret;
+}
+
+static int cmd_show(const struct shell *sh, size_t argc, char **argv)
+{
+	static const char *const kinds[] = {"none", "speed (rad/s)", "position (rad)",
+					    "torque (mNm)"};
+	struct demo_cmd c = last_cmd;
+	float v = c.value * ((c.kind == DEMO_CMD_TORQUE) ? 1e3f : 1.0f);
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+	shell_print(sh, "app %d: %s, pot %d permille", d.app + 1, demo_name(d.app),
+		    (int)(pot * 1000.0f + 0.5f));
+	shell_print(sh, "last command %s %d.%03d", kinds[c.kind], (int)v,
+		    (int)(fabsf(v - (float)(int)v) * 1000.0f));
+	if (d.app == DEMO_FREE) {
+		shell_print(sh, "speed %d rpm (observer %d rpm), residual friction %d uNm",
+			    (int)(d.w * 9.549f), (int)(d.w_hat * 9.549f), (int)(d.t_hat * 1e6f));
+	} else if (d.app == DEMO_KNOB) {
+		shell_print(sh, "detent %d", d.detent);
+	}
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(
+	demo_cmds, SHELL_CMD_ARG(next, NULL, "Next application (as the button)", cmd_next, 1, 0),
+	SHELL_CMD_ARG(app, NULL,
+		      "<1..5> Select: 1 speed, 2 position, 3 multiturn, 4 knob, 5 zero friction",
+		      cmd_app, 2, 0),
+	SHELL_CMD_ARG(show, NULL, "State of the running application", cmd_show, 1, 0),
+	SHELL_CMD_ARG(pot, NULL, "[<0..1000> | off] Show the pot, or set it (permille)", cmd_pot, 1,
+		      1),
+	SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(demo, &demo_cmds, "Motor demos", NULL);

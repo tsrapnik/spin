@@ -279,7 +279,7 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 			    fmt(b[0], sizeof(b[0]), st.position / DEG, 1),
 			    fmt(b[1], sizeof(b[1]), st.position_ref / DEG, 1),
 			    fmt(b[2], sizeof(b[2]), st.position_target / DEG, 1),
-			    st.position_mode ? "position" : "speed");
+			    st.position_mode ? "position" : (st.torque_mode ? "torque" : "speed"));
 	}
 	shell_print(sh, "  i_dq    %s %s A", fmt(b[0], sizeof(b[0]), st.i.d, 3),
 		    fmt(b[1], sizeof(b[1]), st.i.q, 3));

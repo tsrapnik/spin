@@ -1,0 +1,24 @@
+sample:
+  name: PMSM motor demos
+  description: Five applications on a sensorless motor, chosen with the user button, driven by a pot
+common:
+  tags:
+    - pmsm
+    - motor
+tests:
+  pmsm.sample.motor_demo:
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    harness: console
+    harness_config:
+      type: one_line
+      regex:
+        - "motor demo ready"
+  pmsm.sample.motor_demo.nucleo:
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc

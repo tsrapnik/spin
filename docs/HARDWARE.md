@@ -109,7 +109,7 @@ Only ADC1 is available, so the two phase currents per cycle are sampled sequenti
 
 | Signal | IHM16M1 | MCU pin | Peripheral |
 |---|---|---|---|
-| Speed trimmer R17 | CN7-35 | PC2 | ADC1_IN10 |
+| Speed trimmer R17 | CN7-35 | PC2 | ADC1_IN10, read by `samples/motor_demo` (`aux-adc-channels`, regular conversion). Turning right lowers the reading (`CONFIG_DEMO_POT_INVERT`). ⚠ Mechanical travel (270° assumed) not checked |
 | PCB NTC | CN10-34 | PC4 | ADC1_IN2. Shared with user-USB VBUS detection |
 | Current-limit REF (PWM) | CN10-27 | PB4 | TIM15_CH1 / LPTIM1_CH2 |
 | BEMF U/V/W dividers | CN7-38 / 37 / 36 | PC0 / PC3 / PC5 | ADC (6-step only): ADC1_IN8 / IN11 / IN5. CN7-36 = PC5 via SB27 |

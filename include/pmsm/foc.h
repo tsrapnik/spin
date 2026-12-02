@@ -1305,6 +1305,7 @@ struct foc_seq_cfg {
 enum foc_seq_mode {
 	FOC_SEQ_SPEED,    /**< foc_seq_set_speed(): ramped speed, position integrated. */
 	FOC_SEQ_POSITION, /**< foc_seq_set_position(): trapezoid to a position. */
+	FOC_SEQ_CURRENT,  /**< foc_seq_set_current(): fixed i_q, no speed or position loop. */
 };
 
 /** \brief Largest |target| of foc_seq_set_position(), rad mechanical (~16000 turns). */
@@ -1342,6 +1343,7 @@ struct foc_seq {
 	enum foc_seq_mode mode;   /**< What RUN follows. */
 	float pos_target;         /**< Position mode: target. */
 	float w_move;             /**< Position mode: speed limit of the move, rad/s. */
+	float iq_target;          /**< Current mode: i_q, A. */
 	unsigned char origin_set; /**< RUN has seen the controller in RUN: origin valid. */
 	struct foc_pos origin;    /**< Electrical angle at position 0. */
 	struct foc_pos ref;       /**< Position reference, electrical. */
@@ -1399,6 +1401,22 @@ bool foc_seq_set_position(struct foc_seq *s, float pos, float w);
  * 64 are dropped (n = 0).
  */
 void foc_seq_set_detent(struct foc_seq *s, const struct foc_harm *h);
+
+/**
+ * \brief Current mode: RUN commands i_q = \p iq (A, clamped to +-i_max, NaN
+ *        as 0) with no speed or position loop, so the rotor turns freely
+ *        under the resulting torque. Beyond w_max no i_q drives in the
+ *        direction of motion (braking i_q stays).
+ *
+ * Only with the position loop (as foc_seq_set_position()); ignored
+ * otherwise. The position and speed feedback keep running, and the
+ * position reference, the reference speed and the speed-PI integrator
+ * follow the rotor and \p iq, so a later foc_seq_set_speed() or
+ * foc_seq_set_position() continues from the present state without a jump.
+ *
+ * \return true if accepted.
+ */
+bool foc_seq_set_current(struct foc_seq *s, float iq);
 
 /** \brief Whether foc_seq_set_position() is available. */
 FOC_INLINE bool foc_seq_has_position(const struct foc_seq *s)

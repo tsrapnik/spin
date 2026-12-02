@@ -144,6 +144,22 @@ properties:
     enum: [3, 5, 8, 13, 25, 48, 139, 289]
     description: Sampling time per conversion, ADC clock cycles.
 
+  aux-adc-channels:
+    type: array
+    description: |
+      Up to 4 further ADC inputs (e.g. a potentiometer), read from threads
+      with power_stage_stm32_read_aux() as single regular conversions; the
+      injected current sampling pre-empts them. Their pins go into pinctrl-0
+      (analog mode).
+
+  aux-adc-sampling-cycles:
+    type: int
+    default: 48
+    enum: [3, 5, 8, 13, 25, 48, 139, 289]
+    description: |
+      Sampling time of the aux-adc-channels conversions, ADC clock cycles;
+      long enough for a high-impedance source such as a potentiometer.
+
   adc-trigger-lead-ns:
     type: int
     default: 650

@@ -3,8 +3,8 @@
  *
  * Position control through the motor device (scenario pmsm.motor.hfi):
  * motor_set_position(), the status fields, snap back after the rotor is
- * pushed away, speed mode holding position at 0, errors, and the shell
- * command. The align/I-f build checks the refusal (-ENOTSUP).
+ * pushed away, speed mode holding position at 0, torque mode, errors, and
+ * the shell command. The align/I-f build checks the refusal (-ENOTSUP).
  */
 
 #include <errno.h>
@@ -177,11 +177,47 @@ ZTEST(motor_position, test_shell)
 	zassert_not_null(strstr(out, "), speed mode"), "%s", out);
 }
 
+/* Torque mode: the rotor turns freely under torque and load, then back to holding. */
+ZTEST(motor_position, test_torque_mode)
+{
+	(void)start_hold();
+	zassert_equal(motor_set_torque(motor, NAN), -EINVAL);
+	zassert_ok(motor_set_torque(motor, 0.0f));
+	/* A hand pushes 10 mNm forwards (no position loop to hold against). */
+	push(-0.01);
+	k_msleep(100);
+	push(0.0);
+
+	struct motor_status st = status();
+
+	zassert_true(st.torque_mode && !st.position_mode);
+	zassert_true(st.speed > 5.0f, "speed %f", (double)st.speed);
+	zassert_within((double)st.i.q, 0.0, 0.05);
+	zassert_ok(run("motor status"));
+	zassert_not_null(strstr(out, "), torque mode"), "%s", out);
+
+	/* A torque against the motion stops and reverses it. */
+	zassert_ok(motor_set_torque(motor, -0.01f));
+	k_msleep(300);
+	zassert_true(status().speed < 0.0f, "speed %f", (double)status().speed);
+
+	/* Hold where it is: speed 0 from the present state. */
+	zassert_ok(motor_set_speed(motor, 0.0f));
+	k_msleep(500);
+	st = status();
+	zassert_false(st.torque_mode);
+	zassert_within((double)st.speed, 0.0, 2.0);
+	zassert_ok(motor_stop(motor));
+	zassert_true(wait_state(FOC_STATE_STOP, 5));
+	zassert_equal(motor_set_torque(motor, 0.0f), -EAGAIN);
+}
+
 #else /* align/I-f */
 
 ZTEST(motor_position, test_not_supported)
 {
 	zassert_equal(motor_set_position(motor, 1.0f, 0.0f), -ENOTSUP);
+	zassert_equal(motor_set_torque(motor, 0.0f), -ENOTSUP);
 	zassert_false(status().position_loop);
 	zassert_not_ok(run("motor pos 90"));
 	zassert_not_null(strstr(out, "no position loop"), "%s", out);

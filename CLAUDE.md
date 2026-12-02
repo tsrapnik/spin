@@ -88,6 +88,11 @@ Layers (see the module layout and power-stage API in `docs/DESIGN.md`):
    interrupt, `power_stage_stm32_timing()` / shell `ps timing` in motor_basic). The header is registered with
    `zephyr_syscall_header()` so the `__subsystem` API section gets generated (out-of-tree requirement).
 
+Demo sample `samples/motor_demo` (nucleo_c542rc; native_sim with `demo pot` / `sim load`): user button cycles five
+applications driven by the IHM16M1 pot R17 (PC2, `aux-adc-channels` → `power_stage_stm32_read_aux()`): speed,
+position, multiturn, haptic detent knob and zero friction (both torque mode, `motor_set_torque()` =
+`FOC_SEQ_CURRENT`; 1 ms loop). Logic in plain C (`src/demos.c`), I/O and shell in `src/main.c`.
+
 Bench sample `samples/hfi_bench` (v2, nucleo_c542rc; native_sim self-check): AS5600 reference encoder on I2C1 (`enc`
 shell commands, calibration in `src/enc_cal.h`), a fixed-angle current loop with square-wave HF injection in its own
 power-stage callback (`drive`), and the HF measurements (`hfi sweep/pol/turn`), no `pmsm,motor` device. Bench only:

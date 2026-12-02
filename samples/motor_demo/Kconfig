@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+
+config DEMO_CW_NEGATIVE
+	bool "Clockwise is the negative motor direction"
+	help
+	  Set if, looking at the motor, positive speeds and positions turn
+	  counter-clockwise (depends on the phase wiring). The multiturn demo
+	  moves clockwise, the knob's detents count clockwise, and the right
+	  half of the pot means clockwise.
+
+config DEMO_POT_INVERT
+	bool "Invert the potentiometer"
+	help
+	  Set if turning the pot to the right lowers the reading.
+
+config DEMO_POT_RANGE_DEG
+	int "Mechanical rotation of the potentiometer, degrees"
+	default 270
+	range 30 360
+	help
+	  End to end; the position demo maps it 1:1 onto the rotor.
+
+source "Kconfig.zephyr"

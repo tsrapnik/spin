@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * The motor_basic simulation with zero-speed = "hfi" (as tests/motor
+ * hfi.overlay): the plant gets the FIT1036 saliency and the IHM16M1 sense
+ * noise. No pot: "demo pot <permille>" sets it.
+ */
+
+#include "../../motor_basic/boards/native_sim.overlay"
+
+&ps {
+	FIT1036_DT_SALIENCY;
+	IHM16M1_DT_SENSE_NOISE;
+	noise-seed = <12345>;
+	/*
+	 * Close to the real rotor for the zero-friction demo: motor_basic's
+	 * 1 mNm per rad/s would stop a free rotor within 0.1 s. Add the 2.1 mNm
+	 * bearing friction with "sim friction 2".
+	 */
+	viscous-friction-nano-nm-s = <20000>;
+};
+
+&motor0 {
+	zero-speed = "hfi";
+	FIT1036_DT_HFI;
+	speed-bandwidth-hz = <25>;
+	max-speed-rpm = <1000>;
+};

@@ -30,6 +30,14 @@ All notable changes to this project are documented here. The format follows
   with seeded current-sense noise and ADC quantisation.
 - `CONFIG_PMSM_RAM_TEXT`: the per-cycle code runs from SRAM (default with the STM32 power stage).
 - `samples/hfi_bench`: AS5600 reference encoder, HF response sweeps, zero-speed start statistics.
+- Torque mode for `zero-speed = "hfi"` motors: `motor_set_torque()` (`foc_seq_set_current()`), fixed i_q with no
+  speed or position loop, bumpless return to speed or position mode, no drive beyond `max-speed-rpm`;
+  `motor status` shows "torque mode". `motor_status.position_speed`: the 1 ms speed of the position feedback.
+- `pmsm,stm32-power-stage`: `aux-adc-channels` / `aux-adc-sampling-cycles` and `power_stage_stm32_read_aux()`:
+  extra inputs (e.g. a pot) as software-started regular conversions that the injected current sampling pre-empts.
+- `samples/motor_demo`: five applications chosen with the user button and driven by the IHM16M1 pot: speed, position,
+  10-turn multiturn, a haptic 4-detent knob (80° apart, torque mode), and zero friction (torque mode with the measured friction curve as
+  feedforward and a gated friction observer).
 
 ### Changed
 
