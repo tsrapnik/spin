@@ -228,7 +228,8 @@ the measured ψ fits).
 
 ## Stage 9: interrupt timing (M5.5)
 
-**Goal:** the per-cycle work fits with margin. Budget here: < 50 % of the 50 µs period.
+**Goal:** the per-cycle work fits with margin. Budget here: < 50 % of the 50 µs period (since 2026-12-02: end before
+the next peak, `late` = 0, and < 80 % of the period; see the zero-latency note below).
 
 Two numbers per interrupt, built into the driver (`CONFIG_PMSM_POWER_STAGE_STM32_TIMING`, shell `ps timing`):
 - **entry**: timer ticks after the counter peak at interrupt entry (latency + jitter);
@@ -241,7 +242,10 @@ Two numbers per interrupt, built into the driver (`CONFIG_PMSM_POWER_STAGE_STM32
 | With the 60° speed average (stage 10) | 1.9–13.5 µs | mean 16 µs, max 20.6 µs (41 %) | 32 µs |
 
 The next duty is only latched at the next peak, so ending by 32 µs still leaves 18 µs. The entry jitter (other
-interrupts, kernel critical sections) is the larger share; a zero-latency interrupt would remove it.
+interrupts, kernel critical sections) is the larger share; a zero-latency interrupt removes it
+(`CONFIG_PMSM_POWER_STAGE_STM32_ZLI`, default y). With it, `irq_lock()` no longer keeps the callback out: data shared
+with it is guarded by masking the ADC line (`power_stage_stm32_cb_mask()`). `ps timing` also counts `late` interrupts
+(ended after the next peak, from the timer update flag); any non-zero count means the duty was applied a period late.
 
 **Found here:** the run time read 0 at first: pyOCD switches the cycle counter off again when it detaches after
 flashing. The readout now re-enables it and warns that that window is invalid.
@@ -439,12 +443,12 @@ error" on every encoder read both happened here and looked like software problem
 | 6 | Hardware trip | Supply on, no motor | Trip, refuse while held, re-enable after release; registers read back |
 | 7 | One parameter set; rerun sim | — | Handover margin, voltage limit, gains rechecked |
 | 8 | First spin, low limits, clamped | 12 V, 1.5 A limit | Both directions; both power-up orders; EMF matches ψ |
-| 9 | Interrupt timing | Running | Max run time < 50 % of the period; end before the next latch |
+| 9 | Interrupt timing | Running | End before the next latch (`late` = 0); max run time < 80 % of the period |
 | 10 | Trace + spectrum at three speeds | Running | Every line explained (where, how it scales, real or estimated) |
 | 11 | Reference encoder: gap, noise, offset map at two currents | 24 V, motor held | Status ok, offset from a map (not one align) |
 | 12 | HF sweep, polarity, cross-saturation, rotor-fixed check | 24 V, rotor clamped / free | \|k_s\| ≥ a few %, low-L axis follows the rotor, contrast with ±i_d |
 | 13 | Zero-speed starts at ≥ 36 positions, through zero, by hand | 24 V, rotor free | Every polarity right, motion < 5° mech, lock holds at the current limit |
-| 14 | V_h by ear and noise; timing with HFI | Running | Angle noise acceptable, tone tolerable; max run < 50 % |
+| 14 | V_h by ear and noise; timing with HFI | Running | Angle noise acceptable, tone tolerable; `late` = 0, max run < 80 % |
 | 15 | Inertia from torque steps (ω² vs angle, two currents) | 24 V, rotor free | J and friction consistent over currents and directions; in DT before tuning |
 | 16 | Position loop: gains by ear, steps, repeatability, hand test, low speed | 24 V, rotor free | Quiet at hold; returns to the same place; snap back from turns |
 

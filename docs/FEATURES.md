@@ -32,16 +32,19 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   the exact-2·f_e line (falls with speed) is probably a detent torque of ≈ 8 mNm at 2 per electrical period, found at
   standstill by `enc map` (LOG.md, Z1.1 AS5600 reference); confirm by its speed ripple ∝ 1/ω, then feed-forward it
   in i_q (θ-indexed) if it matters
-- ADC interrupt as zero-latency / `IRQ_DIRECT_CONNECT`: entry jitter 1.9–13.5 µs after the peak (kernel
-  `irq_lock` sections and other interrupts), worst end 32.5 µs of 50 µs with HFI (Z5.3). Needed before running two motors or a
-  higher PWM frequency; the motor callback makes no kernel calls already
 - Faster per-cycle code: with HFI the ADC interrupt takes 20–21 µs (41 %) from SRAM, of which `foc_cycle_step` is
   ≈ 2350 cycles (16.3 µs) of plain arithmetic (LOG.md, Z5.3). Measured per call: PLL mix 479, current step 396,
   observer 277, SVPWM 101, sincos 93 cycles; ≈ 1000 more in `foc_cycle_step` itself (split, measure, schedule,
   `omega_avg` with three `%` and two divisions, `fill_status` with a sqrt and a division every cycle). Candidates:
   status fields computed only when read, power-of-two history index, one sincos per angle, the EMF error skipped at
-  w = 1, `atomic_get` inlined (3 out-of-line calls into flash per cycle). Needed for a higher PWM frequency or a
-  second motor
+  w = 1, `atomic_get` inlined (3 out-of-line calls into flash per cycle). Needed for 40 kHz PWM (budget 12.5 µs at
+  50 %, ≈ 20 µs at 80 %: the run has to drop from ≈ 21 µs to ≤ 18 µs for a safe margin to the latch) or a second
+  motor; at 36 kHz it runs at ≈ 75 % (LOG.md, PWM 36 kHz)
+- Start cycle at 36 kHz: the first cycle after `motor start` runs 24 µs (86 %, 2.1 µs before the latch) against
+  21 µs steady, probably `power_stage_enable()` from flash in the callback (LOG.md, PWM 36 kHz). Enable the bridge
+  one cycle ahead or run the enable path from SRAM (GPIO BSRR writes directly)
+- Offset calibration at `motor start` holds the motor lock ≈ 7 ms: the 1 ms thread misses ≈ 6 periods (motor
+  status `late`). Calibrate before taking the lock, or at init
 - Measure phase voltages (resistor dividers) → better observer at low speed, dead-time-free voltage
 - Current-loop decoupling feed-forward (−ωL·iq on d, +ω(L·id + ψ) on q): faster disturbance rejection at
   high speed; v1 relies on the PI integrators
@@ -119,9 +122,17 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   HF-lock-vs-load sweep). v2 does not compensate: ≈ 9° el per A on the FIT1036, < 1 % torque at the current limit
 - **Research: less audible HF injection at low speed** (Z5.3: the 10 kHz tone of the square wave was annoying at
   2 V and still a little at 1–1.5 V; above hfi-off the motor is silent). Options to evaluate:
-  - **Higher PWM frequency** (e.g. 40 kHz → f_h = 20 kHz, at the edge of hearing): needs the ISR in half the time
-    (today 20–21 µs of 50, see the Z5.3 timing), more switching loss and dead-time distortion in the STSPIN830, and a
-    smaller Δi per period (V_h·T_s/L halves: 2× V_h for the same angle noise, or average over more periods)
+  - **Higher PWM frequency**: first step done (LOG.md, PWM 36 kHz): 36 kHz → f_h = 18 kHz with the zero-latency ADC
+    interrupt and an 80 % CPU budget, no code optimisation. Open: the bench (tone by ear, angle noise, `ps timing`
+    `late` = 0, V_h ≈ 1.5–2 V, HF sweep for L_d/L_q at 18 kHz, STSPIN830 temperature). Proper fix to 40 kHz
+    (f_h = 20 kHz, edge of hearing): the faster per-cycle code above, then max duty 900 ‰ and V_h × √2 against
+    20 kHz for the same angle noise (Δi = V_h·T_s/L halves, twice the samples). More switching loss and dead-time
+    distortion (≈ 250 ns per edge, 1 % of the period) either way
+  - **Rejected: PWM at 2× with each FOC duty applied twice** (repetition counter): the tone is the injection sign
+    flipping once per FOC cycle, not the carrier, so it stays at f_FOC/2; it only adds switching loss, dead-time
+    distortion and a shorter sampling window. Injecting ±V_h in the two PWM periods of one FOC period does move the
+    tone to f_PWM/2, but the HF response then needs a sample at every PWM peak (a light interrupt on the odd periods
+    that stores the sample and writes the second duty): that is the decoupled design in the next item
   - **Injection every other period at higher PWM** or a sample-rate decoupled design, so the control ISR need not run
     at the injection rate
   - **Spread spectrum**: randomise the injection sign sequence (pseudo-random ±V_h, e.g. a PRBS, instead of strict
@@ -153,7 +164,7 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   in-line shunts or phase-voltage sensing would be required
 - **Pulsed-off EMF measurement near zero speed** (also US6552509): briefly stop the PWM, read the induced voltage on the
   IHM16M1 BEMF dividers (PC0/PC3/PC5). Lowers the observer's minimum speed but gives nothing at true standstill
-- **CPU note** for all of the above: the ISR with square-wave HFI is ≈ 2950 cycles (41 % at 20 kHz, 144 MHz), HFI
+- **CPU note** for all of the above: the ISR with square-wave HFI is ≈ 2950 cycles (41 % at 20 kHz, ≈ 75 % at 36 kHz, 144 MHz), HFI
   itself ≈ 330 of them; EMF correlation would add a few hundred cycles; sinusoidal injection with heterodyne filters adds ~300–1500
   (5–15 %); the binding limits are current-sense resolution, ADC timing and audible noise, not the core
 - **FTO candidates not yet in the IP table** (DESIGN.md): US11456687 and US11722082 (sensorless control by one-to-one

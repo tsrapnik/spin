@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: MIT
  *
  * Extras of the STM32 power stage (compatible "pmsm,stm32-power-stage"):
- * interrupt timing, with CONFIG_PMSM_POWER_STAGE_STM32_TIMING, and the
- * auxiliary ADC inputs (aux-adc-channels).
+ * interrupt timing, with CONFIG_PMSM_POWER_STAGE_STM32_TIMING, the
+ * auxiliary ADC inputs (aux-adc-channels), and masking the callback.
  */
 
 #ifndef PMSM_POWER_STAGE_STM32_H_
@@ -31,6 +31,11 @@ struct power_stage_stm32_timing {
 	float run_mean;  /**< Mean run time, entry to exit (callback included). */
 	float run_max;   /**< Longest run time. */
 	float end_max;   /**< Latest exit after the peak. */
+	/**
+	 * Interrupts that ended after the next peak: the duty they wrote was
+	 * latched one period late. Must stay 0.
+	 */
+	uint32_t late;
 };
 
 /**
@@ -58,6 +63,27 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
  * \retval -EIO The conversion did not finish.
  */
 int power_stage_stm32_read_aux(const struct device *dev, unsigned int idx, float *ratio);
+
+/**
+ * \brief Keep the callback from running: masks the ADC interrupt.
+ *
+ * With CONFIG_PMSM_POWER_STAGE_STM32_ZLI the interrupt is zero-latency and
+ * irq_lock() does not hold it off; use this around data shared with the
+ * callback. A conversion that ends meanwhile runs the callback at
+ * power_stage_stm32_cb_unmask(). Keep the section short (well below one PWM
+ * period). Callable from any context, also from the callback.
+ *
+ * \return Whether the interrupt was unmasked; pass it to
+ *         power_stage_stm32_cb_unmask().
+ */
+bool power_stage_stm32_cb_mask(const struct device *dev);
+
+/**
+ * \brief End a power_stage_stm32_cb_mask() section.
+ *
+ * \param was The value power_stage_stm32_cb_mask() returned.
+ */
+void power_stage_stm32_cb_unmask(const struct device *dev, bool was);
 
 #ifdef __cplusplus
 }

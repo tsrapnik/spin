@@ -1069,7 +1069,8 @@ struct foc_cycle_cfg {
 	 * #FOC_OMEGA_AVG_ANGLE_MAX. Back-EMF harmonics (5th/7th) wobble the
 	 * estimated angle at six times the electrical frequency; averaging over
 	 * pi/3 cancels that ripple at any speed. The window is at most
-	 * #FOC_OMEGA_AVG_MAX cycles (longer at low speed is cut). 0: off.
+	 * #FOC_OMEGA_AVG_T_MAX and #FOC_OMEGA_AVG_MAX cycles (longer at low
+	 * speed is cut). 0: off.
 	 */
 	float omega_avg_angle;
 	float w_max;    /**< PLL and forced speed limit, rad/s electrical. */
@@ -1135,8 +1136,13 @@ struct foc_cycle_cfg {
  *   speed estimate (e.g. while acquiring at standstill) from switching to
  *   the EMF, which has no information at zero speed.
  */
-/** \brief Longest speed-average window, PWM cycles. */
-#define FOC_OMEGA_AVG_MAX       128U
+/** \brief Longest speed-average window, PWM cycles (history length). */
+#define FOC_OMEGA_AVG_MAX       256U
+/**
+ * \brief Longest speed-average window, s: 128 cycles at 20 kHz, so the
+ * window does not depend on the PWM frequency up to 40 kHz.
+ */
+#define FOC_OMEGA_AVG_T_MAX     6.4e-3f
 /** \brief Largest foc_cycle_cfg.omega_avg_angle, rad (the angle difference must stay below pi). */
 #define FOC_OMEGA_AVG_ANGLE_MAX 3.0f
 
@@ -1152,9 +1158,19 @@ struct foc_cycle {
 	float omega_f;   /**< Averaged, low-passed PLL speed, rad/s electrical. */
 	float k_omega;   /**< Low-pass coefficient per cycle, 0..1. */
 	float avg_angle; /**< Speed-average window, rad electrical; 0: off. */
-	/** PLL angles of the last cycles, newest at th_k. */
+	float avg_n_max; /**< Longest window, cycles, 1..#FOC_OMEGA_AVG_MAX. */
+	/**
+	 * PLL angles of the last cycles minus th_rot, newest at th_k: a flip
+	 * turns th_rot instead of the whole history (O(1) in the ISR).
+	 */
 	float th_hist[FOC_OMEGA_AVG_MAX + 2U];
 	unsigned int th_k;
+	/**
+	 * Entries written since the reset; older ones read as 0 (not cleared:
+	 * clearing 1 KiB in the first cycle took ~7400 cycles, LOG.md, PWM 36 kHz).
+	 */
+	unsigned int th_n;
+	float th_rot;            /**< Sum of the flips, 0 or pi. */
 	enum foc_state state;    /**< Current state. */
 	unsigned int faults;     /**< Latched fault bits. */
 	unsigned int ext;        /**< Pending bits from foc_cycle_trip(). */

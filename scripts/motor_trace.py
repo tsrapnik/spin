@@ -25,7 +25,6 @@ import sys
 import time
 
 SAMPLE_FLOATS = 7  # omega, omega_f, e_mag, id, iq, hf_eps, hf_w (struct motor_trace_sample)
-F_PWM = 20000.0
 
 
 def capture(args):
@@ -71,7 +70,7 @@ def line(x, f, fs):
 def analyse(args):
     import numpy as np
 
-    fs = F_PWM / args.div
+    fs = args.f_pwm / args.div
     rpm = 2.0 * np.pi / 60.0
     for fn in args.files:
         a = np.fromfile(fn, dtype="<f4").reshape(-1, SAMPLE_FLOATS)
@@ -121,6 +120,8 @@ def main():
     a = sub.add_parser("analyse")
     a.add_argument("files", nargs="+")
     a.add_argument("--div", type=int, default=10)
+    a.add_argument("--f-pwm", type=float, default=36000.0,
+                   help="PWM frequency, Hz (pwm-frequency-hz; traces before 2026-12-02: 20000)")
     a.add_argument("--pole-pairs", type=int, default=11)
     a.add_argument("--psi", type=float, default=0.0, help="flux linkage, Wb (optional)")
     a.add_argument("--slots", type=int, default=24, help="stator slots (0: skip that line)")

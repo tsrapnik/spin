@@ -54,6 +54,10 @@ static int cmd_ps_timing(const struct shell *sh, size_t argc, char **argv)
 		    ns(t.run_max), (unsigned int)(t.run_max / info->ts * 100.0f + 0.5f));
 	shell_print(sh, "  end     max %u (%u %% of the period)", ns(t.end_max),
 		    (unsigned int)(t.end_max / info->ts * 100.0f + 0.5f));
+	shell_print(sh, "  late    %u (ended after the next peak; must be 0)", t.late);
+	if (t.late != 0U) {
+		shell_warn(sh, "ADC interrupt overran the period %u times", t.late);
+	}
 	return 0;
 }
 

@@ -25,6 +25,7 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/sys_io.h>
 #include <pmsm/power_stage.h>
+#include <pmsm/power_stage_stm32.h>
 
 static const struct device *const ps = DEVICE_DT_GET(DT_NODELABEL(ps));
 static const struct gpio_dt_spec dbg = GPIO_DT_SPEC_GET(DT_PATH(zephyr_user), debug_gpios);
@@ -88,12 +89,13 @@ static int milli(float x)
 
 static void report(const char *what)
 {
-	unsigned int key = irq_lock();
+	/* The callback may be zero-latency: irq_lock() would not hold it off. */
+	bool was = power_stage_stm32_cb_mask(ps);
 	struct sums a = acc;
 
 	acc.n = 0U;
 	acc.ia = acc.ib = acc.ic = acc.vbus = 0.0f;
-	irq_unlock(key);
+	power_stage_stm32_cb_unmask(ps, was);
 
 	if (a.n == 0U) {
 		printk("%s: no samples\n", what);

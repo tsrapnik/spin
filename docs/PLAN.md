@@ -29,7 +29,7 @@ LOG.md P1.1):
 | Repeatability | Commanded sequence 0 → +10 turns → 0 → −10 turns → 0, repeated 20 times (crosses the HF/EMF blend on every move). At each return to 0 the encoder reads the same place to ±1° mech, with no trend over the 20 cycles (sensorless position errors would accumulate as drift) |
 | Step / move | ±90° mech step: overshoot ≤ 10 %, settled within 0.1 s; profile following error ≤ 2° mech at 1 rpm |
 | Low speed | 1 rpm and 30 rpm in speed mode: position lag behind the ideal ramp, peak to peak, ≤ 1° mech (v2 sim: 8.2 / 6.5°; floor from sense noise alone ≈ 1° at 1 rpm); never stuck at 1 rpm (v2 sim: below 20 % of the reference 75 % of the time) |
-| Budget | ISR < 50 % of the period (v2: 41 %); position loop in the 1 kHz thread |
+| Budget | ISR < 50 % of the period (v2: 41 %); position loop in the 1 kHz thread. Since 2026-12-02: ISR ends before the next peak and < 80 % of the period (36 kHz PWM, LOG.md, PWM 36 kHz) |
 
 Expected accuracy floor: the HF angle error (−5…+8° el, repeatable per rotor position; −13…+10° el at full current,
 LOG.md Z5.1/Z5.2) divided by 11 pole pairs ≈ ±0.7° mech at rest, ±1.2° mech at full load.

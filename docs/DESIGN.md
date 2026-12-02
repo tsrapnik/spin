@@ -20,7 +20,7 @@ SVPWM, PI, Luenberger observer + PLL); no code copied from ST MCSDK, TI, or othe
 | Abstraction boundary | Power-stage driver class (synchronised PWM + current/Vbus sampling), not Zephyr `pwm`/`adc` APIs → full TIM1/ADC HW acceleration kept. Portable = math core + motor subsystem; per-MCU = one power-stage driver. Cost: one indirect call per PWM cycle |
 | Target | nucleo_c542rc (STM32C542RC; C562RE unavailable) + X-NUCLEO-IHM16M1 + DFRobot FIT1036, see `docs/HARDWARE.md`. v1 uses only what the cheapest C5 (C531) also has: TIM1 + ADC1 |
 | Numerics | `float32` (FPU), no fixed-point |
-| PWM | Frequency from DT (default 20 kHz), center-aligned, FOC loop every cycle |
+| PWM | Frequency from DT (default 20 kHz; the nucleo_c542rc motor samples use 36 kHz so the HF injection tone is at 18 kHz, LOG.md, PWM 36 kHz), center-aligned, FOC loop every cycle |
 | Current sensing | 3 low-side shunts, ADC1 only: per cycle convert all three currents + Vbus (one fixed injected sequence, the C5 has no JSQR queue); the driver keeps the 2 phases with the longest low-side window and rebuilds the 3rd from ia+ib+ic=0 |
 | Phase voltages | Computed from duties: `v_x = (d_x − mean(d)) · Vbus`. Duty→sample delay modelled explicitly (duty history buffer); the observer uses the duty actually applied during the interval preceding the sample. Sim models the same delay; M5 verifies it on a scope |
 | ISR context | FOC in ADC-EOC ISR (`IRQ_DIRECT_CONNECT` in the driver, callback into motor), no kernel calls. ISR owns everything per-cycle: sampling, forced-angle integration, observer + PLL, angle select, current loop, per-cycle fault checks |
@@ -58,7 +58,7 @@ The v1 decisions stay binding except where a row says it supersedes one.
 | Start path | STOP → offsets → HF_LOCK (50 ms, PLL on ε, no fundamental current) → POLARITY → RUN with ω_ref = 0 and the speed PI at 0. No align, no I/f, no minimum speed, no fixed direction |
 | Blend | PLL error w·ε_HF + (1 − w)·ε_EMF, frequency aid × (1 − w) (`foc_pll_step_mix`); w = min(level, s), s = 1 below `hfi-blend-low-rpm`, 0 above `hfi-blend-high-rpm`, **rate-limited** to `hfi-fade-ms` so a speed transient at standstill cannot hand over to an absent EMF. Injection level fades to 0 above `hfi-off-rpm`, back in below the blend high speed; starts at 1 when RUN is entered below it. The observer runs all the time |
 | Cross-saturation | Not compensated: ≈ 9° el per A of i_q on the FIT1036, < 1 % torque at the current limit (LOG.md, Z5.2). θ_c(i_q) stays a backlog item |
-| ISR budget and placement | < 50 % of the period stays the limit. With `CONFIG_PMSM_RAM_TEXT` (default with the STM32 power stage) the per-cycle code runs from SRAM: max 20.6 µs (41 %) with HFI; from flash 25.8 µs (52 %) because of instruction-cache misses after thread activity (LOG.md, Z5.3) |
+| ISR budget and placement | Hard limit: the ISR ends before the next peak (duty latch); `ps timing` counts misses (`late`, must stay 0). CPU share < 80 % of the period (was < 50 % until 2026-12-02: the thread side needs little, LOG.md, PWM 36 kHz). The ADC interrupt is zero-latency (`CONFIG_PMSM_POWER_STAGE_STM32_ZLI`): entry ≈ 2 µs after the peak instead of up to 13.5 µs. With `CONFIG_PMSM_RAM_TEXT` (default with the STM32 power stage) the per-cycle code runs from SRAM: max 20.6 µs with HFI (41 % at 20 kHz, ≈ 75 % at 36 kHz); from flash 25.8 µs (52 %) because of instruction-cache misses after thread activity (LOG.md, Z5.3) |
 | Simulation | Plant with flux-linkage states: L_d ≠ L_q, d-axis saturation (polarity), cross-saturation; sim power stage with ADC quantisation and seeded noise (deterministic, off by default). Parameters fitted to the bench (`include/pmsm/motors/fit1036.h`) |
 | Reference sensor | AS5600 on I2C1, `samples/hfi_bench` only, raw angle reads; electrical offset and encoder error from a 120-point map in both directions (`enc map`), not one align |
 
@@ -232,6 +232,6 @@ for the sequencer.
 - `scripts/lint.sh`: Zephyr clang-format + checkpatch, GCC `-fanalyzer` on the ARM build, and the
   tests on `native_sim/native/64` under ASan + UBSan (a finding fails the test).
 - `west build -b nucleo_c542rc samples/motor_basic` builds.
-- On target: shell commands; ISR budget < 50 % of PWM period at 20 kHz (`ps timing`).
+- On target: shell commands; ISR ends before the next peak (`late` = 0) and runs < 80 % of the PWM period (`ps timing`).
 - v2 on target, against the AS5600 (`samples/hfi_bench`): `zs pol 72` (polarity right at every start position,
   motion before RUN < 5° mech), `zs prof` through zero and the blend region, hold at 0 by hand.

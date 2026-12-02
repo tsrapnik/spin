@@ -43,6 +43,14 @@
 			       <&gpiob 15 GPIO_ACTIVE_HIGH>;
 		standby-gpios = <&gpioc 1 GPIO_ACTIVE_LOW>;
 		break-input = "active-low";
+		/*
+		 * 36 kHz: the HF injection tone (half the PWM frequency) at 18 kHz
+		 * instead of 10 kHz. Needs the zero-latency ADC interrupt
+		 * (CONFIG_PMSM_POWER_STAGE_STM32_ZLI, default y). Max duty keeps
+		 * the 2.5 us low-side sampling window of 950 per mille at 20 kHz.
+		 */
+		pwm-frequency-hz = <36000>;
+		max-duty-permille = <910>;
 		/* STSPIN830 break-before-make (docs/LOG.md, M5.2 dead time). */
 		dead-time-ns = <200>;
 		adc = <&adc1>;

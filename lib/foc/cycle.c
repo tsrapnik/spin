@@ -63,6 +63,9 @@ void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 
 	c->k_omega = (bw > 0.0f) ? foc_clampf(1.0f - expf(-FOC_2PI_F * bw * ts), 0.0f, 1.0f) : 1.0f;
 	c->avg_angle = fminf(pos_or_zero(cfg->omega_avg_angle), FOC_OMEGA_AVG_ANGLE_MAX);
+	/* ts is finite and >= 0 (pos_or_zero); ts == 0 gives +Inf, clamped. */
+	c->avg_n_max =
+		foc_clampf(floorf(FOC_OMEGA_AVG_T_MAX / ts + 0.5f), 1.0f, (float)FOC_OMEGA_AVG_MAX);
 	foc_duty_hist_init(&c->hist, cfg->delay);
 	hfi_init(c, cfg);
 	c->state = FOC_STATE_STOP;
@@ -93,10 +96,10 @@ static void reset(struct foc_cycle *c)
 	foc_duty_hist_init(&c->hist, c->hist.delay);
 	c->theta_f = 0.0f;
 	c->omega_f = 0.0f;
-	for (unsigned int k = 0; k < FOC_OMEGA_AVG_MAX + 2U; k++) {
-		c->th_hist[k] = 0.0f;
-	}
+	/* History not cleared (ISR time): entries beyond th_n read as 0. */
 	c->th_k = 0U;
+	c->th_n = 0U;
+	c->th_rot = 0.0f;
 	foc_hfi_reset(&c->hfi);
 	c->hfi_req = 0U;
 	c->hfi_run = 0U;
@@ -131,6 +134,12 @@ static void count_turns(struct foc_cycle *c)
 
 #define TH_N (FOC_OMEGA_AVG_MAX + 2U)
 
+/* History entry \p age cycles old (0: newest); 0 before the reset. */
+static float th_at(const struct foc_cycle *c, unsigned int age)
+{
+	return (age < c->th_n) ? c->th_hist[(c->th_k + TH_N - age) % TH_N] : 0.0f;
+}
+
 /*
  * Mean PLL speed over the last avg_angle of rotation: the PLL angle advances
  * by omega * ts per cycle, so the mean over x cycles is the angle difference
@@ -139,22 +148,27 @@ static void count_turns(struct foc_cycle *c)
  */
 static float omega_avg(struct foc_cycle *c)
 {
+	/* In the flip-free frame: theta - th_rot, within (-2 pi, pi]; differences are wrapped. */
+	float th = c->pll.theta - c->th_rot;
+
 	c->th_k = (c->th_k + 1U) % TH_N;
-	c->th_hist[c->th_k] = c->pll.theta;
+	c->th_hist[c->th_k] = th;
+	if (c->th_n < TH_N) {
+		c->th_n++;
+	}
 	if (c->avg_angle <= 0.0f) {
 		return c->pll.omega;
 	}
 
 	/* Cycles per window; |omega_f| * ts == 0 gives +Inf, clamped. */
-	float x = foc_clampf(c->avg_angle / (fabsf(c->omega_f) * c->ts), 1.0f,
-			     (float)FOC_OMEGA_AVG_MAX);
+	float x = foc_clampf(c->avg_angle / (fabsf(c->omega_f) * c->ts), 1.0f, c->avg_n_max);
 	unsigned int n = (unsigned int)x;
 	float frac = x - (float)n;
-	float a = c->th_hist[(c->th_k + TH_N - n) % TH_N];
-	float b = c->th_hist[(c->th_k + TH_N - n - 1U) % TH_N];
+	float a = th_at(c, n);
+	float b = th_at(c, n + 1U);
 	float th_old = a + frac * foc_wrap_pi(b - a);
 
-	return foc_sanitizef(foc_wrap_pi(c->pll.theta - th_old) / (x * c->ts), c->w_max);
+	return foc_sanitizef(foc_wrap_pi(th - th_old) / (x * c->ts), c->w_max);
 }
 
 /* Rotate a PI integrator pair by the angle with sine/cosine sc. */
@@ -224,9 +238,8 @@ static bool is_hf_state(enum foc_state s)
 static void flip(struct foc_cycle *c)
 {
 	foc_pll_reset(&c->pll, c->pll.theta + FOC_PI_F, c->pll.omega);
-	for (unsigned int k = 0; k < TH_N; k++) {
-		c->th_hist[k] = foc_wrap_pi(c->th_hist[k] + FOC_PI_F);
-	}
+	/* The speed-average history stays as it is: the frame turns with it. */
+	c->th_rot = (c->th_rot == 0.0f) ? FOC_PI_F : 0.0f;
 	/* Current-PI integrators by pi: the voltage vector stays put. */
 	rotate_integ(&c->cur, (struct foc_sincos){.sin = 0.0f, .cos = -1.0f});
 	c->theta_f = c->pll.theta;

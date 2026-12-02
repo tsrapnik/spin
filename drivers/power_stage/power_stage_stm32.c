@@ -18,6 +18,10 @@
  * with the shortest low-side window (highest duty around this peak) is
  * replaced by minus the sum of the other two.
  *
+ * Interrupt: with CONFIG_PMSM_POWER_STAGE_STM32_ZLI the ADC interrupt is a
+ * direct zero-latency interrupt, which irq_lock() does not mask. Everything
+ * shared with it is guarded by masking its NVIC line (cb_mask()) instead.
+ *
  * Break (optional, break-input): the timer's BKIN clears MOE in hardware, so
  * the channel outputs drop to their idle level (low) without software. The
  * ADC interrupt polls the break flag once per period: on a new break it
@@ -117,6 +121,7 @@ struct ps_stm32_config {
 	struct stm32_pclken adc_presc;         /* ADCDACPRE selection. */
 	uint32_t adc_div;
 	void (*adc_irq_config)(void);
+	unsigned int adc_irq;
 	uint8_t adc_ch[N_RANKS];
 	uint8_t adc_smp;       /* Index into adc_smp_ll. */
 	uint32_t adc_remap;    /* LL_SBS_REMAP_ADC_* bits (STM32C53x/C542). */
@@ -154,6 +159,7 @@ struct ps_stm32_data {
 		uint64_t run_sum;              /* CPU cycles. */
 		uint32_t run_max;
 		float end_max; /* s */
+		uint32_t late; /* Ended after the next peak. */
 	} tm;
 #endif
 };
@@ -162,6 +168,35 @@ struct ps_stm32_data {
 static inline uint32_t duty_to_ccr(const struct ps_stm32_data *data, float d)
 {
 	return (uint32_t)(d * data->arr + 0.5f);
+}
+
+/*
+ * Keep the ADC interrupt out; returns whether it was unmasked. NVIC writes
+ * only (the CMSIS functions end with DSB/ISB): safe from any context.
+ */
+HOT static bool cb_mask(const struct ps_stm32_config *cfg)
+{
+	bool was = irq_is_enabled(cfg->adc_irq) != 0;
+
+	irq_disable(cfg->adc_irq);
+	return was;
+}
+
+HOT static void cb_unmask(const struct ps_stm32_config *cfg, bool was)
+{
+	if (was) {
+		irq_enable(cfg->adc_irq);
+	}
+}
+
+bool power_stage_stm32_cb_mask(const struct device *dev)
+{
+	return cb_mask(dev->config);
+}
+
+void power_stage_stm32_cb_unmask(const struct device *dev, bool was)
+{
+	cb_unmask(dev->config, was);
 }
 
 HOT static void write_duty(const struct device *dev, float da, float db, float dc)
@@ -263,9 +298,15 @@ static void cyccnt_on(void)
 	}
 }
 
-static void timing_record(struct ps_stm32_data *data, uint32_t entry, uint32_t c0)
+static void timing_record(const struct ps_stm32_config *cfg, struct ps_stm32_data *data,
+			  uint32_t entry, uint32_t c0)
 {
 	uint32_t run = DWT->CYCCNT - c0;
+
+	/* Cleared at entry: set again means the next peak (duty latch) passed. */
+	if (LL_TIM_IsActiveFlag_UPDATE(cfg->tim)) {
+		data->tm.late++;
+	}
 	float end = (float)entry * data->tick + (float)run * data->cpu_tick;
 
 	if (data->tm.n == 0U || entry < data->tm.entry_min) {
@@ -295,6 +336,9 @@ HOT static void ps_stm32_adc_isr(const struct device *dev)
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
 	uint32_t c0 = DWT->CYCCNT;
 	uint32_t entry = ticks_after_peak(cfg->tim);
+
+	/* Set at the peak that started this period (updates only at peaks). */
+	LL_TIM_ClearFlag_UPDATE(cfg->tim);
 #endif
 
 	if (!LL_ADC_IsActiveFlag_JEOS(adc)) {
@@ -342,7 +386,7 @@ HOT static void ps_stm32_adc_isr(const struct device *dev)
 	}
 
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
-	timing_record(data, entry, c0);
+	timing_record(cfg, data, entry, c0);
 #endif
 }
 
@@ -350,20 +394,22 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 			     bool reset)
 {
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
 	bool was_off = (DCB->DEMCR & DCB_DEMCR_TRCENA_Msk) == 0U ||
 		       (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U;
 
 	cyccnt_on();
 
-	unsigned int key = irq_lock();
+	bool was = cb_mask(cfg);
 	__typeof__(data->tm) tm = data->tm;
 
 	if (reset) {
 		data->tm.n = 0U;
 		data->tm.run_sum = 0U;
+		data->tm.late = 0U;
 	}
-	irq_unlock(key);
+	cb_unmask(cfg, was);
 
 	if (tm.n == 0U) {
 		return -ENODATA;
@@ -379,6 +425,7 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 		.run_mean = (float)tm.run_sum / (float)tm.n * data->cpu_tick,
 		.run_max = (float)tm.run_max * data->cpu_tick,
 		.end_max = tm.end_max,
+		.late = tm.late,
 	};
 	return 0;
 #else
@@ -470,12 +517,12 @@ static int ps_stm32_calibrate_offsets(const struct device *dev)
 		}
 	}
 
-	unsigned int key = irq_lock();
+	bool was = cb_mask(cfg);
 
 	for (int k = 0; k < N_PHASES; k++) {
 		data->off[k] = off[k];
 	}
-	irq_unlock(key);
+	cb_unmask(cfg, was);
 
 	LOG_INF("%s: offsets %d %d %d counts (nominal %d)", dev->name, (int)off[0], (int)off[1],
 		(int)off[2], (int)cfg->off_nominal);
@@ -501,7 +548,7 @@ static int ps_stm32_enable(const struct device *dev)
 	struct ps_stm32_data *data = dev->data;
 	int ret = 0;
 	/* Against the ADC interrupt, which polls the break flag. */
-	unsigned int key = irq_lock();
+	bool was = cb_mask(cfg);
 
 	if (cfg->brk_pol != BRK_NONE) {
 		/* Break active, or not reported yet: stay off. */
@@ -523,7 +570,7 @@ static int ps_stm32_enable(const struct device *dev)
 	set_enables(cfg, 1);
 	data->enabled = true;
 out:
-	irq_unlock(key);
+	cb_unmask(cfg, was);
 	return ret;
 }
 
@@ -544,6 +591,7 @@ HOT static void ps_stm32_set_duty(const struct device *dev, float da, float db, 
 
 static int ps_stm32_register_cb(const struct device *dev, power_stage_cb_t cb, void *user)
 {
+	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
 
 	if (data->enabled) {
@@ -551,11 +599,11 @@ static int ps_stm32_register_cb(const struct device *dev, power_stage_cb_t cb, v
 	}
 
 	/* The ISR must never see a new callback with the old user pointer. */
-	unsigned int key = irq_lock();
+	bool was = cb_mask(cfg);
 
 	data->cb = cb;
 	data->user = user;
-	irq_unlock(key);
+	cb_unmask(cfg, was);
 	return 0;
 }
 
@@ -912,6 +960,33 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 	 : DT_INST_ENUM_IDX_OR(n, break_input, 2) == 1 ? LL_TIM_BREAK_POLARITY_HIGH                \
 						       : BRK_NONE)
 
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_ZLI)
+/*
+ * Direct zero-latency vector (priority argument ignored): no kernel entry or
+ * exit code, which a zero-latency interrupt must not run anyway. A plain
+ * function suffices as a Cortex-M handler; the AAPCS prologue saves what it
+ * uses, the FPU lazy stacking the rest.
+ */
+#define ADC_ISR_DEFINE(n)                                                                          \
+	HOT static void ps_stm32_adc_vector_##n(void)                                              \
+	{                                                                                          \
+		ps_stm32_adc_isr(DEVICE_DT_INST_GET(n));                                           \
+	}                                                                                          \
+	static void ps_stm32_adc_irq_config_##n(void)                                              \
+	{                                                                                          \
+		IRQ_DIRECT_CONNECT(DT_IRQN(ADC(n)), 0, ps_stm32_adc_vector_##n, IRQ_ZERO_LATENCY); \
+		irq_enable(DT_IRQN(ADC(n)));                                                       \
+	}
+#else
+#define ADC_ISR_DEFINE(n)                                                                          \
+	static void ps_stm32_adc_irq_config_##n(void)                                              \
+	{                                                                                          \
+		IRQ_CONNECT(DT_IRQN(ADC(n)), DT_IRQ(ADC(n), priority), ps_stm32_adc_isr,           \
+			    DEVICE_DT_INST_GET(n), 0);                                             \
+		irq_enable(DT_IRQN(ADC(n)));                                                       \
+	}
+#endif
+
 /* RCC ADCDACPRE field value for a divider of 2^k. */
 #define ADC_PRESC_FIELD(div) LOG2(div)
 
@@ -941,12 +1016,7 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 			     DT_INST_PROP(n, aux_adc_channels);),                                  \
 		    ()) \
                                                                                                      \
-	static void ps_stm32_adc_irq_config_##n(void)                                                \
-	{                                                                                            \
-		IRQ_CONNECT(DT_IRQN(ADC(n)), DT_IRQ(ADC(n), priority), ps_stm32_adc_isr,             \
-			    DEVICE_DT_INST_GET(n), 0);                                               \
-		irq_enable(DT_IRQN(ADC(n)));                                                         \
-	}                                                                                            \
+	ADC_ISR_DEFINE(n)                                                                            \
                                                                                                      \
 	static const struct ps_stm32_config ps_stm32_config_##n = {                                  \
 		.tim = (TIM_TypeDef *)DT_REG_ADDR(TIMER(n)),                                         \
@@ -974,6 +1044,7 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 			},                                                                           \
 		.adc_div = DT_INST_PROP(n, adc_clock_divider),                                       \
 		.adc_irq_config = ps_stm32_adc_irq_config_##n,                                       \
+		.adc_irq = DT_IRQN(ADC(n)),                                                          \
 		.adc_ch = DT_INST_PROP(n, adc_channels),                                             \
 		.adc_smp = SMP_INDEX(DT_INST_PROP(n, adc_sampling_cycles)),                          \
 		.adc_remap = ADC_REMAP(n),                                                           \

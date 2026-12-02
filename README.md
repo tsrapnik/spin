@@ -161,7 +161,8 @@ ISR *k* is latched at the next peak, one PWM period of delay. The inverse Park u
 duty that was actually applied before it. The simulation models the same delay.
 
 The whole per-cycle path (ADC interrupt, `foc_cycle_step`, duty write) must end well before the next latch. On the
-STM32C542 at 144 MHz it takes 20–21 µs of the 50 µs period with HF injection (`ps timing`). `CONFIG_PMSM_RAM_TEXT` (default with the STM32 power stage) runs that code from SRAM: from flash the mean is
+STM32C542 at 144 MHz it takes 20–21 µs with HF injection (`ps timing`), at 36 kHz (27.8 µs period) about 75 %. The ADC
+interrupt is zero-latency, so it starts ≈ 2 µs after the peak whatever the kernel does. `CONFIG_PMSM_RAM_TEXT` (default with the STM32 power stage) runs that code from SRAM: from flash the mean is
 only 2 % higher, but a cycle after thread code evicted the instruction cache took up to 4 µs longer
 ([docs/LOG.md](docs/LOG.md), Z5.3).
 
@@ -311,7 +312,9 @@ large along-axis term leaks into the cross term and biases ε by ≈ −δ·(1 +
 of that axis to its own angle (`foc_pll_step_err`), taken modulo π because ε has period π.
 
 Noise: ≈ 2.4 mA per sample across the axis on the IHM16M1 (1.5 ADC LSB), so the angle noise falls as 1/V_h: 0.9° el
-at the default 1.5 V (a compromise with the audible 10 kHz tone, [docs/LOG.md](docs/LOG.md), Z5.3).
+at the default 1.5 V and 20 kHz PWM (a compromise with the audible 10 kHz tone, [docs/LOG.md](docs/LOG.md), Z5.3). The
+tone is at half the PWM frequency; the nucleo samples run 36 kHz (18 kHz tone). There Δi per period is 20/36 as
+large, so at the same V_h the angle noise grows by √(36/20) ≈ 1.34 (more samples per second make up part of it).
 
 ### Start, blend and fade
 
@@ -458,7 +461,7 @@ With `zero-speed = "hfi"` (`handover-speed-rpm`, `align-time-ms`, `start-acceler
 | Property | Default | Change when |
 |---|---|---|
 | `d-inductance-nano-henries`, `q-inductance-nano-henries` | — (required) | Measure as in docs/BRINGUP.md, stage 12; \|k_s\| must be ≥ 1 % |
-| `hfi-voltage-millivolts` | 1500 | Angle noise ∝ 1/V_h against the audible 10 kHz tone; ≤ vbus-min / 4 |
+| `hfi-voltage-millivolts` | 1500 | Angle noise ∝ 1/V_h against the audible tone at f_PWM/2; ≤ vbus-min / 4 |
 | `hfi-blend-low-rpm`, `hfi-blend-high-rpm`, `hfi-off-rpm` | 90, 180, 260 | Blend where the EMF is already clean (≳ 10× the observer's noise) |
 | `hfi-fade-ms` | 20 | Rarely |
 | `hf-lock-time-ms` | 50 | Rarely; ≥ a few PLL time constants |

@@ -1431,3 +1431,57 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   hand conditions moved the target on every touch and load step (sim). Bench idle: hunting 0.2–0.5 mNm, no move.
   The shaking state itself was not reproduced after reflashing: its hunting level is still to be checked against
   the 2 mNm threshold.
+
+
+#### PWM 36 kHz
+
+- 2026-12-02: the HF injection tone sits at f_PWM/2 (the injection sign flips every FOC cycle), 10 kHz at 20 kHz PWM.
+  With the Z5.3 timing (entry up to 12–13.5 µs after the peak, run ≤ 21 µs, end ≤ 34.5 µs) the binding limit is the
+  duty latch at the next peak, not the CPU share: ≈ 26 kHz at most. Removing the entry jitter is the lever:
+  - `CONFIG_PMSM_POWER_STAGE_STM32_ZLI` (default y, selects `ZERO_LATENCY_IRQS`): the ADC interrupt is a direct
+    zero-latency vector (`IRQ_DIRECT_CONNECT(..., IRQ_ZERO_LATENCY)`, a plain `__ramfunc` handler; vector 32 points
+    to SRAM, checked in the ELF). `irq_lock()` no longer masks it, so the driver's four `irq_lock` sections (enable,
+    offset calibration, callback registration, timing readout) and power_stage_pwm's report mask the ADC NVIC line
+    instead (`power_stage_stm32_cb_mask()`/`_unmask()`, nesting-safe, also from the callback). The callbacks
+    (motor, hfi_bench, power_stage_pwm) use atomics and register writes only; STM32 GPIO set/clear are BSRR writes.
+  - `ps timing` gains `late`: the ISR clears the TIM1 update flag at entry (set at every peak, RCR = 1); set again
+    at exit means it ended after the next latch. Must stay 0.
+  - Budget rule: end before the next peak (`late` = 0) and < 80 % of the period (was < 50 %; the 1 kHz motor
+    thread, shell and UART need little).
+  - motor_basic (and motor_demo, which includes it) and hfi_bench on nucleo_c542rc: `pwm-frequency-hz = 36000`
+    (ARR 2000 at 144 MHz, T_s 27.8 µs), `max-duty-permille = 910` (keeps the 2.5 µs low-side window of 950 ‰ at
+    20 kHz). Expected: entry ≈ 2 µs, run ≈ 21 µs (75 %), end ≈ 23 µs, ≈ 4.5 µs before the latch.
+    power_stage_pwm stays at 20 kHz (BRINGUP stage 2 scope numbers).
+  - Speed average: the window cap was 128 cycles (6.4 ms at 20 kHz); at 36 kHz that is 3.6 ms and the 6·f_e
+    cancellation would be cut below ≈ 255 rpm instead of ≈ 140 rpm. Now capped in time (`FOC_OMEGA_AVG_T_MAX`
+    6.4 ms, history 256 cycles, +0.5 KiB RAM): unchanged at 20 kHz (sim tests), the same window at 36 kHz.
+  - All gains are in Hz and discretised with T_s from the power stage, so they need no change. `motor_trace.py
+    analyse` takes `--f-pwm` (default 36000; earlier traces 20000).
+  - Expected at 36 kHz, V_h 1.5 V: Δi per period × 0.56, angle noise × 1.34 (0.92 → ≈ 1.2° el, between the 1 V and
+    1.5 V rows of Z5.3); V_h ≈ 2 V restores it with still less HF ripple current than 1.5 V at 20 kHz. Dead time
+    ≈ 250 ns per edge is 0.9 % of the period (was 0.5 %). L_d/L_q were measured at 10 kHz; eddy currents may lower
+    them at 18 kHz.
+- 2026-12-02 (bench, motor_basic with HFI 1.5 V, 24 V, no load, 3 s windows): 35.8 k interrupts/s.
+
+  | | Entry | Run mean / max | End max | late |
+  |---|---|---|---|---|
+  | Stopped | 1.77–1.90 µs | — / 7.0 µs (25 %) | 8.8 µs | 0 |
+  | 0 rpm (HFI) | 1.77–1.90 µs | 21.0 / 21.2 µs (76 %) | 23.1 µs (83 %) | 0 |
+  | 150 rpm (blend) | 1.77–1.90 µs | 21.0 / 21.3 µs (77 %) | 23.1 µs | 0 |
+  | 400 rpm (EMF) | 1.77–2.27 µs | 20.6 / 21.3 µs (77 %) | 23.1 µs | 0 |
+  | Window with `motor start` | 1.77–1.88 µs | — / 23.9 µs (86 %) | 25.7 µs (93 %) | 0 |
+
+  Entry jitter gone (was 1.9–13.5 µs); ≥ 4.7 µs before the latch in steady state, 2.1 µs in the start cycle.
+- Found by the new `late` counter: every `motor start` first gave 3–5 late interrupts, one run of 74 µs. A DWT
+  window around `foc_cycle_step` (temporary) put 9776 cycles in the first cycle out of STOP: `reset()` cleared the
+  speed-average history with a loop GCC turns into `memset`, and picolibc's `memset` in this build is a byte loop
+  in flash: 1032 bytes ≈ 7400 cycles. At 20 kHz (520 bytes, ≈ 3700 cycles ≈ 26 µs) this start cycle probably ran
+  late as well, unmeasured. Fix: the history is no longer cleared; `th_n` counts the entries written since the
+  reset and older ones read as 0, identical results. Also `flip()` no longer rotates the history (258
+  `foc_wrap_pi`): the history is kept in a frame without flips (`th_rot`, 0 or π), O(1). After the fix: 0 late in
+  three starts; the start cycle is the worst at 23.9–24.3 µs, probably the first step plus `power_stage_enable()`
+  from flash (320 cycles, GPIO via the driver API).
+- motor status `late` (motor-thread periods) rises by ≈ 6 per start: the start holds the motor lock through the
+  offset calibration (256 PWM periods ≈ 7 ms). Not the ISR; the same before (≈ 13 periods at 20 kHz).
+- Open, bench: tone by ear and angle noise against the AS5600 at 1.5 / 2 V (`zs vh`), `hfi sweep` for L_d/L_q,
+  STSPIN830 temperature, the v3 acceptance runs.
