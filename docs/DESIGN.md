@@ -70,6 +70,46 @@ heterodyne demodulation (filters cost bandwidth and cycles); a better back-EMF o
 vendor algorithms (closed, likely patented). Backup methods prepared but not needed: motional-EMF dither (B1) and the
 AS5600 below the handover speed (B2).
 
+## v3 goal (reached 2026-12-02, low-speed target missed)
+
+The FIT1036 on the same board is **position-controlled, sensorless** (`zero-speed = "hfi"` motors): moves to a
+multi-turn position along a speed/acceleration-limited profile, a held rotor turned by hand as far as you like snaps
+back to its position, and speed mode runs on the same loop. The AS5600 is the bench reference only. Bench results
+(LOG.md, P4.1–P4.3): snap back from 3.09 turns to 0.00° mech; 20 cycles of ±10 turns back within 0.11°, no drift; ±90°
+steps ≤ 3 % overshoot; ISR 42 %. **Missed:** the low-speed target of 1° lag spread (bench 2.4° at 1 rpm, 3.0° at
+30 rpm with the detent feedforward; v2 6.2–6.8°): ≈ 1.6° is the HF estimate's position-dependent error, the rest a
+loop error the sim does not reproduce (FEATURES, "Position control: beyond v3"). The FIT1036 inertia was measured in
+v3: 2.4e-5 kg·m², 4× the earlier estimate.
+
+## Decisions (v3: position control)
+
+The v1 and v2 decisions stay binding except where a row says it supersedes one.
+
+| Topic | Decision |
+|---|---|
+| Position feedback | The PLL angle, unwrapped: the ISR counts its electrical turns (`foc_status.turns`, modulo 2^32; a flip counts none). Positions are `struct foc_pos` (turns + angle); differences via `foc_pos_diff()`, so float32 never holds a large absolute angle |
+| Reference frame | **Relative**: position 0 = the rotor when RUN began (after the polarity test). Mechanical rad in the core and API, degrees in the shell. No absolute position across starts (sensorless: the mechanical angle is ambiguous by 2π/p, and the rotor coasts while stopped) |
+| Loop structure | 1 kHz cascade in the sequencer: position controller → speed PI (gains from `speed-bandwidth-hz` and the DT inertia) → i_q, plus the acceleration feedforward J·a/K_t and the detent feedforward. Speed feedback of the cascade: the PLL angle difference over the 1 ms step (exact mean, 0.5 ms delay), not the 60° average of the v2 speed loop (up to 6.4 ms late at low speed, lost the lock in moves) |
+| Position controller | v = v_profile + sign(e)·min(K·\|e\|, √(2a·\|e\|), v_lim), K = 2π·`position-bandwidth-hz`: linear near the target, time-optimal braking further out, so an error of any size returns within the speed and acceleration limits without overshoot from saturation |
+| Gains | `position-bandwidth-hz` defaults to 0.8 × `speed-bandwidth-hz`, at most the speed bandwidth (build check). Bench tuning (measured inertia): 20 Hz over 25 Hz, quiet; from 30 Hz speed audibly noisy. The textbook ratio (a fifth) was too soft against the detent. The sim tolerates ≈ 150 Hz: the gap is open (FEATURES) |
+| Profile | Online trapezoid (speed limit of the move ≤ `max-speed-rpm`, `acceleration-rpm-per-s`), discrete braking curve v = √((aT/2)² + 2a\|d\|) − aT/2, the landing step lands exactly, a resolution deadband stops creep. A new target applies at once from the present reference state |
+| Position error | **No following-error limit, no fault in position mode** (user, 2026-12-01: turn by hand as far as wanted, it returns). Holding against a hand costs up to i_max |
+| Speed mode (supersedes the v2 RUN speed loop for HFI motors) | Speed mode runs on the position loop: the reference integrates the ramped speed (no creep, holds position at 0). With a target ≠ 0 the reference is dragged to within `speed-mode-lag-degrees` (30°) of a stalled rotor: no catch-up after release. A target of 0 holds without limit, like position mode |
+| Mode switching | `motor_set_speed()` / `motor_set_position()` at any time; bumpless (profile continues from the reference position and speed) |
+| Injection schedule (supersedes the v2 "Blend" row in part) | Level and HF weight are scheduled on min(\|ω̂_f\|, \|ê\|/ψ) and rise at once; only the fade towards the EMF stays rate-limited. Before, a fast rotor stopped by hand within ms could slip by whole electrical turns (sim 5 of 32 instant stops; after: 0 of 32) |
+| Detent feedforward | `struct foc_harm` (a cos nθ + b sin nθ of the electrical angle), up to 3 orders, added to the position loop's i_q reference at the PLL angle half a step ahead. Identified from the commanded i_q at constant slow speed, both directions, mean (friction drops out), by a Fourier fit (`foc_harm_fit`). Only orders the sensorless angle can index (2 and 4 per period on the FIT1036; the HF angle error makes 24 per period ±144° of phase). Bench: 8.1 mNm at 2 per period (encoder map: 8.0). Bench sample only so far (`zs detent`); in the device: FEATURES |
+| Lock loss | Not detected: a slip of the estimate moves the position silently. Hand-turning tested in sim and bench; detection is in FEATURES |
+| Scope | Position control needs `zero-speed = "hfi"`; align-if motors get `-ENOTSUP` (no angle at standstill) |
+| API (extends v1 "API") | `motor_set_position(dev, pos, speed)` (`-EINVAL`, `-ENOTSUP`, `-EAGAIN` when not started); `motor_status.position_loop`, `position_mode`, `position`, `position_ref`, `position_target`; shell `motor pos <deg> [rpm] [device]`. DT: `position-bandwidth-hz`, `speed-mode-lag-degrees` |
+| Simulation | Plant: detent harmonics, friction that sticks, unwrapped mechanical angle, the measured inertia; a spring-damper "hand" in the position scenarios (stops over 20 ms, plus instant stops) |
+
+Alternatives evaluated and not chosen (do not re-evaluate from scratch): a following-error fault in position mode
+(forbids turning by hand); the position loop in the ISR (the 1 kHz loop averages the HF angle noise, ISR budget);
+PID position without the speed loop; a disturbance observer / ADRC for the load (active patents, the speed-PI
+integrator does the job); absolute position or homing (needs an index); position control for align-if motors (no
+angle at standstill); the AS5600 as feedback (not sensorless); detent identification by paired compensation trials
+or a voltage feedforward of the ripple current (active patents, see IP).
+
 ## IP / patents
 
 All used techniques are textbook and decades old. Avoid: vendor-branded observers, single-shunt
@@ -92,6 +132,36 @@ Patents checked for zero-speed operation (2026-11-30; Google Patents dates are e
 | ST ZeST / HSO | Not published | Probably patented | Nothing to copy; search ST as assignee in the FTO |
 | CN square-wave variants (e.g. CN106208872A) | Add-on filters/algorithms | Active | Only relevant for sales in CN; don't use their add-ons |
 
+Patents checked for position control (v3, 2026-12-01 and 2026-12-02):
+
+Web searches (Google Patents, Justia, vendor docs), not a full search; Google Patents dates are estimates.
+
+The new parts of v3 are textbook servo control: cascaded position/speed loops, speed and acceleration feedforward,
+trapezoidal profiles and square-root braking are in control texts and products since the 1970s. The patents found on
+these ideas are expired. The angle source is the v2 estimator, whose IP rules ([DESIGN.md](DESIGN.md), IP) stay
+binding; position control adds no new estimator technique.
+
+| Patent / product | Claims (essence) | Status | Rule for this project |
+|---|---|---|---|
+| US4259626 | Follow a reference velocity until the remaining distance falls below a value, then a position-error law; integrated position error against limit cycles | Expired (1981) | Free to use; we use one continuous square-root law anyway |
+| US3586946 | Recovery from stall: maximum acceleration to the reference velocity, auxiliary error at crossover | Expired | Not used (no catch-up in speed mode) |
+| US7088077 (GM), US20040070362 | Sensorless IPM control with sinusoidal HF injection (≈ 0.3–1 kHz) in the stationary frame, through standstill | Filed ≈ 2002–2004, expired or expiring; not checked | Not our method (square wave at f_PWM/2 along d̂, v2) |
+| LineStream / TI SpinTAC (InstaSPIN-MOTION) | Position and speed control based on **Active Disturbance Rejection Control** (Gao; US8041436, US8180464 expired, **US8644963 filed 2012, possibly active to ≈ 2032**), single-parameter tuning, proprietary "st-curve" profiles | Partly active | **No ADRC / extended-state observer for the load, no bandwidth-parameterised single-knob tuning of that kind, no st-curve.** Plain PI speed loop, P/square-root position loop, trapezoid |
+| CN103427746A | SPMSM full speed range: pulsating HF injection at low speed, sliding-mode observer above | CN | v2 already uses HFI + Luenberger observer (no SMO); relevant only for sales in CN |
+| US11456687, US11722082 | Sensorless control by one-to-one assignment of admittance / flux linkage to rotor position | Active | Not our method; listed in FEATURES as FTO candidates |
+| Sensorless HFI position servo (papers: IEEE 6389307, 955987; IFAC SPMSM zero speed) | Position control on HF-injection angle estimates | Literature, no patent found | Prior art for the combination of HFI and a position loop |
+
+Detent feedforward (P4.3, checked 2026-12-02; web search and Google Patents pages, claims read from page summaries,
+not verbatim; not legal advice):
+
+| Patent / prior art | Claims (essence) | Status | Rule for this project |
+|---|---|---|---|
+| EP0000530A1 (1978), EP0564608A1 (1993); Jahns & Soong, "Pulsating torque minimization techniques for PMSM drives — a review" (IEEE TIE 1996) | Position-indexed cogging compensation added to the current command | Expired / literature | Prior art for a detent table or harmonics added to i_q |
+| US8058828B2 (Foxnum, 2008) | Cogging torque from speed and inertia, Fourier coefficients by band-pass filters, opposite current injected | Expired (fees, 2019) | Free |
+| US9205556B1 (Redwood Robotics / X, 2013) | Cogging profile from the winding current at encoder positions in both directions, the difference stored | Expired (fees) | Free |
+| US8541968B2 (= US20110084636A1; NOV / Grant Prideco, 2008) | Two test runs with different compensation signals, vibration/speed response of each, a closed-form complex compensation amplitude from the pair | Active to ~2030 | **No identification from paired compensation trials** (no a/b test with the response ratio formula). Identify the detent from i_q at constant slow speed instead |
+| US10333445B2 (Steering Solutions / Nexteer, 2017) | Feedforward controller: a ripple current command plus the base one turned into a **voltage command** from R, L, speed and back-EMF | Active to ~2037 | **No voltage feedforward computed from the ripple current**: the detent current is added to the current PI reference only; the current loop stays closed |
+
 ## Module layout
 
 ```
@@ -106,18 +176,21 @@ lib/plant/                      # plant.c: pure-C PMSM + ideal inverter, double 
 lib/foc/                        # transforms.c (sincos, circle limit) svpwm.c pi.c gains.c foc.c (current loop) observer.c (+ duty history) pll.c
                                 # hfi.c (square-wave injection; per-cycle parts inline in foc.h)
                                 # cycle.c (per-cycle ISR part: faults, forced angle, HF split/blend, angle select)
-                                # seq.c (1 kHz sequencer: align/I-f or HF lock/polarity, speed loop)
+                                # seq.c (1 kHz sequencer: align/I-f or HF lock/polarity, speed loop; v3: position
+                                #   loop, profile, feedforwards) harm.c (harmonics of the angle, Fourier fit)
 subsys/motor/                   # motor.c (device, ISR glue, thread, faults), motor_shell.c
 drivers/power_stage/            # power_stage_sim.c, power_stage_stm32.c
 dts/bindings/                   # vendor-prefixes.txt (pmsm); power-stage/pmsm,sim-power-stage.yaml,
                                 # pmsm,stm32-power-stage.yaml (child of the TIM node); motor/pmsm,motor.yaml
 tests/lib/foc/                  # unit tests
-tests/sim/                      # closed-loop scenarios on the plant (no devices); test_hfi_{cycle,start,robust}.c
+tests/sim/                      # closed-loop scenarios on the plant (no devices); test_hfi_{cycle,start,robust}.c,
+                                # test_low_speed.c (v2 baseline), test_position.c (v3 acceptance)
 tests/power_stage/              # sim power-stage driver: API contract + closed loop through the API
-tests/motor/                    # device layer on sim power stage; hfi.overlay + test_hfi.c (pmsm.motor.hfi)
+tests/motor/                    # device layer on sim power stage; hfi.overlay + test_hfi.c, test_position.c (pmsm.motor.hfi)
 samples/motor_basic/            # shell sample; boards/nucleo_c542rc.overlay
 samples/power_stage_pwm/        # M5.1 scope check: fixed duties, debug pin per cycle (nucleo_c542rc)
-samples/hfi_bench/              # v2 bench: AS5600 reference (enc), HF sweeps (hfi), zero-speed starts/profiles (zs)
+samples/hfi_bench/              # v2/v3 bench: AS5600 reference (enc), HF sweeps (hfi), zero-speed starts/profiles,
+                                # position tests, inertia, detent identification (zs)
 scripts/                        # lint.sh, motor_trace.py, gen_timing_svg.py, gen_hfi_svg.py (docs/img)
 docs/PLAN.md (current phase)  DESIGN.md  LOG.md  FEATURES.md  HARDWARE.md  BRINGUP.md
 ```

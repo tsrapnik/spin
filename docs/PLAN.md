@@ -174,9 +174,12 @@ result here.
   30 rpm, the sim/bench gap in the speed-loop limit) is in FEATURES (LOG.md, P4.3)
 
 ### P5 Docs
-- [ ] P5.1 README (control loop P&ID and signal flow with the position loop, profile, position frame and its limits),
+- [x] P5.1 README (control loop P&ID and signal flow with the position loop, profile, position frame and its limits),
   integration guide properties, BRINGUP stage, DESIGN.md gets the v3 decisions and IP table, FEATURES cleaned up,
   CHANGELOG
+  Done: README "Position control" (loop, profile, speed mode, detent feedforward, limits), P&ID with ZIC 400,
+  signal flow (thread band, v2 states); BRINGUP stages 15 (inertia) and 16 (position loop); DESIGN.md v3 goal,
+  decisions, alternatives, IP tables; FEATURES "Position control: beyond v3"; CHANGELOG (LOG.md, P5.1)
 
 ## Verification
 

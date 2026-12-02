@@ -3,6 +3,8 @@
 Sensorless field-oriented control (FOC) for PMSMs, as an out-of-tree Zephyr module.
 Textbook algorithms, float32, MCU-agnostic except for one power-stage driver. Starts and runs **through zero speed**
 without a position sensor on motors with saliency (square-wave HF injection), and with align + I/f on any PMSM.
+On the HF-injection motors it is also **position-controlled**: multi-turn moves, and a rotor turned away by hand
+returns to its position.
 
 Current plan: [docs/PLAN.md](docs/PLAN.md) · design decisions: [docs/DESIGN.md](docs/DESIGN.md) · engineering log:
 [docs/LOG.md](docs/LOG.md) · hardware: [docs/HARDWARE.md](docs/HARDWARE.md)
@@ -12,7 +14,7 @@ Runs on a NUCLEO-C542RC + X-NUCLEO-IHM16M1 + DFRobot FIT1036, and on `native_sim
 API reference: Doxygen in the headers: the math core [include/pmsm/foc.h](include/pmsm/foc.h)
 (including the ISR/thread split of the drive: `foc_cycle`, `foc_seq`), the motor device
 [include/pmsm/motor.h](include/pmsm/motor.h) (`motor_start`, `motor_stop`, `motor_set_speed`,
-`motor_get_status`; binding [dts/bindings/motor/pmsm,motor.yaml](dts/bindings/motor/pmsm,motor.yaml)) and the
+`motor_set_position`, `motor_get_status`; binding [dts/bindings/motor/pmsm,motor.yaml](dts/bindings/motor/pmsm,motor.yaml)) and the
 power-stage class [include/pmsm/power_stage.h](include/pmsm/power_stage.h).
 
 ## Control loop
@@ -21,8 +23,11 @@ power-stage class [include/pmsm/power_stage.h](include/pmsm/power_stage.h).
 
 Symbols and tags follow ISA-5.1.
 
-Cascade: an outer speed loop sets the q current, an inner current loop sets the voltage. There is no
-position sensor: an observer estimates angle and speed from the measured currents and the applied voltage.
+Cascade: with `zero-speed = "hfi"` an outer position loop (ZIC 400) sets the speed reference, the speed loop sets
+the q current, an inner current loop sets the voltage; with `"align-if"` the speed loop is the outer one. There is
+no position sensor: an observer estimates angle and speed from the measured currents and the applied voltage, and
+HF injection gives the angle at low speed; the position is that angle counted in turns (see
+[Position control](#position-control)).
 
 ## Signal flow
 
@@ -330,11 +335,59 @@ Bench (FIT1036, 24 V, AS5600 as reference only): standstill angle error +2 ± 4�
 the magnet axis, repeatable per rotor position), held at 0 rpm against ±0.8 A by hand, ±100 and ±300 rpm through zero
 and the blend region without a fault ([docs/LOG.md](docs/LOG.md), Z5.1 and Z5.2).
 
+## Position control
+
+With `zero-speed = "hfi"` the angle is known at any speed, also at standstill, so the drive runs a position loop
+around the speed loop (`motor_set_position()`, shell `motor pos <deg> [rpm]`). Results on the FIT1036 bench against
+the AS5600 ([docs/LOG.md](docs/LOG.md), P4.1–P4.3): turned 3 turns by hand and let go, it returns to 0.00°;
+20 cycles of ±10 turns come back within 0.11° with no drift; ±90° steps overshoot ≤ 3 %.
+
+**Position.** The ISR counts the electrical turns of the PLL angle θ̂; position = (turns·2π + θ̂)/p, mechanical,
+relative to where the closed loop began after the start. No absolute position: the electrical angle repeats p times
+per turn, and while stopped the rotor coasts.
+
+**Loop**, every 1 ms in the motor thread:
+
+$$
+\omega^* = \omega_{prof} + \mathrm{sign}(e)\,\min\!\left(K|e|,\ \sqrt{2a|e|},\ \omega_{lim}\right), \qquad
+i_q^* = \mathrm{PI}(\omega^* - \Delta\hat\theta/(p\,T)) + \frac{J\,a_{prof}}{K_t} + i_{det}(\hat\theta)
+$$
+
+e is the reference minus the estimate, K = 2π·`position-bandwidth-hz`. Near the target the controller is a
+proportional gain; further out the square root brakes in time to stop at the acceleration limit a, and ω_lim caps
+the speed, so an error of any size (a rotor pushed many turns away) returns along the limits without overshooting
+from saturation. The speed feedback is the PLL angle difference over the 1 ms step: an exact mean with half a step
+of delay (the v2 60° speed average is up to 6.4 ms late at low speed). The speed-PI integrator takes a constant load,
+so it leaves no position error.
+
+**Profile.** An online trapezoid takes the reference to the target at up to the requested speed and
+`acceleration-rpm-per-s`; every step checks the braking distance (discrete form
+ω_brake = √((aT/2)² + 2a|d|) − aT/2), and the step that would pass the target lands on it. A new target applies at
+once from the present reference position and speed.
+
+**Speed mode** runs on the same loop: the position reference integrates the ramped speed reference, so 1 rpm does
+not creep and a target of 0 holds the position. If the rotor stalls with a target other than 0, the reference is
+dragged along at most `speed-mode-lag-degrees` (30°) ahead of it, so it does not make up the lost motion afterwards.
+Holding 0 and position mode have no such limit: there is **no following-error fault**, the rotor comes back from any
+distance.
+
+**Detent feedforward** (bench sample `zs detent`, core `foc_seq_set_detent()`): the detent torque is a function of the
+electrical angle, so the i_q the loop needs at constant slow speed, fitted against θ̂ (Fourier, orders 2 and 4 per
+electrical period, mean of both directions), is fed forward. On the FIT1036 it finds 8.1 mNm at twice the electrical
+frequency (the encoder map: 8.0 mNm) and takes the 30 rpm lag from 3.8 to 3.0°; the slot cogging at 24 per period
+cannot be indexed without a sensor (the HF angle error is ±6° el).
+
+**Limits.** At low speed the bench stays at 2–3° mech of lag spread (target was 1°): ≈ 1.6° is the HF estimate's
+error that depends on the rotor position, the rest a loop error not yet explained. The speed loop gets audibly noisy
+above ≈ 25 Hz on the bench while the sim allows ≈ 150 Hz. A slip of the estimate (e.g. a fast rotor stopped dead,
+fixed for the sim cases in v3) would move the position without notice. See docs/FEATURES.md, "Position control:
+beyond v3". The gains assume the right inertia (`inertia-nano-kg-m2`): the FIT1036's was 4× the first estimate.
+
 ## Layers
 
 ```mermaid
 flowchart TB
-  APP["application / shell"] -->|"start · stop · set_speed · get_status"| MOT
+  APP["application / shell"] -->|"start · stop · set_speed · set_position · get_status"| MOT
   subgraph PO["portable"]
     MOT["motor device<br/>pmsm,motor · thread + ISR glue"] --> CORE["FOC math core<br/>include/pmsm/foc.h · lib/foc/<br/>plain C99, no Zephyr"]
   end

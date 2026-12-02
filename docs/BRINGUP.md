@@ -394,6 +394,38 @@ Here: 72/72 correct, angle error +2 ± 4° el (the HF axis offset), motion ≤ 3
 
 Here: 1.5 V default; 41 % of the period with HFI, end ≤ 32.5 µs after the peak.
 
+## Stage 15: inertia, before tuning any speed loop (v3, P4.2)
+
+**Setup:** HFI start works (stage 13), encoder on (stage 11), rotor free, 24 V.
+
+The speed-PI gains are J·ω_c/K_t: a wrong inertia in the devicetree scales every "bandwidth" by the same factor. Here
+the estimate (6e-6 kg·m², from the rotor ring) was 4× too small, so all bench speed loops ran at a quarter of their
+nominal bandwidth; tuning on top of that hid the error, and correcting J later made the tuned gains loud.
+
+1. `zs inertia <mA> 120` (hfi_bench): from rest a constant i_q, encoder every ≈ 0.5 ms, ω² fitted against the angle
+   over whole detent periods (the detent does no net work over a period, a short torque step would see it).
+2. Two or more currents above the breakaway (here ≥ 100 mA; 50 mA did not move the rotor out of the detent), both
+   directions: J = 2·K_t·Δi_q / Δslope, the offset gives the friction. Here 12 runs at ±100/150/200 mA: J = 2.4e-5
+   kg·m², 3 % residual, 8–9 mNm effective friction.
+3. Put J into the motor parameters, then rerun the sim and the tests: everything that depends on the dynamics moves.
+
+## Stage 16: position loop on the bench (v3, P4)
+
+**Setup:** stage 15 done, `samples/hfi_bench` (`zs`), someone listening at the motor.
+
+1. **Gains by ear and by the i_q noise at hold** (`zs gains <speed> <pos> <J nano>`, `zs hold 2`, i_q column): step
+   the speed bandwidth up from low; stop where the motor gets audible. Here: 25 Hz speed under 20 Hz position quiet
+   (i_q sd 0.03 A), 30 Hz audible (0.05 A), 75 Hz loud. The sim did not predict this (it allows ≈ 150 Hz).
+2. **Acceptance runs** against the encoder: `zs step ±90` (overshoot, settling), `zs rep 20` (0 → ±10 turns → 0,
+   every return against the start: here within 0.11°, no trend), `zs slow ±1 30` and `zs slow ±30 10` (lag spread
+   split into control and estimate error), and `zs hold 20` while turning the rotor by hand (here 3.09 turns, back to
+   0.00°). Positions from the raw encoder counts cancel the encoder's error on returns to the same place.
+3. **Detent feedforward:** `zs detent 5` identifies the 2- and 4-per-period detent from i_q at constant speed (here
+   8.1 mNm, as the encoder map); compare `zs slow` before and after (here 30 rpm 3.8 → 3.0°).
+
+Check the supply and the encoder before each session: an under-voltage fault at the first start (bus 0 V) and "I2C
+error" on every encoder read both happened here and looked like software problems at first.
+
 ## Checklist for the next project
 
 | # | Stage | Power | Go/no-go |
@@ -413,6 +445,8 @@ Here: 1.5 V default; 41 % of the period with HFI, end ≤ 32.5 µs after the pea
 | 12 | HF sweep, polarity, cross-saturation, rotor-fixed check | 24 V, rotor clamped / free | \|k_s\| ≥ a few %, low-L axis follows the rotor, contrast with ±i_d |
 | 13 | Zero-speed starts at ≥ 36 positions, through zero, by hand | 24 V, rotor free | Every polarity right, motion < 5° mech, lock holds at the current limit |
 | 14 | V_h by ear and noise; timing with HFI | Running | Angle noise acceptable, tone tolerable; max run < 50 % |
+| 15 | Inertia from torque steps (ω² vs angle, two currents) | 24 V, rotor free | J and friction consistent over currents and directions; in DT before tuning |
+| 16 | Position loop: gains by ear, steps, repeatability, hand test, low speed | 24 V, rotor free | Quiet at hold; returns to the same place; snap back from turns |
 
 Firmware instruments worth having from day one: a debug pin per cycle, the per-cycle timing counters, a trace
 buffer readable over SWD, a status command showing both raw and filtered estimates, and a built-in check of
@@ -434,3 +468,6 @@ every timer configuration assumption at init.
 - Out of tree, a driver-class header must be registered with `zephyr_syscall_header()` or the API section is
   not generated.
 - Comparing a saturated PI output with `==` passed only by luck: p + (hi − p) need not round to hi.
+- A wrong inertia in the devicetree silently scales every speed-loop bandwidth (here by 4); gains tuned on top of it
+  break when J is corrected. Measure J (stage 15) before tuning.
+- A sim that tolerates far more loop gain than the hardware is missing delay or noise; tune on the bench, by ear.

@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format follows
   relative to where the closed loop began. A held rotor pushed away by any distance returns; speed mode
   runs as a position ramp (no creep at low speed, holds position at 0), with `speed-mode-lag-degrees`
   against catch-up after a stall.
+- Detent feedforward in the position loop: `struct foc_harm`, `foc_harm_fit` (Fourier fit against the
+  electrical angle), `foc_seq_set_detent()`; identified at constant speed by `zs detent` in samples/hfi_bench.
+- `samples/hfi_bench`: position tests against the encoder (`zs pos/hold/rep/step/slow`), `zs inertia`
+  (inertia and friction from torque steps), `zs gains`, `zs detent`.
 - Plant: detent torque harmonics, adjustable friction smoothing, unwrapped mechanical angle.
 - Sensorless operation through zero speed for motors with saliency: square-wave HF injection along the
   estimated d axis, sample-pair split (no filters), normalised angle error into the PLL, blend with the

@@ -32,7 +32,6 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   the exact-2·f_e line (falls with speed) is probably a detent torque of ≈ 8 mNm at 2 per electrical period, found at
   standstill by `enc map` (LOG.md, Z1.1 AS5600 reference); confirm by its speed ripple ∝ 1/ω, then feed-forward it
   in i_q (θ-indexed) if it matters
-- Measure the rotor inertia (HARDWARE.md) and retune the speed loop
 - ADC interrupt as zero-latency / `IRQ_DIRECT_CONNECT`: entry jitter 1.9–13.5 µs after the peak (kernel
   `irq_lock` sections and other interrupts), worst end 32.5 µs of 50 µs with HFI (Z5.3). Needed before running two motors or a
   higher PWM frequency; the motor callback makes no kernel calls already
@@ -83,7 +82,7 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   commissioning heat-up/cool-down with a DC current (same R measurement). The filter averages noise, **not** the
   systematic error of z (bridge, dead time): that bias sets the accuracy floor. Gives the average winding
   temperature, not the hot spot. Use: derating, overtemperature fault, Rs feed to the observer
-- Torque mode, Zephyr `sensor`-based encoder/Hall fallback (position control layer: scheduled, PLAN.md v3)
+- Torque mode, Zephyr `sensor`-based encoder/Hall fallback (position control: done in v3, DESIGN.md)
 - Regenerative braking / DC-bus over-voltage chopper control
 
 ## Position control: beyond v3
@@ -133,17 +132,11 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
     during HF_LOCK/POLARITY and under load, less while holding at light load
   - Measure: sound level (phone app or microphone) and angle noise against the encoder per option, as in the Z5.3
     V_h table
-- **Position-controlled very-low-speed mode** (scheduled: PLAN.md v3, "Speed mode on the position loop"; from Z5.3 hand tests): at 30 rpm the motor runs visibly uneven, at
-  1 rpm it creeps, sticks and jumps (stick-slip). Cause: detent/cogging torque (24N22P cogging, 8 mNm at 2·f_e and
-  ≈ 2 mNm friction, LOG.md Z1.1) against a speed-only PI on a tiny inertia, and a speed estimate whose noise (σ ≈ 3 rpm
-  at 1.5 V injection) exceeds the reference at 1 rpm. Fix: below a few tens of rpm ramp an angle reference and close
-  a P(I)D loop on the HFI/PLL angle (good to ≈ ±0.5° mech), the speed loop only above. Also gives a "hold position"
-  at 0 rpm instead of the drift after a load (Z5.2: 11.7° mech)
-- **Detent-torque feedforward**: add the measured detent/cogging torque as an i_q feedforward over the electrical
-  (and mechanical) angle: the 2·f_e term (8 mNm, same phase at 0.5 and 1 A) and the 264-per-turn cogging from
-  `enc map` (LOG.md, Z1.1 map). Needs the angle → map phase relation (electrical offset is known from the encoder
-  map); smooths low-speed running and the v1 2·f_e speed ripple. Check that the map is stable over temperature
-- **Research (optional): self-calibration of the HFI angle error from the back-EMF angle**. The HF saliency axis is
+- **Detent feedforward for the v1 (align-if) path**: v3 feeds the 2- and 4-per-period detent forward in the position
+  loop (HFI motors). The v1 speed loop and its 2·f_e speed ripple would profit too, indexed by the observer angle
+  above the handover speed; the slot cogging (264 per turn) needs a mechanical index (sensor)
+- **Research (optional): self-calibration of the HFI angle error from the back-EMF angle** (v3: this error is
+  ≈ 1.6° mech of the low-speed lag spread on the bench, the floor the position loop cannot remove). The HF saliency axis is
   not exactly on the magnet d axis: −5…+8° el against the encoder, repeatable per rotor position (LOG.md, Z1.2 HF
   response and Z5.1), k_s 22–36 % by position, and the polarity contrast varies too. Idea: above ω_2 the back-EMF
   observer gives the better angle; while running there (ideally in the blend region, where the injection is still on,

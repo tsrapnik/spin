@@ -1255,3 +1255,15 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
     torque ripple at other electrical orders (1 per period from current-sense gain/offset, 6 per period from the EMF
     harmonics and dead time), or the 24-per-period cogging the loop cannot follow at 132 Hz. Next: fit more orders
     (1, 6, 24) from the bench i_q to see where the rest is.
+
+#### P5.1 docs
+
+- 2026-12-02 (P5.1): v3 into the long-lived docs. DESIGN.md: v3 goal (reached, low-speed target missed), final
+  decisions (gains 0.8 × speed by default, detent feedforward, injection schedule), alternatives, both v3 IP tables.
+  README: "Position control" (position from turns, the square-root controller and its formula, profile, speed mode
+  and lag, no following-error fault, detent feedforward, limits), intro and API list. docs/img/pid.svg: position
+  controller ZIC 400 (z*, ẑ from ST 100); docs/img/signal-flow.svg: the thread band now reads profile + position P,
+  ẑ and ω̂ from Δθ̂, the feedforwards, and the v2 states (it was still v1). No SVG renderer in the container: checked
+  by coordinates only. BRINGUP stages 15 (measure J before tuning) and 16 (position loop by ear, acceptance runs,
+  detent), checklist rows, two pitfalls. FEATURES: done items removed, "Position control: beyond v3". PLAN.md stays
+  until the next phase replaces it.

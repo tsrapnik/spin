@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 580" width="800" height="580" font-family="Helvetica, Arial, sans-serif" font-size="13">
   <!-- SPDX-License-Identifier: MIT -->
-  <title>Signal flow: speed loop in the motor thread, current loop and observer in the ADC ISR</title>
+  <title>Signal flow: position and speed loops in the motor thread, current loop and observer in the ADC ISR</title>
   <style>
     .bg { fill: #ffffff; } .fg { fill: #24292f; } .mut { fill: #57606a; } .est { fill: #9a6700; }
     .ln { stroke: #24292f; stroke-width: 1.4; fill: none; }
@@ -35,21 +35,23 @@
   <text class="isrt" x="20" y="135" font-size="12" font-weight="bold">ADC ISR · every PWM period (20 kHz)</text>
 
   <!-- ===== motor thread: speed loop ===== -->
-  <text class="fg" x="22" y="63">ω*</text>
+  <text class="fg" x="14" y="56" font-size="11">z*</text>
+  <text class="fg" x="14" y="70" font-size="11">ω*</text>
   <line class="ln" x1="42" y1="58" x2="62" y2="58" marker-end="url(#a)"/>
   <rect class="box plan" x="62" y="40" width="62" height="36" rx="4"/>
-  <text class="fg" x="93" y="63" text-anchor="middle">ramp</text>
+  <text class="fg" x="93" y="56" text-anchor="middle" font-size="11">profile</text>
+  <text class="fg" x="93" y="70" text-anchor="middle" font-size="11">+ pos. P</text>
   <line class="ln" x1="124" y1="58" x2="138" y2="58" marker-end="url(#a)"/>
   <circle class="box" cx="150" cy="58" r="12"/>
   <text class="fg" x="150" y="63" text-anchor="middle">Σ</text>
   <text class="fg" x="131" y="50" font-size="11">+</text>
   <text class="fg" x="137" y="88" font-size="12">−</text>
   <line class="lne" x1="150" y1="98" x2="150" y2="72" marker-end="url(#e)"/>
-  <text class="est" x="160" y="99" font-size="11">ω̂ (status)</text>
+  <text class="est" x="160" y="99" font-size="11">ẑ, ω̂ = Δθ̂/1 ms</text>
   <line class="ln" x1="162" y1="58" x2="180" y2="58" marker-end="url(#a)"/>
   <rect class="box" x="180" y="40" width="84" height="36" rx="4"/>
   <text class="fg" x="222" y="56" text-anchor="middle">speed PI</text>
-  <text class="mut" x="222" y="70" text-anchor="middle" font-size="10">preload at IF→RUN</text>
+  <text class="mut" x="222" y="70" text-anchor="middle" font-size="10">+ J·a/K_t, detent</text>
 
   <!-- i_q* and i_d* refs into the ISR (cmd) -->
   <path class="ln" d="M264 58 H276 V230 H302" marker-end="url(#a)"/>
@@ -62,8 +64,8 @@
   <!-- startup state machine -->
   <rect class="box plan" x="440" y="34" width="200" height="44" rx="4"/>
   <text class="fg" x="540" y="53" text-anchor="middle">startup state machine</text>
-  <text class="mut" x="540" y="68" text-anchor="middle" font-size="10">STOP · ALIGN · IF · RUN · FAULT</text>
-  <text class="mut" x="540" y="96" text-anchor="middle" font-size="10">cmd: state, refs, ω_f   ·   status: ω̂, i, faults</text>
+  <text class="mut" x="540" y="68" text-anchor="middle" font-size="9">STOP · ALIGN · IF | HF_LOCK · POLARITY · RUN · FAULT</text>
+  <text class="mut" x="540" y="96" text-anchor="middle" font-size="10">cmd: state, refs, ω_f, flip   ·   status: θ̂, turns, ω̂, i, faults</text>
 
   <!-- ===== ISR: current loop ===== -->
   <circle class="box" cx="290" cy="170" r="12"/>

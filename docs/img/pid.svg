@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 400" width="780" height="400" font-family="Helvetica, Arial, sans-serif" font-size="13">
   <!-- SPDX-License-Identifier: MIT -->
-  <title>Control P&amp;ID: speed cascade over current loop, sensorless</title>
+  <title>Control P&amp;ID: position over speed over current loop, sensorless</title>
   <style>
     .bg { fill: #ffffff; }
     .fg { fill: #24292f; } .mut { fill: #57606a; }
@@ -70,9 +70,18 @@
   <text class="fg" x="600" y="75" text-anchor="middle">SIC</text><text class="mut" x="600" y="94" text-anchor="middle" font-size="11">100</text>
   <text class="mut" x="600" y="40" text-anchor="middle" font-size="11">speed PI, 1 kHz thread</text>
 
+  <path class="inst" d="M694 80 L707 58 H733 L746 80 L733 102 H707 z"/>
+  <text class="fg" x="720" y="75" text-anchor="middle">ZIC</text><text class="mut" x="720" y="94" text-anchor="middle" font-size="11">400</text>
+  <text class="mut" x="712" y="124" font-size="11">position P,</text>
+  <text class="mut" x="712" y="137" font-size="11">1 kHz (hfi)</text>
+
   <!-- signals -->
-  <path class="sig" d="M720 80 H626" marker-end="url(#s)"/>
-  <text class="fg" x="676" y="72" text-anchor="middle">ω*</text>
+  <path class="sig" d="M720 16 V54" marker-end="url(#s)"/>
+  <text class="fg" x="728" y="34">z*</text>
+  <path class="sig" d="M694 80 H630" marker-end="url(#s)"/>
+  <text class="fg" x="662" y="72" text-anchor="middle">ω*</text>
+  <path class="sig" d="M614 170 L688 118 L704 104" marker-end="url(#s)"/>
+  <text class="fg" x="664" y="148">ẑ</text>
   <path class="sig" d="M600 168 V106" marker-end="url(#s)"/>
   <text class="fg" x="606" y="140">ω̂</text>
   <path class="sig" d="M579 72 H334" marker-end="url(#s)"/>
@@ -105,6 +114,6 @@
   <circle class="inst" cx="290" cy="346" r="7"/><text class="mut" x="302" y="350" font-size="11">sensor on the power board</text>
   <path class="inst" d="M447 346 L451 339 H459 L463 346 L459 353 H451 z"/><text class="mut" x="470" y="350" font-size="11">firmware function in the MCU</text>
   <path class="tripf" d="M640 339 L647 346 L640 353 L633 346 z"/><text class="mut" x="654" y="350" font-size="11">interlock</text>
-  <text class="mut" x="20" y="372" font-size="11">ISA-5.1 tags: 1st letter = variable (V voltage, I current, S speed), then T transmitter, I indicating, C controller.</text>
-  <text class="mut" x="20" y="388" font-size="11">Number = loop: 100 speed, 200 current, 300 bus voltage.</text>
+  <text class="mut" x="20" y="372" font-size="11">ISA-5.1 tags: 1st letter = variable (V voltage, I current, S speed, Z position), then T transmitter, I indicating, C controller.</text>
+  <text class="mut" x="20" y="388" font-size="11">Number = loop: 100 speed, 200 current, 300 bus voltage, 400 position (ẑ: the PLL angle counted in turns, from ST 100).</text>
 </svg>
