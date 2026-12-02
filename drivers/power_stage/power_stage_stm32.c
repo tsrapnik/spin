@@ -363,6 +363,7 @@ HOT static void ps_stm32_adc_isr(const struct device *dev)
 		i[k] = (data->off[k] - (float)raw[k]) * cfg->i_scale;
 	}
 
+	float i0 = i[0] + i[1] + i[2];
 	int drop = shortest_window(data);
 
 	i[drop] = -(i[(drop + 1) % N_PHASES] + i[(drop + 2) % N_PHASES]);
@@ -371,6 +372,7 @@ HOT static void ps_stm32_adc_isr(const struct device *dev)
 		.ia = i[0],
 		.ib = i[1],
 		.ic = i[2],
+		.i0 = i0,
 		.vbus = (float)raw[3] * cfg->vbus_scale,
 		.flags = poll_break(dev) ? POWER_STAGE_FLAG_BREAK : 0U,
 	};

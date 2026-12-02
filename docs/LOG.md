@@ -1537,6 +1537,64 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - `samples/motor_demo/doc/motor_demo.pdf` (`scripts/gen_demo_pdf.py`, reportlab): one A4 page to print next to the
   demo.
 
+## Experiment: motor housing as a touch button (branch feature/touch, 2026-12-02)
+
+Idea (user): the bridge edges charge the winding-to-housing capacitance; touching the housing with the body tied
+to the board ground gives that charge a return path outside the shunts, so i_a + i_b + i_c ≠ 0.
+
+- **Setup:** 24 V, AS5600 unplugged (it adds ≈ 150 pF from the windings to ground: 600 → 450 pF measured
+  windings-to-housing at 600 Hz). Driver: `power_stage_sample.i0` = sum of the three sampled currents before the
+  rebuild. `samples/hfi_bench` `cm`: probe = all legs at one duty (no torque, full-V_bus common-mode edge), the
+  duty sets the time from the falling edge to the sample ((1 − d) · 25 µs).
+- **Noise:** i0 sd 2.65 mA per sample (≈ 1.6 LSB); 1 s mean ± 19 µA, but offsets differ ±0.5 mA between
+  calibrations and wander ≈ ±0.3 mA over 10 s.
+- **Housing floating:** i0 flat (within the offset scatter) from 2.5 to 24 µs after the edge; −4.6 mA at
+  1.25–1.5 µs (edge transient without any housing path).
+- **Housing wired to GND:** extra −2.2 mA at 1.25 µs and −2.1 mA at 1.75 µs, ≈ −0.5 mA at 2–2.75 µs, nothing from
+  3.25 µs on. Sign as expected (falling edge: the capacitance discharges out of the motor through the low sides).
+  ≈ 4 nC of the 10.8 nC per edge returns within ≈ 2 µs.
+- **Touch, other hand on a GND pin, probe at 95 % (1.25 µs), 100 ms blocks, 60 s:** released −5.92 mA
+  (sd 0.17, 220 blocks), touched −8.55 mA (sd 0.16, 102 blocks): step −2.6 mA ≈ 16 sd, 0/322 blocks misclassified,
+  response within one block. As large as the hard wire: the body path is low-ohmic within the 2 µs window.
+- **Open:** without the hand on GND (body to earth only; not testable for now, the user accepts the hand on
+  GND as the setup); shorter blocks (latency); while the motor runs (the
+  normal sample is ≥ 2.5 µs after an edge at most duties, so a probe edge or an extra ADC trigger is needed).
+- **Probe inside the running drive (`cm every <n>`, zs only):** instead of zero-vector probe periods (they would
+  drop a period of voltage: Δi = e·T_s/L, ≈ 44 mA at 50 rpm, ≈ 0.9 A at 1000 rpm, plus an HFI glitch), the
+  duties of every n-th period are shifted up until the highest is at max_duty. Same phase-to-phase voltages (the
+  observer sees duties through the Clarke transform), last falling edge 1.25 µs before the sample. The shifted
+  duty shows in the sample two periods later (bin 2 of 4: −4.1 mA vs +1.5 mA in the others, zs at 0 rpm).
+  Shifting every period at 300 rpm: speed 289–318 rpm in snapshots vs 291–313 without, i_q alike; i0
+  −8.6 mA, sd 7.7 mA (3.3 unshifted): the other legs' edges move with the voltage vector. Touch at speed not
+  tested yet.
+- **Touch while zs holds at 0 rpm, every period shifted (100 ms blocks, 60 s):** step only −0.70 mA (released
+  −5.63, sd 0.23; touched −6.33, sd 0.24) ≈ 3 sd; 200 / 500 ms blocks 3.2 / 3.7 sd. Cause: only the last leg's
+  edge (V_bus/3) falls 1.25 µs before the sample, the others ≥ ≈ 1.5 µs earlier (HFI and current-loop duty
+  spread), where the touch current has mostly decayed: ≈ 1/3 of the probe's 2.6 mA.
+- **Noise:** red, below ≈ 2 Hz (20 ms blocks of the plain probe: sd 0.24 mA against 0.13 white; most power
+  < 0.5 Hz). Not ADC offset drift: the difference to the unshifted neighbour periods (`d_mA`, every 2) only
+  goes from 0.21 to 0.18 mA per 100 ms. A causal step detector (200 ms against the mean 1.0–0.5 s before) on
+  the zs capture: touch steps −0.58 … −1.15 mA, quiet steps up to ±0.77 mA: overlapping, not a reliable button.
+- **Decision (user):** button only at standstill, as a gesture (double tap), for browsing the demos; holding the
+  motor must not trigger. Duty shifting and the slow step detector at speed dropped (4 false touches in 3 min
+  without touching at ±0.35 mA).
+- **Zero-vector probe periods in the library:** `foc_cycle_probe()` makes the next step write max_duty on all
+  legs, recorded as applied (observer sees 0 V), HF injection paused without advancing the square wave
+  (`foc_hfi_pause()`). zs.c requests it every n-th period below 20 rpm. First version made the HFI angle drift
+  (sim: 62° el in 0.5 s, bench: OC trip at 0 rpm): on the paused sample the PLL took HF weight 0 and followed the
+  EMF alone. Keeping the weight with no error still left −11° el and a +12 rad/s el speed bias (the stale
+  injection axis in the PLL's external error). Fix: no PLL step on a paused sample. Sim (salient plant, every
+  4/5/7): angle error 1.9–2.5° el against 2.2–2.3° without probes; new `zs probe self-check` in sample.yaml.
+- **Bench, zs at 0 rpm, every 5:** stays in RUN; bin 2 (probe) −7.0 mA, other bins ≈ 0 … +1 mA. Probe-sample noise
+  sd 3.7 mA (2.65 without the drive) and per 20 ms block 0.66 mA (white 0.41), barely better at 100 ms (0.44):
+  20 ms blocks at 1.2 mA gave 23 false touches and 2 false double taps in 120 s. Raw capture (`cm dump`): i0 of
+  the probe samples follows the phase currents, ≈ −0.27 / −0.34 mA per 0.1 A on α / β (the edge moves with the
+  current through the dead time), a linear fit leaves 2.3 mA per sample, 0.28 mA per 20 ms block.
+- **Detector v2 (`cm button`):** 40 ms blocks, released level modelled as c + k_α i_α + k_β i_β by recursive least
+  squares (5 s memory, frozen while touched), touch below −1.2 mA, release above −0.6 mA, 2 blocks debounce;
+  double tap = two touches of 80–600 ms, gap ≤ 700 ms, no third within 400 ms. 60 s without touching: no event,
+  lowest residual −0.86 mA. Touch amplitude with the drive running not measured yet.
+
 ## Follow-up: position-loop noise
 
 #### Position speed filter

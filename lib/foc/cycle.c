@@ -339,6 +339,14 @@ static void hfi_schedule(struct foc_cycle *c, bool run, bool hf, bool entered)
 	}
 }
 
+/* foc_cycle_probe(): every leg at max_duty, no phase voltage. */
+static struct foc_abc probe_duty(const struct foc_cycle *c)
+{
+	float m = c->cur.max_duty;
+
+	return (struct foc_abc){.a = m, .b = m, .c = m};
+}
+
 /*
  * The active-state part of foc_cycle_step() with HF injection configured.
  * In ALIGN and IF the level is 0: no injection, the split passes the
@@ -385,7 +393,15 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 			c->hfi_eps = eps;
 			c->hfi_w = fminf(c->hfi_s, c->hfi_level);
 		}
-		foc_pll_step_mix(&c->pll, e, eps, foc_hfi_axis(&c->hfi), c->hfi_w);
+		/*
+		 * Injection on but none in this period (a probe period,
+		 * foc_cycle_probe()): no PLL step at all. With weight 0 it would
+		 * follow the EMF alone, with the HF weight and no error the
+		 * stale injection axis would still pull it (a speed bias).
+		 */
+		if (r.hf_valid != 0U || !closed || c->hfi_level <= 0.0f) {
+			foc_pll_step_mix(&c->pll, e, eps, foc_hfi_axis(&c->hfi), c->hfi_w);
+		}
 	} else {
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
@@ -406,12 +422,19 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 	float vh = c->hfi_level * c->hfi_vh;
 	float vmax = foc_svpwm_vmax(vbus, c->cur.max_duty) - vh;
 	struct foc_ab vc = foc_current_step_ab(&c->cur, r.fund, vmax, theta, omega, ref);
-	/* Along the advanced d axis of the voltage written now. */
-	struct foc_ab vi = foc_hfi_inject(&c->hfi, c->cur.theta_v, c->cur.sc_v, vh);
-	struct foc_abc duty =
-		foc_svpwm((struct foc_ab){.alpha = vc.alpha + vi.alpha, .beta = vc.beta + vi.beta},
-			  vbus, c->cur.max_duty);
+	struct foc_abc duty;
 
+	if (c->probe != 0U) {
+		foc_hfi_pause(&c->hfi);
+		duty = probe_duty(c);
+	} else {
+		/* Along the advanced d axis of the voltage written now. */
+		struct foc_ab vi = foc_hfi_inject(&c->hfi, c->cur.theta_v, c->cur.sc_v, vh);
+
+		duty = foc_svpwm(
+			(struct foc_ab){.alpha = vc.alpha + vi.alpha, .beta = vc.beta + vi.beta},
+			vbus, c->cur.max_duty);
+	}
 	foc_duty_hist_push(&c->hist, duty);
 	return duty;
 }
@@ -425,6 +448,7 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 				     : FOC_STATE_STOP;
 	struct foc_abc duty = zero;
 	bool was_stop = (c->state == FOC_STATE_STOP);
+	bool probe = c->probe != 0U;
 
 	c->seq++;
 	if (transition(c, req)) {
@@ -451,12 +475,14 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	if (c->state == FOC_STATE_STOP || c->state == FOC_STATE_FAULT) {
 		c->cur.i = (struct foc_dq){0};
 		c->cur.v = (struct foc_dq){0};
+		c->probe = 0U;
 		fill_status(c, st, vbus);
 		return zero;
 	}
 
 	if (c->hfi_on != 0U) {
 		duty = step_hfi(c, cmd, i_abc, vbus);
+		c->probe = 0U;
 		fill_status(c, st, vbus);
 		return duty;
 	}
@@ -491,6 +517,10 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	};
 
 	duty = foc_current_step(&c->cur, i_abc, vbus, theta, omega, ref);
+	if (probe) {
+		c->probe = 0U;
+		duty = probe_duty(c);
+	}
 	foc_duty_hist_push(&c->hist, duty);
 	fill_status(c, st, vbus);
 	return duty;

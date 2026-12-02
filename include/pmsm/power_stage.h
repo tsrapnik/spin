@@ -54,8 +54,15 @@ extern "C" {
 /** \brief One sample, delivered once per PWM period. */
 struct power_stage_sample {
 	float ia, ib, ic; /**< Phase currents, A, offsets removed. */
-	float vbus;       /**< Bus voltage, V. */
-	uint32_t flags;   /**< POWER_STAGE_FLAG_* bits. */
+	/**
+	 * Sum of the three measured phase currents before the driver rebuilds
+	 * one from the other two, A. Nonzero only by noise, sampling skew and
+	 * current that leaves the bridge outside the shunts (common mode, e.g.
+	 * through the winding-to-housing capacitance).
+	 */
+	float i0;
+	float vbus;     /**< Bus voltage, V. */
+	uint32_t flags; /**< POWER_STAGE_FLAG_* bits. */
 };
 
 /** \brief Fixed properties of a power stage. */
