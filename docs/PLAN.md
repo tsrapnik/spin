@@ -151,6 +151,13 @@ result here.
   3.09 turns, rests 0.00° mech from the start. The low-speed gap goes to P4.2 (LOG.md, P4.1)
 - [~] P4.2 Tune the defaults (position bandwidth, speed-mode lag) from P4.1; decide on the detent feedforward (only if
   the low-speed target is missed; then plan it here as P4.3, with a patent search first)
+  Status: measured inertia in the parameters, defaults 25 / 20 Hz confirmed on the bench (LOG.md, P4.2). Low speed
+  misses 1° (bench 2.5° at 1 rpm, 3.8° at 30 rpm; ≈ 1.6° of it is the estimate floor): decided (user, 2026-12-02) to
+  keep P4.2 open for the detent feedforward, P4.3. Postponed: why the hardware's speed-loop limit is far below the sim's
+- [ ] P4.3 Detent feedforward: patent search first (record here); measure the detent torque against the electrical
+  angle on the bench (amplitude and phase of the 2- and 4-per-period lines, and the 24-per-period cogging if it is
+  electrical); i_q feedforward −T_det(θ̂_e)/K_t on the position loop's current reference; sim scenario with the plant's
+  detent; bench `zs slow` against P4.2 (control error at 30 rpm)
 
 ### P5 Docs
 - [ ] P5.1 README (control loop P&ID and signal flow with the position loop, profile, position frame and its limits),

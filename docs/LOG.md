@@ -1217,3 +1217,13 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   ≤ speed (was ≤ speed / 4): on the bench the textbook ratio was too soft against the detent and stiffer speed loops
   got loud. samples/motor_basic and hfi_bench: speed 25 Hz, position 20 Hz. Why the hardware's speed-loop limit is
   so far below the sim's is postponed (user), as is the detent feedforward.
+
+#### P4.2 bench confirmation of the defaults
+
+- 2026-12-02 (P4.2, hfi_bench at c61ceaf: 25 / 20 Hz, J 2.4e-5). Two false starts: the 24 V supply was off (UV fault
+  at the first start, nothing moved), then the AS5600 was disconnected (I2C error on every read); both fixed by the
+  user. Then: HFI start, PLL − encoder 6.0° el; i_q sd at hold 0.038 A (tuning run 0.030, the loud 30 / 20 Hz 0.049).
+  Low speed (calibrated encoder): 1 rpm 2.50 / 2.67° (control 1.58 / 1.61, estimate 1.59 / 1.60); 30 rpm 3.76 / 3.89°
+  (control 3.93 / 4.04, estimate 1.55 / 1.58), as in the tuning run. Steps ±90°: overshoot 2.1 / 2.6 % (tuning run
+  0 %), end 1.5 / 1.7° from the raw-encoder target (the estimate floor at that position, so the 1° band is never
+  entered). Repeatability 5 × ±10 turns at 300 rpm: returns within 0.09° mech, trend −0.10°.
