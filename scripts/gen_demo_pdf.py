@@ -33,45 +33,43 @@ DEMOS = [
     {
         "n": 1, "name": "Speed", "tune": "speed", "color": HexColor("#d9480f"),
         "say": "vroom – VROOOM", "hint": "an engine revving",
-        "what": "Turn the <b>pot</b>: centre = stop (the rotor holds its position), "
-                "right = clockwise up to 1000 rpm, left = counter-clockwise.",
-        "how": "The pot sets a speed. Without any sensor, the drive estimates the rotor angle: "
-               "from a small high-frequency signal at low speed, from the motor's own voltage "
-               "(back-EMF) when it turns fast. A speed loop sets the current.",
+        "do": [
+            ("Pot right", "clockwise, faster up to 1000 rpm"),
+            ("Pot left", "counter-clockwise"),
+            ("Pot centre", "stops and holds"),
+        ],
     },
     {
         "n": 2, "name": "Position", "tune": "position", "color": HexColor("#1971c2"),
         "say": "ping · ping · PIIING", "hint": "a target locking on",
-        "what": "The rotor follows the <b>pot</b> like a pointer, 1:1 over the pot's travel. "
-                "Push the rotor away by hand: it comes back.",
-        "how": "A position loop around the speed loop. The position comes from the same "
-               "sensorless angle estimate, which also works at standstill.",
+        "do": [
+            ("Turn the pot", "the rotor follows 1:1"),
+            ("Push the rotor away", "it springs back"),
+        ],
     },
     {
         "n": 3, "name": "Multiturn", "tune": "multiturn", "color": HexColor("#2f9e44"),
         "say": "whoop whoop whoop↑", "hint": "winding up",
-        "what": "<b>Pot</b> in the left half: home position. Turn it past the middle: the rotor "
-                "makes exactly <b>10 turns</b> clockwise and stops. Back: 10 turns back home.",
-        "how": "The drive counts the turns of the estimated angle and moves along a profile "
-               "that limits speed and acceleration (a trapezoid).",
+        "do": [
+            ("Pot past the middle", "<b>10 turns</b> clockwise"),
+            ("Pot back", "10 turns back home"),
+        ],
     },
     {
         "n": 4, "name": "Knob", "tune": "knob", "color": HexColor("#9c36b5"),
         "say": "click · click · click · THUD", "hint": "clicks, then a stop",
-        "what": "Turn the <b>rotor by hand</b>: it clicks into 4 positions 80° apart, "
-                "with a wall past the first and the last. The pot is not used.",
-        "how": "Torque mode: the motor makes a torque that depends only on the angle: zero on "
-               "a detent, pulling towards the nearest one, a stiff wall at the ends. "
-               "Friction is compensated, so it feels light.",
+        "do": [
+            ("Turn the rotor by hand", "4 clicks, 80° apart"),
+            ("Past the ends", "a wall"),
+        ],
     },
     {
         "n": 5, "name": "Zero friction", "tune": "freewheel", "color": HexColor("#0c8599"),
         "say": "wheeee…", "hint": "gliding on ice",
-        "what": "Give the <b>rotor</b> a spin by hand: it keeps that speed, as if there were no "
-                "friction. Stop it with a finger: it stays stopped. The pot is not used.",
-        "how": "The motor supplies exactly the friction torque: a measured friction-vs-speed "
-               "curve, plus a slow observer for what is left. A larger torque is your hand, "
-               "and is not compensated.",
+        "do": [
+            ("Spin the rotor by hand", "it keeps spinning"),
+            ("Stop it with a finger", "it stays stopped"),
+        ],
     },
 ]
 
@@ -545,8 +543,7 @@ def story_free(c, x, y, w, h, col):
     # Bottom strip: what the motor adds.
     st = ParagraphStyle("t", fontName="Helvetica", fontSize=6.2, leading=7.4, textColor=INK)
     para = Paragraph(
-        "<b>Push</b>: you add torque, it speeds up. <b>Let go</b>: the motor gives exactly what "
-        "friction takes, so the speed stays. <b>Hold</b>: below 10 rpm it gives nothing.", st)
+        "The motor cancels its own friction, nothing more.", st)
     _, ph2 = para.wrap(w * mm, h * mm)
     para.drawOn(c, x * mm, (y + h * 0.42 - 1.0) * mm - ph2)
 
@@ -584,17 +581,19 @@ def main():
     c.drawString(m * mm, (H - m - 11) * mm,
                  "Listen, then look for the picture: the sound tells you which demo is running.")
     body = ParagraphStyle("b", fontName="Helvetica", fontSize=7.6, leading=9.4, textColor=INK)
-    intro = Paragraph(
-        "Press the <b>blue button</b> (B1) for the next demo. The motor stops, <b>plays the new "
-        "demo's sound</b>, then starts again (it locks on in about 0.3 s: keep the rotor free "
-        "then). The green LED blinks the demo number. <b>No position sensor</b>: the drive "
-        "finds the rotor angle from the motor itself. The sound comes from the motor too: "
-        "standing still, an alternating current along the magnet makes it vibrate like a "
-        "loudspeaker, without turning it.", body)
-    _, ih = intro.wrap((W - 2 * m) * mm, 30 * mm)
-    top = H - m - 14
-    intro.drawOn(c, m * mm, top * mm - ih)
-    top -= ih / mm + 3
+    bul = ParagraphStyle("u", parent=body, leftIndent=3 * mm, bulletIndent=0.5 * mm)
+    top = (H - m - 14) * mm
+    for line in (
+        "<b>Blue button</b> (B1) → next demo",
+        "The motor stops, <b>plays the demo's sound</b>, restarts: keep the rotor free for 0.3 s",
+        "Green LED blinks the demo number",
+        "<b>No position sensor</b>: angle and sound both come from the motor itself",
+    ):
+        para = Paragraph(line, bul, bulletText="•")
+        _, ih = para.wrap((W - 2 * m) * mm, 30 * mm)
+        para.drawOn(c, m * mm, top - ih)
+        top -= ih
+    top = top / mm - 3
 
     rows = len(DEMOS)
     bottom = m + 4
@@ -605,8 +604,8 @@ def main():
     bw = W - m - bx
 
     hs = ParagraphStyle("h", fontName="Helvetica-Bold", fontSize=11, leading=13, textColor=INK)
-    ts = ParagraphStyle("t", parent=body, fontSize=7.4, leading=9.0)
-    hows = ParagraphStyle("w", parent=ts, textColor=HexColor("#454c5c"))
+    ts = ParagraphStyle("t", parent=body, fontSize=8.4, leading=11.0, leftIndent=3 * mm,
+                        bulletIndent=0.5 * mm)
 
     for i, d in enumerate(DEMOS):
         y0 = top - (i + 1) * rh
@@ -646,13 +645,12 @@ def main():
                          f'{d["hint"]}</font>', hs)
         head.wrap((tw - 8) * mm, 10 * mm)
         head.drawOn(c, (tx + 7.5) * mm, (y0 + rh - 8.2) * mm)
-        what = Paragraph(d["what"], ts)
-        _, wh = what.wrap(tw * mm, rh * mm)
-        ytxt = (y0 + rh - 11) * mm - wh
-        what.drawOn(c, tx * mm, ytxt)
-        how = Paragraph("<b>How:</b> " + d["how"], hows)
-        _, hh = how.wrap(tw * mm, rh * mm)
-        how.drawOn(c, tx * mm, ytxt - 1.6 * mm - hh)
+        ytxt = (y0 + rh - 12) * mm
+        for act, res in d["do"]:
+            para = Paragraph(f"{act} → {res}", ts, bulletText="•")
+            _, bh = para.wrap(tw * mm, rh * mm)
+            ytxt -= bh
+            para.drawOn(c, tx * mm, ytxt)
 
         # Storyboard.
         STORIES[d["tune"]](c, bx, y0 + 2.5, bw, rh - 5, col)
