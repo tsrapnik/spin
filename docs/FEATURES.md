@@ -23,6 +23,11 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - Fault callback in the public API
 - Multi-motor validation (two instances on one MCU, ISR budget)
 
+- Sounds while running or holding: add an excitation to the d reference in RUN (e.g. at an HFI hold) instead of only
+  in STOP; needs a look at the HF split (tones near the injection frequency) and the speed loop (LOG.md, S1)
+- Sound on hardware: loudness against amplitude and frequency, resonances of the FIT1036, a tuned
+  `excite-bandwidth-hz`; reference feed-forward (L·di_ref/dt) for tones above the excitation loop bandwidth
+
 ## Control & estimation
 - Angle wobble from back-EMF harmonics (≈ 1.35° at 6·f_e, LOG.md, speed noise): the speed feedback is
   averaged, but the current loop still runs in the wobbling frame (≈ 22 mA of 6·f_e in i_q). Harmonic-aware observer

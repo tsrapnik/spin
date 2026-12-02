@@ -68,6 +68,7 @@ struct motor_config {
 	const struct device *ps;
 	struct foc_cycle_cfg cycle; /* Without the power-stage timing (ts, max_duty, delay). */
 	struct foc_seq_cfg seq;
+	float ex_bw_hz; /* Excitation current-loop bandwidth. */
 	k_thread_stack_t *stack;
 	size_t stack_size;
 };
@@ -88,11 +89,34 @@ struct motor_data {
 	struct motor_trace_sample tr[CONFIG_PMSM_MOTOR_TRACE_SAMPLES];
 #endif
 
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	/*
+	 * Excitation. ex_fn, ex_user, ex_theta and ex_cur are written by the
+	 * thread while ex_on is 0, then used by the interrupt while it is 1.
+	 * The interrupt clears ex_on on a fault and sets ex_faults and
+	 * ex_fault_new first.
+	 */
+	atomic_t ex_on;
+	atomic_t ex_faults;
+	atomic_t ex_fault_new;
+	motor_excite_fn ex_fn;
+	void *ex_user;
+	float ex_theta;
+	struct foc_current ex_cur;
+	float ex_i_max, ex_i_trip, ex_vbus_min, ex_vbus_max;
+#endif
+
 	/* Thread side, guarded by lock (the API callers and the thread). */
 	struct k_mutex lock;
 	struct foc_seq seq;
 	struct foc_status st; /* Latest status read by the thread. */
 	uint32_t late;
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	/* Rotor-still check: the outputs were ever on, last went off at off_ms at off_speed. */
+	bool was_on, ran;
+	int64_t off_ms;
+	float off_speed; /* Mechanical rad/s, magnitude. */
+#endif
 
 	struct k_timer timer;
 	struct k_thread thread;
@@ -122,6 +146,57 @@ static bool is_on(enum foc_state s)
 	return s == FOC_STATE_ALIGN || s == FOC_STATE_IF || s == FOC_STATE_RUN ||
 	       s == FOC_STATE_HF_LOCK || s == FOC_STATE_POLARITY;
 }
+
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+/*
+ * Per PWM cycle while the controller is off: the excitation current loop.
+ * Returns true if the outputs are to stay on. NaN-aware fault checks.
+ */
+HOT static bool excite_step(const struct device *ps, struct motor_data *d,
+			    const struct power_stage_sample *s)
+{
+	if (atomic_get(&d->ex_on) == 0) {
+		return false;
+	}
+
+	struct foc_abc i = {.a = s->ia, .b = s->ib, .c = s->ic};
+	unsigned int f = 0U;
+
+	if (!(fabsf(i.a) <= d->ex_i_trip && fabsf(i.b) <= d->ex_i_trip &&
+	      fabsf(i.c) <= d->ex_i_trip)) {
+		f |= FOC_FAULT_OC;
+	}
+	if (!(s->vbus <= d->ex_vbus_max)) {
+		f |= FOC_FAULT_OV;
+	}
+	if (!(s->vbus >= d->ex_vbus_min)) {
+		f |= FOC_FAULT_UV;
+	}
+	if ((s->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
+		f |= FOC_FAULT_EXT;
+	}
+	if (f == 0U) {
+		float id = foc_sanitizef(d->ex_fn(d->ex_user), d->ex_i_max);
+		struct foc_abc duty = foc_current_step(&d->ex_cur, i, s->vbus, d->ex_theta, 0.0f,
+						       (struct foc_dq){.d = id, .q = 0.0f});
+
+		power_stage_set_duty(ps, duty.a, duty.b, duty.c);
+		if (!d->pwm_on) {
+			d->pwm_on = power_stage_enable(ps) == 0;
+			if (!d->pwm_on) {
+				f |= FOC_FAULT_EXT;
+			}
+		}
+	}
+	if (f != 0U) {
+		atomic_set(&d->ex_faults, (atomic_val_t)f);
+		atomic_set(&d->ex_fault_new, 1);
+		atomic_set(&d->ex_on, 0);
+		return false;
+	}
+	return true;
+}
+#endif
 
 /* Per PWM cycle, in interrupt context: no kernel calls. */
 HOT static void on_sample(const struct device *ps, const struct power_stage_sample *s, void *user)
@@ -159,6 +234,11 @@ HOT static void on_sample(const struct device *ps, const struct power_stage_samp
 #endif
 
 	if (!is_on(st->state)) {
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+		if (excite_step(ps, d, s)) {
+			return;
+		}
+#endif
 		/* Every cycle: also resets the duty after a hardware break. */
 		power_stage_disable(ps);
 		d->pwm_on = false;
@@ -203,7 +283,26 @@ static void motor_thread(void *p1, void *p2, void *p3)
 		bool fault = d->seq.state == FOC_STATE_FAULT && prev != FOC_STATE_FAULT;
 		unsigned int faults = d->seq.faults;
 
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+		bool on = is_on(d->st.state);
+
+		if (d->was_on && !on) {
+			d->off_ms = k_uptime_get();
+			d->off_speed = fabsf(d->st.omega_f / (float)d->seq.pp);
+		}
+		d->was_on = on;
+		d->ran = d->ran || on;
+
+		bool ex_fault = atomic_cas(&d->ex_fault_new, 1, 0);
+		unsigned int ex_faults = (unsigned int)atomic_get(&d->ex_faults);
+#endif
 		k_mutex_unlock(&d->lock);
+
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+		if (ex_fault) {
+			LOG_ERR("%s: excitation ended by fault 0x%x", dev->name, ex_faults);
+		}
+#endif
 
 		if (fault) {
 			LOG_ERR("%s: fault 0x%x%s%s%s%s%s%s", dev->name, faults,
@@ -215,6 +314,16 @@ static void motor_thread(void *p1, void *p2, void *p3)
 				(faults & FOC_FAULT_HFI) ? " polarity" : "");
 		}
 	}
+}
+
+static bool excite_running(struct motor_data *d)
+{
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	return atomic_get(&d->ex_on) != 0;
+#else
+	ARG_UNUSED(d);
+	return false;
+#endif
 }
 
 int motor_start(const struct device *dev, float speed)
@@ -234,7 +343,8 @@ int motor_start(const struct device *dev, float speed)
 		ret = -EIO;
 	} else if (d->seq.run != 0U) {
 		ret = -EALREADY;
-	} else if (d->seq.state != FOC_STATE_STOP || st.state != FOC_STATE_STOP) {
+	} else if (d->seq.state != FOC_STATE_STOP || st.state != FOC_STATE_STOP ||
+		   excite_running(d)) {
 		ret = -EBUSY;
 	} else {
 		ret = power_stage_calibrate_offsets(cfg->ps);
@@ -254,6 +364,9 @@ int motor_stop(const struct device *dev)
 
 	k_mutex_lock(&d->lock, K_FOREVER);
 	foc_seq_stop(&d->seq);
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	atomic_set(&d->ex_on, 0);
+#endif
 	k_mutex_unlock(&d->lock);
 	return 0;
 }
@@ -375,9 +488,93 @@ int motor_get_status(const struct device *dev, struct motor_status *st)
 		.position_speed = (d->seq.origin_set != 0U) ? d->seq.w_meas : 0.0f,
 		.position_ref = (d->seq.origin_set != 0U) ? d->seq.pos_ref : 0.0f,
 		.position_target = d->seq.pos_target,
+		.excite = excite_running(d),
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+		.excite_faults = (unsigned int)atomic_get(&d->ex_faults),
+		.excite_axis = d->ex_theta,
+#endif
 	};
 	k_mutex_unlock(&d->lock);
 	return 0;
+}
+
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+/* The rotor is taken as still, see motor_excite_start(). Called with the lock held. */
+static bool rotor_still(const struct motor_data *d)
+{
+	if (!d->ran || d->off_speed <= CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM * RPM) {
+		return true;
+	}
+	return k_uptime_get() - d->off_ms >= CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS;
+}
+#endif
+
+int motor_excite_start(const struct device *dev, motor_excite_fn fn, void *user)
+{
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	const struct motor_config *cfg = dev->config;
+	struct motor_data *d = dev->data;
+	struct foc_status st;
+	int ret;
+
+	if (fn == NULL) {
+		return -EINVAL;
+	}
+
+	k_mutex_lock(&d->lock, K_FOREVER);
+	status_read(&d->status, &st);
+	if (atomic_get(&d->ex_on) != 0) {
+		ret = -EALREADY;
+	} else if (d->seq.state == FOC_STATE_FAULT) {
+		ret = -EIO;
+	} else if (d->seq.run != 0U || d->seq.state != FOC_STATE_STOP ||
+		   st.state != FOC_STATE_STOP) {
+		ret = -EBUSY;
+	} else if (!rotor_still(d)) {
+		ret = -EAGAIN;
+	} else {
+		ret = power_stage_calibrate_offsets(cfg->ps);
+		if (ret == 0) {
+			d->ex_fn = fn;
+			d->ex_user = user;
+			/* Frozen PLL angle in STOP: the last d-axis estimate (0 at boot). */
+			d->ex_theta = foc_wrap_pi(st.theta);
+			foc_current_reset(&d->ex_cur);
+			atomic_set(&d->ex_faults, 0);
+			atomic_set(&d->ex_fault_new, 0);
+			atomic_set(&d->ex_on, 1);
+		} else {
+			LOG_ERR("%s: offset calibration failed (%d)", dev->name, ret);
+		}
+	}
+	k_mutex_unlock(&d->lock);
+	return ret;
+#else
+	ARG_UNUSED(dev);
+	ARG_UNUSED(fn);
+	ARG_UNUSED(user);
+	return -ENOTSUP;
+#endif
+}
+
+int motor_excite_stop(const struct device *dev)
+{
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	struct motor_data *d = dev->data;
+
+	atomic_set(&d->ex_on, 0);
+	return 0;
+#else
+	ARG_UNUSED(dev);
+	return -ENOTSUP;
+#endif
+}
+
+float motor_cycle_period(const struct device *dev)
+{
+	const struct motor_config *cfg = dev->config;
+
+	return power_stage_get_info(cfg->ps)->ts;
 }
 
 int motor_trace_start(const struct device *dev, unsigned int div)
@@ -445,6 +642,14 @@ static int motor_init(const struct device *dev)
 
 	foc_cycle_init(&d->cycle, &cc);
 	foc_seq_init(&d->seq, &sc);
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	foc_current_init(&d->ex_cur, foc_gains_current(cc.rs, cc.ls, cfg->ex_bw_hz), cc.ts,
+			 cc.max_duty, cc.t_adv);
+	d->ex_i_max = sc.i_max;
+	d->ex_i_trip = cc.i_trip;
+	d->ex_vbus_min = cc.vbus_min;
+	d->ex_vbus_max = cc.vbus_max;
+#endif
 	d->cmd.b[0] = d->seq.cmd;
 	atomic_set(&d->cmd.n, 0);
 	d->status.b[0].state = FOC_STATE_STOP;
@@ -522,6 +727,7 @@ static int motor_init(const struct device *dev)
 	BUILD_ASSERT(DT_INST_PROP(n, speed_mode_lag_degrees) >= 0,                                 \
 		     "speed-mode-lag-degrees must be >= 0");                                       \
 	BUILD_ASSERT(DT_INST_PROP(n, pole_pairs) > 0, "pole-pairs must be > 0");                   \
+	BUILD_ASSERT(DT_INST_PROP(n, excite_bandwidth_hz) > 0, "excite-bandwidth-hz must be > 0"); \
 	BUILD_ASSERT(DT_INST_PROP(n, trip_current_milliamps) >                                     \
 				     DT_INST_PROP(n, max_current_milliamps) &&                     \
 			     DT_INST_PROP(n, trip_current_milliamps) >                             \
@@ -588,6 +794,7 @@ static int motor_init(const struct device *dev)
 				.lag = DT_INST_PROP(n, speed_mode_lag_degrees) *                   \
 				       (FOC_PI_F / 180.0f),                                        \
 			},                                                                         \
+		.ex_bw_hz = DT_INST_PROP(n, excite_bandwidth_hz),                                  \
 		.stack = motor_stack_##n,                                                          \
 		.stack_size = K_KERNEL_STACK_SIZEOF(motor_stack_##n),                              \
 	};                                                                                         \

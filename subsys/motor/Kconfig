@@ -68,4 +68,25 @@ config PMSM_MOTOR_TRACE_SAMPLES
 	help
 	  Each sample is 20 bytes of RAM.
 
+config PMSM_MOTOR_EXCITE
+	bool "Excitation with the motor stopped"
+	help
+	  motor_excite_start(): with the motor in STOP and the rotor still,
+	  a separate current loop drives a d current along a fixed axis from
+	  a per-cycle source supplied by the application, e.g. to make
+	  sounds. Does not touch the control loops.
+
+config PMSM_MOTOR_EXCITE_STILL_RPM
+	int "Speed at the stop below which the rotor counts as still (rpm)"
+	default 5
+	depends on PMSM_MOTOR_EXCITE
+
+config PMSM_MOTOR_EXCITE_SETTLE_MS
+	int "Time after a stop after which the rotor counts as still (ms)"
+	default 3000
+	depends on PMSM_MOTOR_EXCITE
+	help
+	  Coast-down allowance for a stop from speed: the outputs are off,
+	  so the speed is not observed while the rotor coasts.
+
 endif # PMSM_MOTOR

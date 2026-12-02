@@ -1486,6 +1486,36 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - Open, bench: tone by ear and angle noise against the AS5600 at 1.5 / 2 V (`zs vh`), `hfi sweep` for L_d/L_q,
   STSPIN830 temperature, the v3 acceptance runs.
 
+## Side feature: sounds through the stopped motor
+
+#### S1 excitation API and sound sample
+
+- 2026-12-02: `motor_excite_start(dev, fn, user)` / `motor_excite_stop()` (`CONFIG_PMSM_MOTOR_EXCITE`): with the
+  sequencer in STOP, `on_sample()` runs a **separate** current loop (own `foc_current`, gains from R, L and
+  `excite-bandwidth-hz`, default 1 kHz) on a fixed axis with i_q = 0 and the d reference from an application callback
+  called every PWM cycle (clamped to max-current, NaN → 0). `foc_cycle`/`foc_seq` are untouched: they stay in STOP and
+  keep reporting. Own fault checks (OC, OV, UV, break) end the excitation (`motor_status.excite_faults`), the motor
+  does not go to FAULT. Axis: the frozen PLL angle (the last d-axis estimate; after an HFI hold the real d axis,
+  |i_q| < 10 % of |i_d| in `test_d_axis_after_hold`), 0 at boot. Synthesis lives outside the library
+  (`samples/motor_basic/src/sound.c`, shell `sound`).
+- Rotor-still gate: the outputs are off in STOP, so a coasting rotor is not observed. Accepted when the speed at the
+  stop was below `CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM` (5), or `CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS` (3 s) passed.
+- Tracking (sim, 1 kHz loop): 0.5 A at 100 Hz within 10 %; at 1 kHz the peak is 0.25–0.6 A (first-order roll-off plus
+  the duty delay), so tones above ≈ 1.5 kHz come out noticeably quieter.
+- Rotor motion off the d axis (sim, J = 6e-6, the old estimate; the measured 2.4e-5 makes all of it 4× smaller):
+  - An abrupt square-wave start at 1.4 A, 800 Hz, axis 1 rad el off: the frictionless rotor kept a **mean speed**
+    (moved 2 rad in 0.2 s): the first half period's impulse is not cancelled. A 5 ms attack removes it
+    (0.16 rad left). Hence the per-note attack/release (3 ms) in the synth and the advice in `motor.h`.
+  - What was left is a second-order mean torque: the wobble θ ≈ −K_t·i/(J·ω²) times the current gives
+    ⟨T⟩ ∝ K_t²·pp·⟨i²⟩·sin 2φ/(J·ω²), towards the axis (≈ 1.6 mNm at 1.4 A, 800 Hz). Vibration defeats the bearing
+    friction (dithering: 2.1 mNm Coulomb acts like a viscous term while the rotor shakes), so the frictionless and
+    the friction-only sims both let the rotor align with the axis (moved exactly the 1 rad el offset). The detent
+    spring (8 mNm at 2·f_e, ≈ 0.18 Nm/rad mech) holds it: 0.3 A, 1 kHz → < 0.002 rad; 1.4 A, 400 Hz → 0.038 rad
+    (2.2°, the ⟨T⟩/k estimate), back when the sound ends.
+- Sample (native_sim): `sound play powerup` → i_d ≈ −0.085 A at a random instant, rotor at 0 rpm; refused while
+  running (-EBUSY) and right after a stop from 300 rpm (-EAGAIN). nucleo_c542rc build: 98 kB flash, 54.7 kB RAM.
+  Not tried on hardware yet.
+
 ## Follow-up: position-loop noise
 
 #### Position speed filter

@@ -67,6 +67,9 @@ int main(void)
 		return 0;
 	}
 	printk("%s ready: try 'motor start 500', 'motor status', 'motor stop'\n", motor->name);
+	if (IS_ENABLED(CONFIG_PMSM_MOTOR_EXCITE)) {
+		printk("sounds with the motor stopped: 'sound list', 'sound play coin'\n");
+	}
 	if (IS_ENABLED(CONFIG_PMSM_POWER_STAGE_SIM)) {
 		printk("simulated motor: 'sim show', 'sim load <mNm>', 'sim vbus <mV>'\n");
 	}

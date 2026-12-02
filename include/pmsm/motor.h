@@ -84,6 +84,15 @@ struct motor_status {
 	 * without the lag of \p speed: for fast outer loops such as haptics.
 	 */
 	float position_speed;
+	/** An excitation runs (motor_excite_start()). */
+	bool excite;
+	/**
+	 * FOC_FAULT_* bits that ended the last excitation (OC, OV, UV, EXT),
+	 * else 0; cleared by motor_excite_start().
+	 */
+	unsigned int excite_faults;
+	/** Electrical angle of the excitation axis, rad (see motor_excite_start()). */
+	float excite_axis;
 };
 
 /**
@@ -199,6 +208,74 @@ int motor_set_speed_filter(const struct device *dev, float hz);
  * \retval 0 Done.
  */
 int motor_get_status(const struct device *dev, struct motor_status *st);
+
+/**
+ * \brief Excitation source: the d-current reference for the next PWM cycle.
+ *
+ * Called once per PWM cycle in the power stage's interrupt while an
+ * excitation runs: keep it short, no kernel calls. The result is clamped
+ * to +-max-current; NaN counts as 0.
+ *
+ * \param user The pointer given to motor_excite_start().
+ * \return d-current reference, A.
+ */
+typedef float (*motor_excite_fn)(void *user);
+
+/**
+ * \brief Drive a current along a fixed axis with the motor stopped.
+ *
+ * For sound or vibration: an alternating d current makes the motor hum
+ * without turning it. Runs only in STOP and with the rotor still; the
+ * excitation has its own current loop (bandwidth excite-bandwidth-hz,
+ * i_q = 0) on a fixed axis and leaves the startup, speed and position
+ * control untouched.
+ *
+ * The axis is the rotor d axis last estimated when the motor ran (with
+ * "hfi" stopped at a hold, the real d axis: no torque), else electrical
+ * angle 0. Off that axis a current makes torque, so keep the reference
+ * free of DC and ramp its amplitude up and down over a few periods: an
+ * alternating current then only shakes the rotor (an abrupt start leaves
+ * a frictionless rotor with a mean speed). The shaking itself gives a
+ * small mean torque towards the axis, growing as i^2 / f^2; the detent
+ * torque holds against it (FIT1036: 0.3 A at 1 kHz moves the rotor less
+ * than 0.1 degree, 1.4 A at 400 Hz leans it by about 2 degrees).
+ *
+ * The rotor counts as still when the last speed estimate before the stop
+ * was below CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM, or
+ * CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS have passed since the stop, or the
+ * motor never ran.
+ *
+ * Over-current, bus voltage out of range and the break input end the
+ * excitation (outputs off, see motor_status.excite_faults). motor_start()
+ * returns -EBUSY while it runs; motor_stop() also ends it.
+ *
+ * \param fn Source, called in the interrupt from the next cycle on.
+ * \param user Passed to \p fn; must stay valid until motor_excite_stop().
+ *
+ * \retval 0 Started.
+ * \retval -EINVAL \p fn is NULL.
+ * \retval -EALREADY An excitation runs already.
+ * \retval -EBUSY Not in STOP (running, or a stop in progress).
+ * \retval -EIO In FAULT; call motor_stop() first.
+ * \retval -EAGAIN The rotor may still be coasting; try again later.
+ * \retval -ERANGE The offset calibration failed (sensing fault).
+ * \retval -ENOTSUP Built without CONFIG_PMSM_MOTOR_EXCITE.
+ */
+int motor_excite_start(const struct device *dev, motor_excite_fn fn, void *user);
+
+/**
+ * \brief End the excitation: the outputs go off from the next PWM cycle.
+ *
+ * \p fn is not called after this returns (single core: the interrupt does
+ * not run inside a thread's call).
+ *
+ * \retval 0 Done, or no excitation ran.
+ * \retval -ENOTSUP Built without CONFIG_PMSM_MOTOR_EXCITE.
+ */
+int motor_excite_stop(const struct device *dev);
+
+/** \brief PWM period of the motor's power stage, s: the excitation's sample period. */
+float motor_cycle_period(const struct device *dev);
 
 /** \brief One trace sample, taken in the motor interrupt (CONFIG_PMSM_MOTOR_TRACE). */
 struct motor_trace_sample {

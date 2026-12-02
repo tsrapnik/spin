@@ -359,6 +359,14 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 			    : st.pol_flipped       ? " (flipped)"
 						   : " (kept)");
 	}
+	if (st.excite || st.excite_faults != 0U) {
+		shell_print(sh, "  excite  %s, axis %s deg el%s%s%s%s", st.excite ? "on" : "off",
+			    fmt(b[0], sizeof(b[0]), st.excite_axis / DEG, 1),
+			    (st.excite_faults & FOC_FAULT_OC) ? ", ended: over-current" : "",
+			    (st.excite_faults & FOC_FAULT_OV) ? ", ended: over-voltage" : "",
+			    (st.excite_faults & FOC_FAULT_UV) ? ", ended: under-voltage" : "",
+			    (st.excite_faults & FOC_FAULT_EXT) ? ", ended: break" : "");
+	}
 	shell_print(sh, "  late    %u", st.late);
 	return 0;
 }

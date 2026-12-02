@@ -47,6 +47,29 @@ friction from the overlay):
 At 24 V the bridge runs out of voltage at about 980 rpm with this friction:
 higher targets settle there (``v_dq`` at about 12.5 V).
 
+Sounds
+******
+
+With the motor stopped, ``sound`` plays short arcade-style effects through
+the motor (``src/sound.c``): a square-wave synthesiser runs once per PWM
+cycle as the motor's excitation source (``motor_excite_start()``) and sets
+an alternating d current, which makes the windings and the rotor vibrate
+without turning it. The motor library only drives the current; the tunes
+live here.
+
+.. code-block:: none
+
+   uart:~$ sound list
+   uart:~$ sound play coin          # 300 mA by default
+   uart:~$ sound play powerup 500   # amplitude in mA, clamped to max-current
+   uart:~$ sound stop
+
+``sound play`` refuses while the motor runs, and for a few seconds after a
+stop from speed (the rotor may still be coasting;
+``CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS``). Tones well above the excitation
+loop's bandwidth (``excite-bandwidth-hz``, 1 kHz by default) come out
+quieter.
+
 On the NUCLEO-C542RC + IHM16M1 the overlay is set up for a 24 V supply
 with a current limit of about 1.5 A: 0.8 A maximum, 2 A trip, 20 V
 under-voltage trip, 1000 rpm maximum (the 24 V no-load voltage limit is

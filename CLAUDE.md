@@ -73,7 +73,9 @@ Layers (see the module layout and power-stage API in `docs/DESIGN.md`):
    callback (no kernel calls), `foc_seq_step` in a motor thread every `CONFIG_PMSM_MOTOR_PERIOD_US`
    (must be whole kernel ticks: native_sim needs `CONFIG_SYS_CLOCK_TICKS_PER_SEC` raised). Single-writer
    `cmd`/`status` double buffers switched by an atomic counter. Shell commands in `motor_shell.c`
-   (`CONFIG_PMSM_MOTOR_SHELL`). Tests: `tests/motor` (timer-driven sim power stage, simulated kernel
+   (`CONFIG_PMSM_MOTOR_SHELL`). Excitation with the motor stopped (`motor_excite_*`,
+   `CONFIG_PMSM_MOTOR_EXCITE`): its own current loop in the callback while STOP, source from the app (sounds:
+   `samples/motor_basic/src/sound.c`). Tests: `tests/motor` (timer-driven sim power stage, simulated kernel
    time; `test_shell.c` via the dummy shell backend). Sample: `samples/motor_basic` (shell, native_sim).
 3. **Power-stage driver class** (`include/pmsm/power_stage.h`, `drivers/power_stage/`,
    `CONFIG_PMSM_POWER_STAGE`) — the only per-MCU part: synchronised PWM + current/Vbus sampling, one

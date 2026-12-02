@@ -6,3 +6,4 @@ project(motor_basic)
 
 target_sources(app PRIVATE src/main.c)
 target_sources_ifdef(CONFIG_PMSM_POWER_STAGE_SIM app PRIVATE src/sim_shell.c)
+target_sources_ifdef(CONFIG_PMSM_MOTOR_EXCITE app PRIVATE src/sound.c)

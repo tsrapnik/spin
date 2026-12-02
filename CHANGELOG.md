@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Excitation with the motor stopped: `motor_excite_start()`/`motor_excite_stop()` (`CONFIG_PMSM_MOTOR_EXCITE`) run a
+  separate d-current loop (`excite-bandwidth-hz`) from a per-cycle application callback, with the rotor still only;
+  excitation state in `motor_status` and `motor status`; `motor_cycle_period()`. `samples/motor_basic`: arcade-style
+  sounds through the motor (shell `sound list|play|stop`).
 - Low-pass on the position loop's speed feedback against the audible hiss at hold: `position-speed-filter-hz`
   (default 0 = off), `motor_set_speed_filter()`, shell `motor filter <hz>`; run-time loop bandwidths
   `motor_set_gains()`, shell `motor gains <speed> <position>`; core `foc_seq_set_speed_filter()`,

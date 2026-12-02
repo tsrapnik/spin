@@ -120,6 +120,17 @@ properties:
     default: 500
     description: Current-loop bandwidth (PI by pole cancellation).
 
+  excite-bandwidth-hz:
+    type: int
+    default: 1000
+    description: |
+      Bandwidth of the excitation current loop (motor_excite_start(), motor
+      stopped; CONFIG_PMSM_MOTOR_EXCITE), separate from the control loops.
+      Above it the current falls as 1/f, so it sets how high a tone still
+      comes through at full amplitude. With the one-period duty delay at
+      20 kHz PWM, 1000 Hz leaves about 60 degrees phase margin; keep it
+      below a tenth of the PWM frequency.
+
   observer-bandwidth-hz:
     type: int
     default: 2000
