@@ -264,10 +264,11 @@ typedef float (*motor_excite_fn)(void *user);
 int motor_excite_start(const struct device *dev, motor_excite_fn fn, void *user);
 
 /**
- * \brief End the excitation: the outputs go off from the next PWM cycle.
+ * \brief End the excitation; returns once the outputs are off.
  *
- * \p fn is not called after this returns (single core: the interrupt does
- * not run inside a thread's call).
+ * Sleeps until the interrupt has switched the outputs off (the next PWM
+ * cycle, at most 10 ms), so motor_start() may follow at once. \p fn is
+ * not called after this returns.
  *
  * \retval 0 Done, or no excitation ran.
  * \retval -ENOTSUP Built without CONFIG_PMSM_MOTOR_EXCITE.

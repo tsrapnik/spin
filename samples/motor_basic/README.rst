@@ -51,7 +51,7 @@ Sounds
 ******
 
 With the motor stopped, ``sound`` plays short arcade-style effects through
-the motor (``src/sound.c``): a square-wave synthesiser runs once per PWM
+the motor (``samples/common/sound``): a square-wave synthesiser runs once per PWM
 cycle as the motor's excitation source (``motor_excite_start()``) and sets
 an alternating d current, which makes the windings and the rotor vibrate
 without turning it. The motor library only drives the current; the tunes

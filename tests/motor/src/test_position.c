@@ -162,7 +162,9 @@ ZTEST(motor_position, test_shell)
 	zassert_within((double)status().position_target, 90.0 * DEG, 1e-5);
 	k_msleep(300);
 	zassert_ok(run("motor status"));
-	zassert_not_null(strstr(out, "pos     90."), "%s", out);
+	/* The line is there; the value within the sense noise (not "90." as text: 89.9 happens). */
+	zassert_not_null(strstr(out, "pos     "), "%s", out);
+	zassert_within((double)status().position, 90.0 * DEG, 0.5 * DEG, "%s", out);
 	zassert_not_null(strstr(out, "target 90.0), position mode"), "%s", out);
 	zassert_ok(run("motor pos -720 60"));
 	zassert_within((double)status().position_target, -720.0 * DEG, 1e-4);

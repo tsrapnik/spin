@@ -36,6 +36,17 @@ green LED blinks the number of the running application every 2.5 s.
    supplies the friction, so the rotor keeps any speed it is given by hand
    and stops when stopped by hand. The pot is not used. See below.
 
+Each application has its own sound. On a switch the motor holds at 0 and
+stops, plays the new application's sound through the motor itself
+(``samples/common/sound``, ``CONFIG_DEMO_SOUND_MA``), then starts again: a
+new HF lock, so the positions count from there. Speed revs up, position
+locks on, multiturn winds up, the knob clicks, zero friction glides. The
+same at power-up and on a restart after a fault. ``doc/motor_demo.pdf`` is a
+one-page A4 sheet to print and put next to the demo: per application its
+sound as a picture and a pitch curve, what to do, how it works, and a
+storyboard of the motion (``scripts/gen_demo_pdf.py`` makes it from the
+tunes in ``sound.c``; needs reportlab).
+
 Build and flash (from the west topdir), then watch the console at 115200
 baud::
 
@@ -43,8 +54,7 @@ baud::
    pyocd flash -t stm32c542rct6 <build>/zephyr/zephyr.hex
 
 The motor starts at power-up (HF lock and polarity test, about 0.3 s, the
-rotor must be free) and stays running; the application switch keeps it in
-closed loop. After a fault the button restarts it. The setup is that of
+rotor must be free), and again after each switch. After a fault the button restarts it. The setup is that of
 ``samples/motor_basic`` (24 V, 0.8 A, 1000 rpm), plus R17 on PC2
 (ADC1_IN10) as ``aux-adc-channels`` of the power stage.
 

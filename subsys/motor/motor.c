@@ -316,6 +316,19 @@ static void motor_thread(void *p1, void *p2, void *p3)
 	}
 }
 
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+/* End an excitation; if one ran, wait until the interrupt has switched the outputs off. */
+static void excite_off(struct motor_data *d)
+{
+	if (atomic_set(&d->ex_on, 0) == 0) {
+		return;
+	}
+	for (int t = 0; t < 10 && *(volatile bool *)&d->pwm_on; t++) {
+		k_msleep(1);
+	}
+}
+#endif
+
 static bool excite_running(struct motor_data *d)
 {
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
@@ -364,10 +377,10 @@ int motor_stop(const struct device *dev)
 
 	k_mutex_lock(&d->lock, K_FOREVER);
 	foc_seq_stop(&d->seq);
-#if defined(CONFIG_PMSM_MOTOR_EXCITE)
-	atomic_set(&d->ex_on, 0);
-#endif
 	k_mutex_unlock(&d->lock);
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	excite_off(d);
+#endif
 	return 0;
 }
 
@@ -562,7 +575,7 @@ int motor_excite_stop(const struct device *dev)
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 	struct motor_data *d = dev->data;
 
-	atomic_set(&d->ex_on, 0);
+	excite_off(d);
 	return 0;
 #else
 	ARG_UNUSED(dev);

@@ -1501,7 +1501,7 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - Rotor-still gate: the outputs are off in STOP, so a coasting rotor is not observed. Accepted when the speed at the
   stop was below `CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM` (5), or `CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS` (3 s) passed.
 - Tracking (sim, 1 kHz loop): 0.5 A at 100 Hz within 10 %; at 1 kHz the peak is 0.25–0.6 A (first-order roll-off plus
-  the duty delay), so tones above ≈ 1.5 kHz come out noticeably quieter.
+  the duty delay), so tones above ≈ 1.5 kHz come out noticeably quieter. (Wrong, a sampling artefact: see S2.)
 - Rotor motion off the d axis (sim, J = 6e-6, the old estimate; the measured 2.4e-5 makes all of it 4× smaller):
   - An abrupt square-wave start at 1.4 A, 800 Hz, axis 1 rad el off: the frictionless rotor kept a **mean speed**
     (moved 2 rad in 0.2 s): the first half period's impulse is not cancelled. A 5 ms attack removes it
@@ -1515,6 +1515,27 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
 - Sample (native_sim): `sound play powerup` → i_d ≈ −0.085 A at a random instant, rotor at 0 rpm; refused while
   running (-EBUSY) and right after a stop from 300 rpm (-EAGAIN). nucleo_c542rc build: 98 kB flash, 54.7 kB RAM.
   Not tried on hardware yet.
+
+#### S2 a sound per demo
+
+- 2026-12-02: synth moved to `samples/common/sound` (API `sound_play()`, `sound_playing()`; shell `sound`), used by
+  motor_basic and motor_demo. Five demo tunes: speed (two revving glides), position (ping ping PIIING), multiturn
+  (five rising whoops), knob (three clicks, a low thud), freewheel (swoop up, long glide down). motor_demo on a switch:
+  `motor_set_speed(0)` (with HFI a position ramp: brakes and holds), wait until |speed| < 8 rpm for 30 ms (≤ 3 s),
+  `motor_stop()`, the sound, `motor_start(0)`. `CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM=10` in the demo (hold jitter). Sim:
+  five switches in a row, each back in RUN, no sound refused.
+- Found: `motor_start()` right after the end of a sound failed with -EBUSY: the excitation's outputs go off only in the
+  next interrupt and the offset calibration refuses while they are on. `motor_excite_stop()` (and `motor_stop()`
+  ending an excitation) now wait for the outputs to go off (≤ 10 ms).
+- Found: the S1 claim "1 kHz comes out at 0.25–0.6 A" was a measurement artefact: the test sampled the plant at kernel
+  ticks, in step with the cycle batches (fixed phases). Recorded every cycle inside the source: 0.5 A in gives
+  0.50 / 0.47 / 0.47 / 0.51 / 0.55 A at 0.1 / 0.5 / 1 / 1.5 / 2 kHz: flat to twice the loop bandwidth (slight peaking
+  from the duty delay). The test now records per cycle.
+- `tests/motor` `motor_position::test_shell` matched "pos     90." as text; with the excitation suite in front the
+  sim's sense-noise sequence shifts and it read 89.9: now a numeric check (±0.5°). Also `CONFIG_SHELL_LOG_BACKEND=n`
+  there: a late log line in the dummy shell redraws the prompt and cuts the captured output.
+- `samples/motor_demo/doc/motor_demo.pdf` (`scripts/gen_demo_pdf.py`, reportlab): one A4 page to print next to the
+  demo.
 
 ## Follow-up: position-loop noise
 

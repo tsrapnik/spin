@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
   separate d-current loop (`excite-bandwidth-hz`) from a per-cycle application callback, with the rotor still only;
   excitation state in `motor_status` and `motor status`; `motor_cycle_period()`. `samples/motor_basic`: arcade-style
   sounds through the motor (shell `sound list|play|stop`).
+- `samples/motor_demo`: each application has its own sound, played through the stopped motor on every switch
+  (hold, stop, sound, restart); `doc/motor_demo.pdf`, a printable one-page guide (`scripts/gen_demo_pdf.py`).
+  The synth is shared in `samples/common/sound`.
 - Low-pass on the position loop's speed feedback against the audible hiss at hold: `position-speed-filter-hz`
   (default 0 = off), `motor_set_speed_filter()`, shell `motor filter <hz>`; run-time loop bandwidths
   `motor_set_gains()`, shell `motor gains <speed> <position>`; core `foc_seq_set_speed_filter()`,

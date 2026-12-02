@@ -11,6 +11,7 @@
 #include <zephyr/ztest.h>
 #include <pmsm/motor.h>
 #include <pmsm/plant.h>
+#include <pmsm/power_stage.h>
 #include <pmsm/power_stage_sim.h>
 #include <pmsm/motors/fit1036.h>
 
@@ -25,6 +26,10 @@ struct src {
 	bool nan;
 	uint32_t calls;
 	uint32_t ramp; /* Attack, cycles; 0: none. */
+	/* Peak plant current after the first `skip` calls, recorded every cycle. */
+	const struct plant *pl;
+	uint32_t skip;
+	double peak;
 };
 
 static float src_fn(void *user)
@@ -32,6 +37,9 @@ static float src_fn(void *user)
 	struct src *s = user;
 
 	s->calls++;
+	if (s->pl != NULL && s->calls > s->skip) {
+		s->peak = fmax(s->peak, hypot(s->pl->id, s->pl->iq));
+	}
 	if (s->nan) {
 		return NAN;
 	}
@@ -53,7 +61,23 @@ static struct src src_make(float amp, float hz, bool square)
 	return (struct src){.amp = amp, .dph = hz * motor_cycle_period(motor), .square = square};
 }
 
-/* Largest |i| of the simulated motor over ms, sampled every kernel tick. */
+/*
+ * The simulated motor, for reading in the source (the same context as the
+ * plant step, so every cycle).
+ */
+static const struct plant *plant_ptr(void)
+{
+	k_spinlock_key_t key;
+	const struct plant *p = power_stage_sim_lock(ps, &key);
+
+	power_stage_sim_unlock(ps, key);
+	return p;
+}
+
+/*
+ * Largest |i| of the simulated motor over ms, sampled every kernel tick: in
+ * step with the cycle batches, so only for slow or square signals.
+ */
 static double peak_current(unsigned int ms)
 {
 	double peak = 0.0;
@@ -86,28 +110,37 @@ ZTEST(motor_excite, test_tracks_reference)
 {
 	/* 100 Hz: well inside the 1 kHz excitation loop. */
 	struct src s = src_make(0.5f, 100.0f, false);
+	uint32_t skip = (uint32_t)(20e-3f / motor_cycle_period(motor));
 
+	s.pl = plant_ptr();
+	s.skip = skip;
 	zassert_ok(motor_excite_start(motor, src_fn, &s));
-	k_msleep(20);
+	k_msleep(50);
 	zassert_true(status().excite);
 	zassert_equal(status().state, FOC_STATE_STOP);
-
-	double pk = peak_current(30);
-
-	zassert_within(pk, 0.5, 0.05, "100 Hz peak %f A", pk);
+	zassert_within(s.peak, 0.5, 0.05, "100 Hz peak %f A", s.peak);
 	zassert_true(s.calls > 900U, "calls %u", s.calls);
 
-	/* 1 kHz at the loop bandwidth: about 1/sqrt(2) (plus the duty delay). */
-	zassert_ok(motor_excite_stop(motor));
-	k_msleep(2);
-	s = src_make(0.5f, 1000.0f, false);
-	zassert_ok(motor_excite_start(motor, src_fn, &s));
-	k_msleep(10);
-	pk = peak_current(20);
-	zassert_true(pk > 0.25 && pk < 0.6, "1 kHz peak %f A", pk);
+	/*
+	 * 1 and 2 kHz: the loop's closed-loop response stays near 1 up to
+	 * twice its bandwidth (the plain first-order roll-off is offset by the
+	 * peaking from the duty delay): 0.47 / 0.55 A in the sim.
+	 */
+	for (int k = 1; k <= 2; k++) {
+		zassert_ok(motor_excite_stop(motor));
+		k_msleep(2);
+		s = src_make(0.5f, 1000.0f * (float)k, false);
+		s.pl = plant_ptr();
+		s.skip = skip;
+		zassert_ok(motor_excite_start(motor, src_fn, &s));
+		k_msleep(40);
+		zassert_within(s.peak, 0.5, 0.1, "%d kHz peak %f A", k, s.peak);
+	}
 
-	/* Stop: outputs off, the current decays, the source is not called any more. */
+	/* Stop: outputs off at return, the current decays, the source is not called any more. */
 	zassert_ok(motor_excite_stop(motor));
+	/* Outputs off: the offset calibration of a start would be refused otherwise. */
+	zassert_ok(power_stage_calibrate_offsets(ps));
 	k_msleep(2);
 
 	uint32_t calls = s.calls;

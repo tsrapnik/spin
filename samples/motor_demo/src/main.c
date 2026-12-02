@@ -22,6 +22,7 @@
 #include <pmsm/motors/fit1036.h>
 
 #include "demos.h"
+#include "sound.h"
 
 #define MOTOR_NODE DT_NODELABEL(motor0)
 #define PS_NODE    DT_PHANDLE(MOTOR_NODE, power_stage)
@@ -45,6 +46,23 @@
 #define LED_CYCLE_MS 2500
 /* RUN seen this many periods before the position is valid (origin set). */
 #define RUN_SETTLE   2
+
+/*
+ * Switching: hold at 0 until the speed estimate stays below STILL_RPM for
+ * STILL_MS (at most HOLD_MS), then stop. Below
+ * CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM the sound may start at once.
+ */
+#define STILL_RPM     (0.8f * CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM)
+#define STILL_MS      30
+#define HOLD_MS       3000
+/* A sound refused because the rotor may coast: retry for this long, ms. */
+#define SOUND_WAIT_MS (CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS + 1000)
+
+/* The sound of each application (samples/common/sound, doc/motor_demo.pdf). */
+static const char *const app_sound[DEMO_COUNT] = {
+	[DEMO_SPEED] = "speed", [DEMO_POSITION] = "position", [DEMO_MULTITURN] = "multiturn",
+	[DEMO_KNOB] = "knob",   [DEMO_FREE] = "freewheel",
+};
 
 /*
  * Zero-friction feedforward: friction torque over speed, mNm -> Nm.
@@ -171,6 +189,53 @@ static void send(const struct demo_cmd *c)
 	}
 }
 
+/* Bring the rotor to rest and stop: the sound needs STOP and a still rotor. */
+static void stop_still(void)
+{
+	struct motor_status st;
+	int still = 0;
+
+	/* Speed mode at 0 (with HFI a position ramp): brakes and holds. */
+	(void)motor_get_status(motor, &st);
+	if (st.state == FOC_STATE_RUN) {
+		(void)motor_set_speed(motor, 0.0f);
+		for (int t = 0; t < HOLD_MS && still < STILL_MS; t++) {
+			k_msleep(1);
+			(void)motor_get_status(motor, &st);
+			if (st.state != FOC_STATE_RUN) {
+				break;
+			}
+			still = (fabsf(st.speed) < STILL_RPM * (6.28318530718f / 60.0f)) ? still + 1
+											 : 0;
+		}
+	}
+	(void)motor_stop(motor);
+	for (int t = 0; t < 20 && st.state != FOC_STATE_STOP; t++) {
+		k_msleep(1);
+		(void)motor_get_status(motor, &st);
+	}
+	k_msleep(2); /* The controller in STOP too. */
+}
+
+/* Play the sound of \p app and wait for its end; skipped if the motor refuses. */
+static void play_sound(enum demo_app app)
+{
+	int64_t end = k_uptime_get() + SOUND_WAIT_MS;
+	int ret;
+
+	while ((ret = sound_play(motor, app_sound[app], CONFIG_DEMO_SOUND_MA * 1e-3f)) == -EAGAIN &&
+	       k_uptime_get() < end) {
+		k_msleep(50);
+	}
+	if (ret != 0) {
+		printk("sound %s: not played (%d)\n", app_sound[app], ret);
+		return;
+	}
+	while (sound_playing()) {
+		k_msleep(5);
+	}
+}
+
 static void start_motor(void)
 {
 	int ret = motor_start(motor, 0.0f);
@@ -215,6 +280,7 @@ int main(void)
 
 	demo_init(&d, &cfg);
 	printk("motor demo ready: button or 'demo next' cycles, app 1: %s\n", demo_name(app));
+	play_sound(app);
 	start_motor();
 
 	while (true) {
@@ -243,6 +309,7 @@ int main(void)
 			if (next || want >= 0) {
 				(void)motor_stop(motor);
 				k_msleep(10);
+				play_sound(app);
 				start_motor();
 				fault_shown = false;
 				entered = false;
@@ -256,8 +323,18 @@ int main(void)
 			app = (enum demo_app)(want % DEMO_COUNT);
 		}
 		if (next || want >= 0) {
+			/* Stop, the new application's sound, start again (new origin). */
 			printk("app %d: %s\n", app + 1, demo_name(app));
+			stop_still();
+			play_sound(app);
+			start_motor();
 			entered = false;
+			run_n = 0;
+			/* Requests made meanwhile are dropped. */
+			atomic_set(&req_next, 0);
+			atomic_set(&req_app, -1);
+			t_prev = k_uptime_ticks();
+			continue;
 		}
 		led_update(now, app);
 

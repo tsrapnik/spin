@@ -75,7 +75,7 @@ Layers (see the module layout and power-stage API in `docs/DESIGN.md`):
    `cmd`/`status` double buffers switched by an atomic counter. Shell commands in `motor_shell.c`
    (`CONFIG_PMSM_MOTOR_SHELL`). Excitation with the motor stopped (`motor_excite_*`,
    `CONFIG_PMSM_MOTOR_EXCITE`): its own current loop in the callback while STOP, source from the app (sounds:
-   `samples/motor_basic/src/sound.c`). Tests: `tests/motor` (timer-driven sim power stage, simulated kernel
+   `samples/common/sound`, used by motor_basic and motor_demo). Tests: `tests/motor` (timer-driven sim power stage, simulated kernel
    time; `test_shell.c` via the dummy shell backend). Sample: `samples/motor_basic` (shell, native_sim).
 3. **Power-stage driver class** (`include/pmsm/power_stage.h`, `drivers/power_stage/`,
    `CONFIG_PMSM_POWER_STAGE`) — the only per-MCU part: synchronised PWM + current/Vbus sampling, one
@@ -93,7 +93,8 @@ Layers (see the module layout and power-stage API in `docs/DESIGN.md`):
 Demo sample `samples/motor_demo` (nucleo_c542rc; native_sim with `demo pot` / `sim load`): user button cycles five
 applications driven by the IHM16M1 pot R17 (PC2, `aux-adc-channels` → `power_stage_stm32_read_aux()`): speed,
 position, multiturn, haptic detent knob and zero friction (both torque mode, `motor_set_torque()` =
-`FOC_SEQ_CURRENT`; 1 ms loop). Logic in plain C (`src/demos.c`), I/O and shell in `src/main.c`.
+`FOC_SEQ_CURRENT`; 1 ms loop). Logic in plain C (`src/demos.c`), I/O and shell in `src/main.c`. On a switch: hold, stop, the
+application's sound, restart. Printable guide `doc/motor_demo.pdf` from `scripts/gen_demo_pdf.py` (reportlab).
 
 Bench sample `samples/hfi_bench` (v2, nucleo_c542rc; native_sim self-check): AS5600 reference encoder on I2C1 (`enc`
 shell commands, calibration in `src/enc_cal.h`), a fixed-angle current loop with square-wave HF injection in its own

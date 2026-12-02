@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * Arcade-style sound effects played through the stopped motor: a square-wave
+ * Arcade-style sound effects played through the stopped motor (sound.h): a square-wave
  * synthesiser runs once per PWM cycle as the motor's excitation source
  * (motor_excite_start()) and returns the d-current reference. The motor
  * library only drives the current; everything audible is made here.
@@ -27,9 +27,9 @@
 #include <zephyr/sys/util.h>
 #include <pmsm/motor.h>
 
-/* Default amplitude, mA: clearly audible on the FIT1036, far below the trip. */
-#define AMP_DEFAULT_MA 300
-#define AMP_MAX_MA     2000
+#include "sound.h"
+
+#define AMP_MAX_MA 2000
 
 /* Attack and release of each note, s (at most a third of the note). */
 #define EDGE_S 3e-3f
@@ -86,12 +86,49 @@ static const struct note fall[] = {
 	GLIDE(1200, 800, 120), REST(30), GLIDE(900, 500, 160), REST(30), GLIDE(600, 200, 300),
 };
 
+/*
+ * The motor_demo applications, one each: what the demo does, as a sound
+ * (samples/motor_demo/doc).
+ */
+
+/* Speed: an engine revving twice, the second time higher. */
+static const struct note speed[] = {GLIDE(150, 500, 180), REST(40), GLIDE(200, 900, 380)};
+
+/* Position: target lock, two pings and a long higher one. */
+static const struct note position[] = {
+	NOTE(1397, 50), REST(70), NOTE(1397, 50), REST(70), NOTE(1865, 260),
+};
+
+/* Multiturn: winding up, five whoops each a step higher. */
+static const struct note multiturn[] = {
+	GLIDE(300, 600, 90),  GLIDE(400, 800, 90),   GLIDE(500, 1000, 90),
+	GLIDE(600, 1200, 90), GLIDE(700, 1400, 160),
+};
+
+/* Knob: three detent clicks, then the thud of the end stop. */
+static const struct note knob[] = {
+	NOTE(1500, 15), REST(120), NOTE(1500, 15), REST(120),
+	NOTE(1500, 15), REST(150), NOTE(220, 90),
+};
+
+/* Zero friction: a long weightless swoop up and gliding down. */
+static const struct note freewheel[] = {GLIDE(500, 1300, 200), GLIDE(1300, 350, 550)};
+
 #define TUNE(x, h) {.name = #x, .help = (h), .notes = (x), .n = ARRAY_SIZE(x)}
 
 static const struct tune tunes[] = {
-	TUNE(coin, "pickup"),      TUNE(powerup, "upgrade"), TUNE(jump, "upward glide"),
-	TUNE(blip, "menu blip"),   TUNE(chime, "doorbell"),  TUNE(error, "something failed"),
+	TUNE(coin, "pickup"),
+	TUNE(powerup, "upgrade"),
+	TUNE(jump, "upward glide"),
+	TUNE(blip, "menu blip"),
+	TUNE(chime, "doorbell"),
+	TUNE(error, "something failed"),
 	TUNE(fall, "lose a life"),
+	TUNE(speed, "demo: speed (revving)"),
+	TUNE(position, "demo: position (target lock)"),
+	TUNE(multiturn, "demo: multiturn (winding up)"),
+	TUNE(knob, "demo: knob (detent clicks, end stop)"),
+	TUNE(freewheel, "demo: zero friction (gliding)"),
 };
 
 /* Synthesiser state, set up by the thread before the excitation starts, then ISR-only. */
@@ -110,7 +147,6 @@ struct synth {
 	float amp; /* A. */
 };
 
-static const struct device *const motor = DEVICE_DT_GET(DT_NODELABEL(motor0));
 static struct synth syn;
 static atomic_t playing;
 static struct k_work_delayable end_work;
@@ -168,10 +204,14 @@ static float synth_step(void *user)
 	return (s->ph < 0.5f) ? a : -a;
 }
 
+static const struct device *syn_motor;
+
 static void end_handler(struct k_work *w)
 {
 	ARG_UNUSED(w);
-	(void)motor_excite_stop(motor);
+	if (syn_motor != NULL) {
+		(void)motor_excite_stop(syn_motor);
+	}
 	atomic_set(&playing, 0);
 }
 
@@ -195,14 +235,20 @@ static const struct tune *find_tune(const char *name)
 	return NULL;
 }
 
-/* Start \p t at \p amp amps; returns at once, the tune ends on its own. */
-static int sound_play(const struct tune *t, float amp)
+int sound_play(const struct device *motor, const char *name, float amp)
 {
+	const struct tune *t = find_tune(name);
+
+	if (t == NULL) {
+		return -ENOENT;
+	}
 	if (!atomic_cas(&playing, 0, 1)) {
 		return -EALREADY;
 	}
 
 	float ts = motor_cycle_period(motor);
+
+	syn_motor = motor;
 
 	syn = (struct synth){
 		.t = t,
@@ -222,13 +268,36 @@ static int sound_play(const struct tune *t, float amp)
 	return 0;
 }
 
+bool sound_playing(void)
+{
+	return atomic_get(&playing) != 0;
+}
+
+void sound_stop(void)
+{
+	struct k_work_sync sync;
+
+	(void)k_work_cancel_delayable_sync(&end_work, &sync);
+	end_handler(NULL);
+}
+
+uint32_t sound_duration_ms(const char *name)
+{
+	const struct tune *t = find_tune(name);
+
+	return (t != NULL) ? tune_ms(t) : 0U;
+}
+
+#if defined(CONFIG_SHELL)
+static const struct device *const shell_motor = DEVICE_DT_GET(DT_NODELABEL(motor0));
+
 static int cmd_list(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
 
 	for (size_t k = 0; k < ARRAY_SIZE(tunes); k++) {
-		shell_print(sh, "  %-8s %4u ms  %s", tunes[k].name, tune_ms(&tunes[k]),
+		shell_print(sh, "  %-10s %4u ms  %s", tunes[k].name, tune_ms(&tunes[k]),
 			    tunes[k].help);
 	}
 	return 0;
@@ -236,13 +305,8 @@ static int cmd_list(const struct shell *sh, size_t argc, char **argv)
 
 static int cmd_play(const struct shell *sh, size_t argc, char **argv)
 {
-	const struct tune *t = find_tune(argv[1]);
-	long ma = AMP_DEFAULT_MA;
+	long ma = (long)(SOUND_AMP_DEFAULT * 1000.0f + 0.5f);
 
-	if (t == NULL) {
-		shell_error(sh, "unknown sound '%s' (sound list)", argv[1]);
-		return -EINVAL;
-	}
 	if (argc > 2) {
 		char *end;
 
@@ -253,10 +317,13 @@ static int cmd_play(const struct shell *sh, size_t argc, char **argv)
 		}
 	}
 
-	int ret = sound_play(t, (float)ma * 1e-3f);
+	int ret = sound_play(shell_motor, argv[1], (float)ma * 1e-3f);
 
 	switch (ret) {
 	case 0:
+		break;
+	case -ENOENT:
+		shell_error(sh, "unknown sound '%s' (sound list)", argv[1]);
 		break;
 	case -EALREADY:
 		shell_error(sh, "a sound is playing");
@@ -282,11 +349,7 @@ static int cmd_stop(const struct shell *sh, size_t argc, char **argv)
 	ARG_UNUSED(sh);
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
-
-	struct k_work_sync sync;
-
-	(void)k_work_cancel_delayable_sync(&end_work, &sync);
-	end_handler(NULL);
+	sound_stop();
 	return 0;
 }
 
@@ -308,6 +371,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_sound, SHELL_CMD(list, NULL, "List the sounds
 			       SHELL_SUBCMD_SET_END);
 
 SHELL_CMD_REGISTER(sound, &sub_sound, "Sounds through the stopped motor", NULL);
+#endif /* CONFIG_SHELL */
 
 static int sound_init(void)
 {

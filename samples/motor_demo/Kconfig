@@ -20,6 +20,14 @@ config DEMO_POT_RANGE_DEG
 	help
 	  End to end; the position demo maps it 1:1 onto the rotor.
 
+config DEMO_SOUND_MA
+	int "Amplitude of the application sounds, mA"
+	default 300
+	range 1 2000
+	help
+	  On a switch the motor stops, plays the new application's sound
+	  (samples/common/sound) and starts again. Clamped to max-current.
+
 config DEMO_KNOB_CAP_TEST
 	bool "Knob torque-cap test"
 	help
