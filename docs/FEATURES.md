@@ -86,6 +86,28 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - Torque mode, Zephyr `sensor`-based encoder/Hall fallback (position control layer: scheduled, PLAN.md v3)
 - Regenerative braking / DC-bus over-voltage chopper control
 
+## Position control: beyond v3
+
+- **Low-speed residual on the bench** (v3 missed the 1° target: 1 rpm ≈ 2.4°, 30 rpm ≈ 3.0° mech lag spread with the
+  detent feedforward; LOG.md, P4.2 and P4.3). Split: ≈ 1.6° is the estimate floor (HF axis offset by rotor position,
+  see the HF angle self-calibration item below); ≈ 3° at 30 rpm is loop error the sim does not have. Next diagnostic:
+  fit more electrical orders from the bench i_q at constant speed (`foc_harm_fit`: 1 per period from current-sense
+  gain/offset mismatch, 6 per period from the EMF harmonics and dead time, 24 per period slot cogging) and see which
+  carries the rest; orders well below 24 that are a function of the electrical angle can go into the same feedforward
+  (`foc_seq_cfg.detent`, raise `FOC_HARM_MAX`). Current-sense gain/offset calibration and dead-time compensation
+  (Control & estimation) attack the likely causes at the source
+- **Why the bench tolerates far less speed-loop gain than the sim** (LOG.md, P4.2 inertia): the sim stays stable up to
+  ≈ 150 Hz, the bench gets loud from ≈ 30 Hz with the measured inertia. Find the missing delay or noise in the sim
+  (HF angle noise through the 1 ms speed difference, PLL dynamics, the current limit, the real current loop) so the
+  sim predicts the bench before tuning further; then reconsider the default gains (now 25 / 20 Hz)
+- **Detent feedforward in the device**: today only `samples/hfi_bench` (`zs detent`) identifies and applies it. A DT
+  property (orders and coefficients, or a commissioning call `motor_identify_detent()`) and persistence (settings)
+  would make it usable in applications; re-identify after mechanical changes. Mind the IP rules (PLAN/DESIGN, v3)
+- **Absolute position** (homing to an index, end stop or a sensor) and keeping the position across a stop (the rotor
+  coasts while the PWM is off; a short HF hold instead of coasting, or flying restart)
+- **Stall / lock-loss detection for the position loop**: a slip of the estimate by an electrical turn moves the
+  position silently (LOG.md, P2.3); detect it from the EMF magnitude against ψ·|ω̂| or the HF response level
+
 ## Zero speed: beyond v2
 
 - **Micro-motion estimation for motors without saliency** (extends backup B1, DESIGN.md v2): a deliberate

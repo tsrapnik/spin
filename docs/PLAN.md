@@ -73,6 +73,17 @@ binding; position control adds no new estimator technique.
 | US11456687, US11722082 | Sensorless control by one-to-one assignment of admittance / flux linkage to rotor position | Active | Not our method; listed in FEATURES as FTO candidates |
 | Sensorless HFI position servo (papers: IEEE 6389307, 955987; IFAC SPMSM zero speed) | Position control on HF-injection angle estimates | Literature, no patent found | Prior art for the combination of HFI and a position loop |
 
+Detent feedforward (P4.3, checked 2026-12-02; web search and Google Patents pages, claims read from page summaries,
+not verbatim; not legal advice):
+
+| Patent / prior art | Claims (essence) | Status | Rule for this project |
+|---|---|---|---|
+| EP0000530A1 (1978), EP0564608A1 (1993); Jahns & Soong, "Pulsating torque minimization techniques for PMSM drives — a review" (IEEE TIE 1996) | Position-indexed cogging compensation added to the current command | Expired / literature | Prior art for a detent table or harmonics added to i_q |
+| US8058828B2 (Foxnum, 2008) | Cogging torque from speed and inertia, Fourier coefficients by band-pass filters, opposite current injected | Expired (fees, 2019) | Free |
+| US9205556B1 (Redwood Robotics / X, 2013) | Cogging profile from the winding current at encoder positions in both directions, the difference stored | Expired (fees) | Free |
+| US8541968B2 (= US20110084636A1; NOV / Grant Prideco, 2008) | Two test runs with different compensation signals, vibration/speed response of each, a closed-form complex compensation amplitude from the pair | Active to ~2030 | **No identification from paired compensation trials** (no a/b test with the response ratio formula). Identify the detent from i_q at constant slow speed instead |
+| US10333445B2 (Steering Solutions / Nexteer, 2017) | Feedforward controller: a ripple current command plus the base one turned into a **voltage command** from R, L, speed and back-EMF | Active to ~2037 | **No voltage feedforward computed from the ripple current**: the detent current is added to the current PI reference only; the current loop stays closed |
+
 Rules: build only from the textbook structure above; when a design choice in P2 goes beyond it (a disturbance
 observer, a profile shape other than the trapezoid, automatic tuning), search for patents first and record the
 result here.
@@ -149,15 +160,18 @@ result here.
   overshoot, within 1° after ≤ 136 ms; repeatability 20 × ±10 turns within 0.11° mech, no trend; low speed lag spread
   2.7–3.8° (1 rpm) and 4.3° (30 rpm) against 1°, partly encoder and HF-axis error; ISR max 42 %. Hand test: pushed
   3.09 turns, rests 0.00° mech from the start. The low-speed gap goes to P4.2 (LOG.md, P4.1)
-- [~] P4.2 Tune the defaults (position bandwidth, speed-mode lag) from P4.1; decide on the detent feedforward (only if
+- [x] P4.2 Tune the defaults (position bandwidth, speed-mode lag) from P4.1; decide on the detent feedforward (only if
   the low-speed target is missed; then plan it here as P4.3, with a patent search first)
   Status: measured inertia in the parameters, defaults 25 / 20 Hz confirmed on the bench (LOG.md, P4.2). Low speed
   misses 1° (bench 2.5° at 1 rpm, 3.8° at 30 rpm; ≈ 1.6° of it is the estimate floor): decided (user, 2026-12-02) to
   keep P4.2 open for the detent feedforward, P4.3. Postponed: why the hardware's speed-loop limit is far below the sim's
-- [ ] P4.3 Detent feedforward: patent search first (record here); measure the detent torque against the electrical
+- [x] P4.3 Detent feedforward: patent search first (record here); measure the detent torque against the electrical
   angle on the bench (amplitude and phase of the 2- and 4-per-period lines, and the 24-per-period cogging if it is
   electrical); i_q feedforward −T_det(θ̂_e)/K_t on the position loop's current reference; sim scenario with the plant's
-  detent; bench `zs slow` against P4.2 (control error at 30 rpm)
+  detent; bench `zs slow` against P4.2 (control error at 30 rpm). Done: `foc_harm`, `foc_seq_set_detent()`, sim 30 rpm
+  2.33 → 0.25°; bench identifies 8.1 mNm at 2 per period (Z1.1 map: 8.0), 30 rpm 3.8 → 3.0°, 1 rpm unchanged (≈ 2.4°).
+  The low-speed target (1°) is not met in v3: the rest (estimate floor ≈ 1.6°, ≈ 3° loop error of unknown origin at
+  30 rpm, the sim/bench gap in the speed-loop limit) is in FEATURES (LOG.md, P4.3)
 
 ### P5 Docs
 - [ ] P5.1 README (control loop P&ID and signal flow with the position loop, profile, position frame and its limits),

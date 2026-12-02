@@ -155,6 +155,48 @@ FOC_INLINE float foc_wrap_pi(float x)
 	return foc_sanitizef(r, FOC_PI_F);
 }
 
+/** \brief Number of harmonics in a foc_harm table (detent feedforward). */
+#define FOC_HARM_MAX 3U
+
+/**
+ * \brief One harmonic of a periodic function of the electrical angle:
+ *        a cos(n theta) + b sin(n theta). n = 0: unused.
+ */
+struct foc_harm {
+	unsigned int n;
+	float a, b;
+};
+
+/**
+ * \brief Sum of the harmonics \p h[0..FOC_HARM_MAX) at \p theta (rad).
+ *
+ * Non-finite coefficients count as 0 (the table is sanitised where it is
+ * set, this is a second guard); a non-finite \p theta gives 0.
+ */
+float foc_harm_eval(const struct foc_harm *h, float theta);
+
+/**
+ * \brief Least-squares fit of the harmonics of a signal sampled at angles
+ *        spread evenly over whole periods (e.g. at constant speed).
+ *
+ * foc_harm_fit_add() sums x cos(n theta) and x sin(n theta) per order;
+ * foc_harm_fit_get() returns a = 2 / N sum x cos, b = 2 / N sum x sin.
+ * Textbook Fourier coefficients: exact when the samples cover whole
+ * periods evenly, otherwise an approximation.
+ */
+struct foc_harm_fit {
+	unsigned int n[FOC_HARM_MAX]; /**< Orders; 0: unused. */
+	float sc[FOC_HARM_MAX], ss[FOC_HARM_MAX];
+	unsigned int count;
+};
+
+/** \brief Start a fit for the orders \p n[0..FOC_HARM_MAX) (0: unused). */
+void foc_harm_fit_init(struct foc_harm_fit *f, const unsigned int *n);
+/** \brief Add one sample; non-finite samples are skipped. */
+void foc_harm_fit_add(struct foc_harm_fit *f, float theta, float x);
+/** \brief The fitted harmonics (all 0 before the first sample). */
+void foc_harm_fit_get(const struct foc_harm_fit *f, struct foc_harm *h);
+
 /** \brief Largest angle foc_pos_add() adds in one call, rad (2^24 turns). */
 #define FOC_POS_ADD_MAX 1.0e8f
 
@@ -1249,7 +1291,14 @@ struct foc_seq_cfg {
 	 */
 	float bw_pos_hz; /**< Position-loop gain K / 2 pi, Hz; 0: off. */
 	float lag;       /**< Speed mode: largest position error, rad mechanical. */
-			 /** \} */
+	/**
+	 * Detent feedforward (position loop only): i_q += h(theta) at the PLL
+	 * angle advanced by half a step, in A. Identify it as the i_q the
+	 * loop needs at constant slow speed (foc_harm_fit, LOG.md, P4.3); n =
+	 * 0: none.
+	 */
+	struct foc_harm detent[FOC_HARM_MAX];
+	/** \} */
 };
 
 /** \brief What RUN follows (position loop on, see foc_seq_cfg.bw_pos_hz). */
@@ -1301,7 +1350,9 @@ struct foc_seq {
 	float pos;                /**< Measured position at the last step. */
 	float pos_ref;            /**< Position reference at the last step. */
 	float i_ff;               /**< Acceleration feedforward of the last step, A. */
-	float w_cmd;              /**< Speed setpoint to the speed PI at the last step, rad/s. */
+	struct foc_harm detent[FOC_HARM_MAX]; /**< Detent feedforward, see foc_seq_cfg. */
+	float i_det;                          /**< Detent feedforward of the last step, A. */
+	float w_cmd; /**< Speed setpoint to the speed PI at the last step, rad/s. */
 };
 
 /**
@@ -1340,6 +1391,14 @@ void foc_seq_set_speed(struct foc_seq *s, float w);
  * \return true if accepted.
  */
 bool foc_seq_set_position(struct foc_seq *s, float pos, float w);
+
+/**
+ * \brief Replace the detent feedforward table (see foc_seq_cfg.detent).
+ *
+ * Coefficients are clamped to +-i_max, non-finite ones and orders above
+ * 64 are dropped (n = 0).
+ */
+void foc_seq_set_detent(struct foc_seq *s, const struct foc_harm *h);
 
 /** \brief Whether foc_seq_set_position() is available. */
 FOC_INLINE bool foc_seq_has_position(const struct foc_seq *s)

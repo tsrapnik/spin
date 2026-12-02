@@ -1227,3 +1227,31 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   (control 3.93 / 4.04, estimate 1.55 / 1.58), as in the tuning run. Steps ±90°: overshoot 2.1 / 2.6 % (tuning run
   0 %), end 1.5 / 1.7° from the raw-encoder target (the estimate floor at that position, so the 1° band is never
   entered). Repeatability 5 × ±10 turns at 300 rpm: returns within 0.09° mech, trend −0.10°.
+
+#### P4.3 detent feedforward
+
+- 2026-12-02 (P4.3, IP): checked before designing; table in PLAN.md (IP). Position-indexed cogging compensation on
+  the current command is old prior art (EP0000530A1 1978, EP0564608A1 1993, Jahns & Soong 1996); US8058828 and
+  US9205556 (both-direction current differencing at encoder positions) lapsed. Active: US8541968 (paired compensation
+  trials with a closed-form amplitude) and US10333445 (ripple current turned into a voltage feedforward). So: identify
+  from i_q at constant speed, no trials; add to the current reference only.
+- Core: `struct foc_harm` (a cos nθ + b sin nθ), `foc_harm_eval()`, `foc_harm_fit` (textbook Fourier sums, exact over
+  whole periods), `foc_seq_cfg.detent[3]` / `foc_seq_set_detent()` (clamped to ±i_max, NaN and orders > 64 dropped),
+  applied in the position loop at the PLL angle half a step ahead, beside the acceleration feedforward (PI limits
+  shifted by the sum). Only the 2- and 4-per-period lines: the HF angle error (±6° el, position dependent) is ±144° of
+  phase at 24 per period, so the slot cogging cannot be indexed sensorlessly. Unit tests (`foc_harm` suite) and the
+  non-finite set.
+- Sim (`sim_position::test_detent_feedforward`): identified at 5 rpm both ways (two electrical periods each, mean):
+  n 2 b = −0.0513 A against the plant's −0.0505 A (1.6 %), a 0.0002; n 4 −0.0128 against −0.0114. Lag spread 1 rpm
+  1.23 → 1.03°, **30 rpm 2.33 → 0.25°**.
+- Bench (`zs detent <rpm>|off|show`, same procedure in the 1 kHz thread; 25 / 20 Hz, J 2.4e-5):
+  - at 5 rpm: n 2 **8.13 mNm** (0.0513 A; forward 7.20, reverse 9.06, same phase within 1°) — the Z1.1 encoder map
+    found 8.0 mNm by holding the current; n 4 2.79 mNm (map 1.8). At 15 rpm: 7.37 / 3.62 mNm.
+  - lag spread (control / estimate), ° mech, without → with (5 rpm fit): 1 rpm 2.55–2.58 → 2.28–2.49 (control
+    1.5–1.8 → 1.5–1.7); 30 rpm 3.70–3.86 → 2.96 (control 3.9–4.0 → 3.1–3.2). With the 15 rpm fit: 30 rpm 2.96–3.19,
+    1 rpm 2.43. Steps ±90°: 1.4 / 1.8 % overshoot; 2 × ±10 turns back within 0.09°.
+  - So the 2/4-per-period detent is identified right, but it is only a quarter of the 30 rpm loop error on the bench
+    (sim: nearly all). The remaining ≈ 3° control error comes from something the sim does not have. Candidates:
+    torque ripple at other electrical orders (1 per period from current-sense gain/offset, 6 per period from the EMF
+    harmonics and dead time), or the 24-per-period cogging the loop cannot follow at 132 Hz. Next: fit more orders
+    (1, 6, 24) from the bench i_q to see where the rest is.

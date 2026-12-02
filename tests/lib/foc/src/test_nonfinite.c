@@ -1224,4 +1224,47 @@ ZTEST(foc_nonfinite, test_seq_position)
 	}
 }
 
+/* Harmonics: bad angles, coefficients and samples, alone and together. */
+ZTEST(foc_nonfinite, test_harm)
+{
+	const unsigned int n[FOC_HARM_MAX] = {2U, 4U, 1U};
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		float x = bad[i];
+
+		for (int k = 0; k <= 3; k++) {
+			struct foc_harm h[FOC_HARM_MAX] = {{.n = 2U,
+							    .a = (k == 0 || k == 3) ? x : 0.1f,
+							    .b = (k == 1 || k == 3) ? x : 0.1f},
+							   {.n = 4U, .a = 0.05f},
+							   {.n = 1U, .b = 0.02f}};
+			float th = (k == 2 || k == 3) ? x : 0.5f;
+
+			zassert_true(isfinite(foc_harm_eval(h, th)), "x %e k %d", (double)x, k);
+
+			struct foc_harm_fit f;
+			struct foc_harm r[FOC_HARM_MAX];
+
+			foc_harm_fit_init(&f, n);
+			foc_harm_fit_add(&f, th, (k == 0 || k == 3) ? x : 0.3f);
+			foc_harm_fit_add(&f, 0.2f, 0.1f);
+			foc_harm_fit_get(&f, r);
+			for (unsigned int m = 0; m < FOC_HARM_MAX; m++) {
+				zassert_true(isfinite(r[m].a) && isfinite(r[m].b), "x %e k %d",
+					     (double)x, k);
+			}
+
+			struct foc_seq s;
+			struct foc_seq_cfg pc = seq_cfg_hfi();
+
+			pc.bw_pos_hz = 10.0f;
+			foc_seq_init(&s, &pc);
+			foc_seq_set_detent(&s, h);
+			seq_pos_drive(&s, (struct foc_status){.theta = th, .omega_f = 30.0f},
+				      "detent", (double)x);
+			zassert_true(isfinite(s.i_det), "x %e k %d", (double)x, k);
+		}
+	}
+}
+
 ZTEST_SUITE(foc_nonfinite, NULL, NULL, NULL, NULL, NULL);

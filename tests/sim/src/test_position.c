@@ -417,4 +417,76 @@ ZTEST(sim_position, test_parameter_errors)
 	}
 }
 
+/*
+ * Identify the detent at constant slow speed (both directions, two
+ * electrical periods each, after a run-in), fitting the commanded i_q
+ * against the PLL angle once per sequencer step; the mean of the two
+ * directions drops the friction (docs/PLAN.md, P4.3 and IP).
+ */
+static void identify_detent(struct pos_sim *ps, double rpm, struct foc_harm *h)
+{
+	const unsigned int orders[FOC_HARM_MAX] = {2U, 4U, 0U};
+	struct foc_harm r[2][FOC_HARM_MAX];
+	unsigned int per = (unsigned int)(2.0 * 60.0 / (rpm * (double)FIT1036_PP) / ps->d.p.ts);
+
+	for (int d = 0; d < 2; d++) {
+		struct foc_harm_fit f;
+
+		foc_harm_fit_init(&f, orders);
+		foc_seq_set_speed(&ps->d.s, (float)((d == 0 ? 1.0 : -1.0) * rpm * RPM));
+		run_for(ps, 0.3);
+		for (unsigned int k = 0; k < per; k++) {
+			cycle(ps);
+			if (ps->d.k % ps->d.div == 0U) {
+				foc_harm_fit_add(&f, ps->d.st.theta, ps->d.s.cmd.i_ref.q);
+			}
+		}
+		foc_harm_fit_get(&f, r[d]);
+	}
+	foc_seq_set_speed(&ps->d.s, 0.0f);
+	run_for(ps, 0.2);
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		h[k] = (struct foc_harm){.n = orders[k],
+					 .a = 0.5f * (r[0][k].a + r[1][k].a),
+					 .b = 0.5f * (r[0][k].b + r[1][k].b)};
+	}
+}
+
+/*
+ * Detent feedforward (P4.3): identified on the plant, then speed mode at 1
+ * and 30 rpm without and with it. The plant's 2- and 4-per-period lines
+ * are what it can take out (the 24-per-period cogging is not indexed).
+ */
+ZTEST(sim_position, test_detent_feedforward)
+{
+	const double kt = 1.5 * FIT1036_PP * (double)FIT1036_PSI;
+	struct pos_sim ps;
+	struct foc_harm h[FOC_HARM_MAX];
+
+	init(&ps);
+
+	double l1 = lag_spread(&ps, 1.0, 3.0);
+	double l30 = lag_spread(&ps, 30.0, 1.0);
+
+	foc_seq_set_speed(&ps.d.s, 0.0f);
+	run_for(&ps, 0.2);
+	identify_detent(&ps, 5.0, h);
+	/* The plant: T = t sin(n theta) (phase 0) needs i_q = -t / K_t sin(n theta). */
+	printf("detent fit: n 2: a %+.4f b %+.4f A (plant: b %+.4f), n 4: a %+.4f b %+.4f A "
+	       "(plant: b %+.4f)\n",
+	       (double)h[0].a, (double)h[0].b, -(double)FIT1036_DETENT2 / kt, (double)h[1].a,
+	       (double)h[1].b, -(double)FIT1036_DETENT4 / kt);
+	zassert_within((double)h[0].b, -(double)FIT1036_DETENT2 / kt,
+		       0.25 * (double)FIT1036_DETENT2 / kt, "n 2");
+	zassert_within((double)h[0].a, 0.0, 0.25 * (double)FIT1036_DETENT2 / kt, "n 2");
+	foc_seq_set_detent(&ps.d.s, h);
+
+	double f1 = lag_spread(&ps, 1.0, 3.0);
+	double f30 = lag_spread(&ps, 30.0, 1.0);
+
+	printf("detent feedforward: lag spread 1 rpm %.2f -> %.2f, 30 rpm %.2f -> %.2f deg mech\n",
+	       l1 / DEG, f1 / DEG, l30 / DEG, f30 / DEG);
+	zassert_true(f1 < l1 && f30 < l30, "no gain");
+}
+
 ZTEST_SUITE(sim_position, NULL, NULL, NULL, NULL, NULL);

@@ -21,6 +21,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
@@ -94,6 +95,9 @@ static bool pwm_on;
 static atomic_t active;
 
 static K_MUTEX_DEFINE(lock); /* seq and the API. */
+/* Detent identification (zs detent): the thread fits i_q against the PLL angle while set. */
+static atomic_t fit_on;
+static struct foc_harm_fit fit; /* thread only while fit_on */
 /* Torque test (zs inertia): the thread sends i_q = tq_ma instead of the sequencer's. */
 static atomic_t tq_on;
 static atomic_t tq_ma;
@@ -172,6 +176,10 @@ static void zs_thread(void *a, void *b, void *c)
 		k_mutex_lock(&lock, K_FOREVER);
 		status_read(&st);
 		struct foc_cmd c = *foc_seq_step(&seq, &st);
+
+		if (atomic_get(&fit_on) != 0 && c.state == FOC_STATE_RUN) {
+			foc_harm_fit_add(&fit, st.theta, c.i_ref.q);
+		}
 
 		if (atomic_get(&tq_on) != 0 && c.state == FOC_STATE_RUN) {
 			c.i_ref.d = 0.0f;
@@ -951,6 +959,96 @@ static int cmd_inertia(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
+static void print_harm(const struct shell *sh, const char *what, const struct foc_harm *h)
+{
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		if (h[k].n != 0U) {
+			float amp = sqrtf(h[k].a * h[k].a + h[k].b * h[k].b);
+
+			shell_print(sh, "%s n %u: a %+.4f b %+.4f A (%.4f A, %.2f mNm)", what,
+				    h[k].n, (double)h[k].a, (double)h[k].b, (double)amp,
+				    (double)(1e3f * 1.5f * (float)FIT1036_PP * FIT1036_PSI * amp));
+		}
+	}
+}
+
+/*
+ * zs detent <rpm> | off | show: identify the detent feedforward at constant
+ * slow speed (P4.3): each direction two electrical periods after 0.3 s of
+ * run-in, the commanded i_q fitted against the PLL angle once per step
+ * (orders 2 and 4), the mean of both directions (friction drops out). The
+ * result is applied at once and kept for later starts. Without
+ * identification trials (docs/PLAN.md, IP).
+ */
+static int cmd_detent(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+
+	static const unsigned int orders[FOC_HARM_MAX] = {2U, 4U, 0U};
+	struct foc_harm r[2][FOC_HARM_MAX];
+	struct foc_harm h[FOC_HARM_MAX];
+
+	if (strcmp(argv[1], "show") == 0) {
+		print_harm(sh, "detent", seq_cfg.detent);
+		return 0;
+	}
+	if (strcmp(argv[1], "off") == 0) {
+		memset(seq_cfg.detent, 0, sizeof(seq_cfg.detent));
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_set_detent(&seq, seq_cfg.detent);
+		k_mutex_unlock(&lock);
+		shell_print(sh, "detent feedforward off");
+		return 0;
+	}
+
+	float rpm = fabsf(strtof(argv[1], NULL));
+
+	if (!running() || !(rpm >= 0.5f && rpm <= 60.0f)) {
+		shell_error(sh, "running ('zs start'), 0.5 <= rpm <= 60");
+		return -EINVAL;
+	}
+	/* Identify without feedforward. */
+	memset(h, 0, sizeof(h));
+	k_mutex_lock(&lock, K_FOREVER);
+	foc_seq_set_detent(&seq, h);
+	k_mutex_unlock(&lock);
+
+	int ms = (int)(2.0f * 60000.0f / (rpm * (float)FIT1036_PP));
+
+	for (int d = 0; d < 2; d++) {
+		(void)zs_set_speed(d == 0 ? rpm : -rpm);
+		k_msleep(300);
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_harm_fit_init(&fit, orders);
+		k_mutex_unlock(&lock);
+		atomic_set(&fit_on, 1);
+		k_msleep(ms);
+		atomic_set(&fit_on, 0);
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_harm_fit_get(&fit, r[d]);
+		k_mutex_unlock(&lock);
+		if (!running()) {
+			shell_error(sh, "drive stopped");
+			return -EIO;
+		}
+	}
+	(void)zs_set_speed(0.0f);
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		h[k] = (struct foc_harm){.n = orders[k],
+					 .a = 0.5f * (r[0][k].a + r[1][k].a),
+					 .b = 0.5f * (r[0][k].b + r[1][k].b)};
+	}
+	print_harm(sh, "forward", r[0]);
+	print_harm(sh, "reverse", r[1]);
+	print_harm(sh, "detent", h);
+	memcpy(seq_cfg.detent, h, sizeof(h));
+	k_mutex_lock(&lock, K_FOREVER);
+	foc_seq_set_detent(&seq, h);
+	k_mutex_unlock(&lock);
+	shell_print(sh, "zs detent: applied (%d ms per direction)", ms);
+	return 0;
+}
+
 /*
  * zs gains [speed Hz [pos Hz [J nano-kg-m^2]]]: loop gains and the inertia they
  * are computed from, for the next start (pos 0: the v2 speed loop).
@@ -987,6 +1085,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 	SHELL_CMD_ARG(slow, NULL, "Low speed, lag spread: slow <rpm> <s>", cmd_slow, 3, 0),
 	SHELL_CMD_ARG(inertia, NULL, "Torque step, J from w^2 vs angle: inertia <mA> <deg>",
 		      cmd_inertia, 3, 0),
+	SHELL_CMD_ARG(detent, NULL, "Detent feedforward: detent <rpm> (identify, apply) | off | show",
+		      cmd_detent, 2, 0),
 	SHELL_CMD_ARG(gains, NULL,
 		      "Loop gains for the next start: gains [speed Hz [pos Hz [J nano-kg-m^2]]]",
 		      cmd_gains, 1, 3),

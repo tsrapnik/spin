@@ -45,6 +45,19 @@ void foc_seq_init(struct foc_seq *s, const struct foc_seq_cfg *cfg)
 	s->k_ff = nonneg(nonneg(cfg->j) / kt);
 	s->mode = FOC_SEQ_SPEED;
 	s->w_move = s->w_max;
+	foc_seq_set_detent(s, cfg->detent);
+}
+
+void foc_seq_set_detent(struct foc_seq *s, const struct foc_harm *h)
+{
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		bool ok = h[k].n > 0U && h[k].n <= 64U && isfinite(h[k].a) && isfinite(h[k].b);
+
+		s->detent[k] = ok ? (struct foc_harm){.n = h[k].n,
+						      .a = foc_clampf(h[k].a, -s->i_max, s->i_max),
+						      .b = foc_clampf(h[k].b, -s->i_max, s->i_max)}
+				  : (struct foc_harm){0};
+	}
 }
 
 /*
@@ -185,9 +198,18 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 	s->w_meas = (ts > 0.0f) ? foc_sanitizef(foc_pos_sub(fb, s->fb_prev) / (pp * ts), FLT_MAX)
 				: 0.0f;
 	s->fb_prev = fb;
+	/*
+	 * Detent feedforward at the angle half a step ahead (the command acts
+	 * over the coming step), added to the current reference only: the
+	 * current loop stays closed (docs/PLAN.md, IP).
+	 */
+	s->i_det = foc_sanitizef(foc_harm_eval(s->detent, fb.theta + pp * s->w_meas * 0.5f * ts),
+				 s->i_max);
+
+	float i_add = foc_clampf(s->i_ff + s->i_det, -s->i_max, s->i_max);
+
 	c->i_ref.q = foc_clampf(
-		foc_pi_step(&s->speed, v - s->w_meas, -s->i_max - s->i_ff, s->i_max - s->i_ff) +
-			s->i_ff,
+		foc_pi_step(&s->speed, v - s->w_meas, -s->i_max - i_add, s->i_max - i_add) + i_add,
 		-s->i_max, s->i_max);
 	s->pos = foc_sanitizef(foc_pos_sub(fb, s->origin) / pp, FLT_MAX);
 	s->pos_ref = foc_sanitizef(foc_pos_sub(s->ref, s->origin) / pp, FLT_MAX);
