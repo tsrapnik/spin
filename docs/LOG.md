@@ -1619,6 +1619,23 @@ to the board ground gives that charge a return path outside the shunts, so i_a +
   unmistakable (800 mA current limit within 1 s); a double-twist gesture was considered and not done (user).
 - **Status:** neither touch method is in use; demos are switched by the B1 button only. `demo log` stays as a
   diagnostic. motor_demo's main stack is now 2 KB (1 KB overflowed with the recorder inlined into main()).
+- **Triple twist (motor_demo, `src/twist.c`):** a first rule (each twist ≥ 12° out and back within 4°, 60–700 ms,
+  ≤ 0.8 s apart) caught none of 9 bench gestures: real twists are fast swings of 30–100°, ≈ 0.25 s each, coming
+  back only to 13–25° between them (knob: sometimes into the next detent), the whole gesture ≈ 1 s. Rule now: a
+  swing leaves the gesture's start by > 25° and ends back within max(40 % of its peak, 12°); a swing > 0.6 s or a
+  gesture > 1.5 s restarts; the third swing triggers. Recorded sessions (4 × 40 s, apps 2, 4, 5, 1, `demo log`
+  with position): 9 of 9 gestures, no trigger during a 2 s hold, knob play through detents, spinning / stopping /
+  rocking in zero friction, pot-driven spinning and grabbing the spinning rotor (offline replay of the C code
+  equals the Python model). Works in all five apps; B1 stays.
+- **Triple twist, stricter (false positives on the bench when letting the rotor snap back):** real gestures start
+  from rest, all three swings in the same direction (+50/+38/+47° …), 0.11–0.5 s each, swing starts 0.26–0.34 s
+  apart (gesture 0.6–0.7 s). Rule now: rotor still (within 5° of where it stopped) ≥ 0.5 s before; swings on one
+  side only (out > 25° on the other side ends the gesture); each next swing rises 25° above the lowest point since
+  the last (a rotor stopping at 30° after an 87° swing counted twice before); swing 80–600 ms; swing starts ≤ 0.5 s
+  apart and within 1.0 s. Snap-back sessions (2 × 60 s, position and knob, many push-and-release of all kinds):
+  no trigger; three same-direction knob flicks 0.56–0.73 s apart triggered with the 1.5 s window, not with the
+  rhythm limit. All recordings replayed: 9 of 10 gestures from rest (the miss: a third swing of only 27°), the
+  grab of a spinning rotor no longer counts.
 
 ## Follow-up: position-loop noise
 

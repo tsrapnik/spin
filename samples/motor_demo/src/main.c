@@ -23,6 +23,7 @@
 
 #include "demos.h"
 #include "sound.h"
+#include "twist.h"
 
 #define MOTOR_NODE DT_NODELABEL(motor0)
 #define PS_NODE    DT_PHANDLE(MOTOR_NODE, power_stage)
@@ -114,6 +115,7 @@ static atomic_t kick_end;
 static struct demo d;
 static struct demo_cmd last_cmd;
 static float pot;
+static struct twist tw;
 
 /*
  * Knock recording ("demo log"): per LOG_MS the loop stores min / mean / max
@@ -127,7 +129,9 @@ struct log_rec {
 	int16_t iq_min, iq, iq_max; /* 0.1 mA */
 	int16_t w_min, w, w_max;    /* 0.01 rad/s */
 	int16_t tq;                 /* torque command, uNm (torque modes) */
+	int32_t pos;                /* position, mrad */
 	uint8_t app;
+	uint8_t twist; /* A triple twist was detected in this record. */
 };
 static struct log_rec log_ring[LOG_N];
 static atomic_t log_head; /* Records written (loop). */
@@ -139,11 +143,13 @@ static int16_t sat16(float x)
 }
 
 /* One loop period into the record being built; stores it every LOG_MS. */
-static __noinline void log_step(uint32_t now, const struct motor_status *st, enum demo_app app)
+static __noinline void log_step(uint32_t now, const struct motor_status *st, enum demo_app app,
+				bool twist)
 {
 	static struct {
 		int n;
-		float iq_s, iq_lo, iq_hi, w_s, w_lo, w_hi, tq_s;
+		float iq_s, iq_lo, iq_hi, w_s, w_lo, w_hi, tq_s, pos_s;
+		bool twist;
 	} a;
 	float iq = st->i.q;
 	float w = st->position_speed;
@@ -155,8 +161,11 @@ static __noinline void log_step(uint32_t now, const struct motor_status *st, enu
 	if (a.n == 0) {
 		a.iq_lo = a.iq_hi = iq;
 		a.w_lo = a.w_hi = w;
-		a.iq_s = a.w_s = a.tq_s = 0.0f;
+		a.iq_s = a.w_s = a.tq_s = a.pos_s = 0.0f;
+		a.twist = false;
 	}
+	a.pos_s += st->position_loop ? st->position : 0.0f;
+	a.twist |= twist;
 	a.n++;
 	a.iq_s += iq;
 	a.iq_lo = fminf(a.iq_lo, iq);
@@ -181,7 +190,9 @@ static __noinline void log_step(uint32_t now, const struct motor_status *st, enu
 	r->w = sat16(a.w_s / n * 100.0f);
 	r->w_max = sat16(a.w_hi * 100.0f);
 	r->tq = sat16(a.tq_s / n * 1e6f);
+	r->pos = lrintf(a.pos_s / n * 1e3f);
 	r->app = (uint8_t)app;
+	r->twist = a.twist ? 1U : 0U;
 	atomic_set(&log_head, h + 1);
 	a.n = 0;
 }
@@ -316,6 +327,97 @@ static void start_motor(void)
 	}
 }
 
+#if defined(CONFIG_PMSM_POWER_STAGE_SIM)
+/*
+ * The gesture against scripted rotor motions (1 ms steps, rad mechanical):
+ * swings of 50 deg out and back over 200 ms, starting 300 ms apart (bench).
+ */
+static int twist_run(int count, float out_deg, float t_twist, float t_gap, float hold_s)
+{
+	struct twist w = {0};
+	int hits = 0;
+	float a = out_deg * (3.14159265f / 180.0f);
+
+	for (int k = 0; k < 1000; k++) {
+		hits += twist_step(&w, 0.0f, 0.001f) ? 1 : 0;
+	}
+	for (int n = 0; n < count; n++) {
+		int nt = (int)(t_twist * 1000.0f);
+
+		for (int k = 0; k < nt; k++) {
+			/* Out and back as a half sine, held at the top for hold_s. */
+			float x = a * sinf(3.14159265f * (float)k / (float)nt);
+
+			hits += twist_step(&w, x, 0.001f) ? 1 : 0;
+			if (k == nt / 2) {
+				for (int j = 0; j < (int)(hold_s * 1000.0f); j++) {
+					hits += twist_step(&w, a, 0.001f) ? 1 : 0;
+				}
+			}
+		}
+		for (int k = 0; k < (int)(t_gap * 1000.0f); k++) {
+			hits += twist_step(&w, 0.0f, 0.001f) ? 1 : 0;
+		}
+	}
+	for (int k = 0; k < 1000; k++) {
+		hits += twist_step(&w, 0.0f, 0.001f) ? 1 : 0;
+	}
+	return hits;
+}
+
+static void twist_self_check(void)
+{
+	struct twist w = {0};
+	int spin = 0, turn = 0;
+
+	/* Spinning at 300 rpm, and one slow 90 deg turn to a new rest. */
+	for (int k = 0; k < 3000; k++) {
+		spin += twist_step(&w, 31.4f * 0.001f * (float)k, 0.001f) ? 1 : 0;
+	}
+	twist_reset(&w);
+	for (int k = 0; k < 3000; k++) {
+		float x = (k < 1000) ? 1.5708f * (float)k / 1000.0f : 1.5708f;
+
+		turn += twist_step(&w, x, 0.001f) ? 1 : 0;
+	}
+
+	/*
+	 * A snap-back: pushed 60 deg for 0.4 s, released, rings out at 8 Hz
+	 * with a 0.15 s decay.
+	 */
+	int snap = 0;
+
+	twist_reset(&w);
+	for (int k = 0; k < 3000; k++) {
+		float x = 0.0f;
+
+		if (k >= 1000 && k < 1400) {
+			x = 1.047f * fminf((float)(k - 1000) / 100.0f, 1.0f);
+		} else if (k >= 1400) {
+			float tt = (float)(k - 1400) * 0.001f;
+
+			x = 1.047f * expf(-tt / 0.15f) * cosf(6.2832f * 8.0f * tt);
+		}
+		snap += twist_step(&w, x, 0.001f) ? 1 : 0;
+	}
+
+	int triple = twist_run(3, 50.0f, 0.2f, 0.1f, 0.0f);
+	int six = twist_run(6, 50.0f, 0.2f, 0.1f, 0.0f);
+	int dbl = twist_run(2, 50.0f, 0.2f, 0.1f, 0.0f);
+	int small = twist_run(3, 15.0f, 0.2f, 0.1f, 0.0f);
+	/* Snap-backs in a row on the bench: 0.56-0.73 s apart. */
+	int slow_gap = twist_run(3, 50.0f, 0.2f, 0.45f, 0.0f);
+	int held = twist_run(3, 50.0f, 0.2f, 0.1f, 1.0f);
+	/* Six in a row: one gesture; the next needs the rotor at rest first. */
+	bool ok = triple == 1 && six == 1 && dbl == 0 && small == 0 && slow_gap == 0 && held == 0 &&
+		  spin == 0 && turn == 0 && snap == 0;
+
+	printk("twist self-check: %s (triple %d, six %d, double %d, small %d, slow %d, held %d, "
+	       "spin %d, turn %d, snap-back %d)\n",
+	       ok ? "ok" : "FAILED", triple, six, dbl, small, slow_gap, held, spin, turn, snap);
+}
+#endif
+
 int main(void)
 {
 	if (!device_is_ready(motor)) {
@@ -350,7 +452,11 @@ int main(void)
 	int64_t t_prev = k_uptime_ticks();
 
 	demo_init(&d, &cfg);
-	printk("motor demo ready: button or 'demo next' cycles, app 1: %s\n", demo_name(app));
+#if defined(CONFIG_PMSM_POWER_STAGE_SIM)
+	twist_self_check();
+#endif
+	printk("motor demo ready: button, triple twist or 'demo next' cycles, app 1: %s\n",
+	       demo_name(app));
 	play_sound(app);
 	start_motor();
 
@@ -367,9 +473,22 @@ int main(void)
 		t_prev = ticks;
 		pot += fminf(dt / POT_TAU_S, 1.0f) * (pot_read() - pot);
 		(void)motor_get_status(motor, &st);
-		log_step((uint32_t)now, &st, app);
+
+		bool twist = false;
 
 		if (button_pressed(now)) {
+			next = true;
+		}
+		/* Triple twist = the button, where the closed loop gives a position. */
+		if (st.state == FOC_STATE_RUN && st.position_loop) {
+			twist = twist_step(&tw, st.position, dt);
+		} else {
+			twist_reset(&tw);
+		}
+		log_step((uint32_t)now, &st, app, twist);
+		/* While "demo log" records, a twist is only marked there. */
+		if (twist && atomic_get(&log_on) == 0) {
+			printk("triple twist\n");
 			next = true;
 		}
 		if (st.state == FOC_STATE_FAULT) {
@@ -547,7 +666,9 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 
 /*
  * demo log <s>: print the knock records for s seconds, CSV
- * "k,t_ms,app,iq_min,iq,iq_max (mA),w_min,w,w_max (rad/s),torque cmd (mNm)".
+ * "k,t_ms,app,iq_min,iq,iq_max (mA),w_min,w,w_max (rad/s),torque cmd (mNm),
+ * position (rad),twist". A triple twist while recording is only marked, it
+ * does not switch.
  */
 static int cmd_log(const struct shell *sh, size_t argc, char **argv)
 {
@@ -574,11 +695,11 @@ static int cmd_log(const struct shell *sh, size_t argc, char **argv)
 		for (; tail < h; tail++) {
 			const struct log_rec *r = &log_ring[tail % LOG_N];
 
-			shell_print(sh, "k,%u,%u,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.3f", r->t,
+			shell_print(sh, "k,%u,%u,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.3f,%.3f,%u", r->t,
 				    r->app + 1U, (double)r->iq_min * 0.1, (double)r->iq * 0.1,
 				    (double)r->iq_max * 0.1, (double)r->w_min * 0.01,
 				    (double)r->w * 0.01, (double)r->w_max * 0.01,
-				    (double)r->tq * 1e-3);
+				    (double)r->tq * 1e-3, (double)r->pos * 1e-3, r->twist);
 		}
 		k_msleep(20);
 	}

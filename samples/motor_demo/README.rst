@@ -4,8 +4,13 @@ Motor demos
 ###########
 
 Five small applications on the sensorless motor (``zero-speed = "hfi"``,
-so the rotor is controlled down to standstill). The user button (B1)
-cycles through them; the IHM16M1 speed trimmer R17 drives each one. The
+so the rotor is controlled down to standstill). The user button (B1) or a
+**triple twist** of the rotor cycles through them: from rest (0.5 s still),
+three quick swings by hand in the same direction, each at least 25° out and
+part of the way back, about 0.3 s apart (``src/twist.c``; it works in every
+application). A hold, a turn, a snap-back (it overshoots to the other side)
+or snap-backs in a slower rhythm do not count. The IHM16M1 speed trimmer R17 drives each
+application. The
 green LED blinks the number of the running application every 2.5 s.
 
 #. **Speed**: pot centre is 0 rpm (a small dead band holds position), right
