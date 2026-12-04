@@ -1033,7 +1033,7 @@ static const size_t seq_fields[] = {
 	offsetof(struct foc_seq_cfg, w_max),      offsetof(struct foc_seq_cfg, t_lock),
 	offsetof(struct foc_seq_cfg, i_pol),      offsetof(struct foc_seq_cfg, t_pol_ramp),
 	offsetof(struct foc_seq_cfg, t_pol_meas), offsetof(struct foc_seq_cfg, bw_pos_hz),
-	offsetof(struct foc_seq_cfg, lag),
+	offsetof(struct foc_seq_cfg, lag),        offsetof(struct foc_seq_cfg, bw_wfb_hz),
 };
 
 /* Zero-speed start: HF_LOCK 20 ms, POLARITY 4 x 10 ms. */
@@ -1157,7 +1157,8 @@ static bool seq_pos_ok(const struct foc_seq *s)
 	       isfinite(s->pos) && isfinite(s->pos_ref) && isfinite(s->w_cmd) &&
 	       isfinite(s->i_ff) && in_range(s->ref.theta, -FOC_PI_F, FOC_PI_F) &&
 	       in_range(s->origin.theta, -FOC_PI_F, FOC_PI_F) && isfinite(s->pos_target) &&
-	       isfinite(s->w_move) && in_range(s->iq_target, -s->i_max, s->i_max);
+	       isfinite(s->w_move) && in_range(s->iq_target, -s->i_max, s->i_max) &&
+	       isfinite(s->w_fb) && s->a_wfb > 0.0f && s->a_wfb <= 1.0f;
 }
 
 /* RUN with the position loop: n steps on status st, both modes. */
@@ -1189,6 +1190,7 @@ ZTEST(foc_nonfinite, test_seq_position)
 
 	pc.bw_pos_hz = 10.0f;
 	pc.lag = 0.5f;
+	pc.bw_wfb_hz = 70.0f;
 	for (size_t i = 0; i < N_BAD; i++) {
 		float x = bad[i];
 		struct foc_seq s;
@@ -1213,6 +1215,23 @@ ZTEST(foc_nonfinite, test_seq_position)
 			zassert_true(seq_pos_ok(&s) && in_range(s.w_move, 0.0f, pc.w_max),
 				     "set_position x %e k %d", (double)x, k);
 			seq_pos_drive(&s, (struct foc_status){.theta = 1.0f}, "set_position",
+				      (double)x);
+		}
+		for (int k = 0; k <= 2; k++) {
+			if (k == 0) {
+				foc_seq_init(&s, &pc);
+				foc_seq_set_speed_filter(&s, x);
+				zassert_true(seq_pos_ok(&s), "set_speed_filter x %e", (double)x);
+				seq_pos_drive(&s, (struct foc_status){.theta = 1.0f},
+					      "set_speed_filter", (double)x);
+			}
+			foc_seq_init(&s, &pc);
+			foc_seq_set_gains(&s, (k == 0 || k == 2) ? x : 20.0f,
+					  (k == 1 || k == 2) ? x : 15.0f);
+			zassert_true(isfinite(s.speed.kp) && isfinite(s.speed.ki_ts) &&
+					     isfinite(s.k_pos),
+				     "set_gains x %e k %d", (double)x, k);
+			seq_pos_drive(&s, (struct foc_status){.theta = 1.0f}, "set_gains",
 				      (double)x);
 		}
 		foc_seq_init(&s, &pc);

@@ -197,6 +197,69 @@ static int cmd_pos(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
+/* Parse a whole number of Hz in [0, max]. */
+static int parse_hz(const struct shell *sh, const char *arg, long max, float *hz)
+{
+	int err = 0;
+	long v = shell_strtol(arg, 10, &err);
+
+	if (err != 0 || v < 0 || v > max) {
+		shell_error(sh, "%s: not a frequency in Hz (0..%ld)", arg, max);
+		return -EINVAL;
+	}
+	*hz = (float)v;
+	return 0;
+}
+
+/* filter <hz> [device]: the position loop's speed-feedback low-pass, 0 = off. */
+static int cmd_filter(const struct shell *sh, size_t argc, char **argv)
+{
+	float hz;
+
+	if (parse_hz(sh, argv[1], 100000, &hz) != 0) {
+		return -EINVAL;
+	}
+
+	const struct device *dev = get_motor(sh, argc > 2 ? argv[2] : NULL);
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+
+	int ret = motor_set_speed_filter(dev, hz);
+
+	if (ret == -ENOTSUP) {
+		shell_error(sh, "%s: no position loop (needs zero-speed = \"hfi\")", dev->name);
+	} else if (ret != 0) {
+		shell_error(sh, "%s: set filter failed (%d)", dev->name, ret);
+	}
+	return ret;
+}
+
+/* gains <speed-hz> <position-hz> [device]: loop bandwidths, position 0 = 0.8 * speed. */
+static int cmd_gains(const struct shell *sh, size_t argc, char **argv)
+{
+	float speed, pos;
+
+	if (parse_hz(sh, argv[1], 1000, &speed) != 0 || parse_hz(sh, argv[2], 1000, &pos) != 0) {
+		return -EINVAL;
+	}
+
+	const struct device *dev = get_motor(sh, argc > 3 ? argv[3] : NULL);
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+
+	int ret = motor_set_gains(dev, speed, pos);
+
+	if (ret != 0) {
+		shell_error(sh, "%s: set gains failed (%d): speed > 0, position <= speed",
+			    dev->name, ret);
+	}
+	return ret;
+}
+
 static const char *state_name(enum foc_state s)
 {
 	switch (s) {
@@ -220,12 +283,12 @@ static const char *state_name(enum foc_state s)
 }
 
 /*
- * \p x with \p decimals (0..3) decimals into \p buf, without float printf
+ * \p x with \p decimals (0..4) decimals into \p buf, without float printf
  * support; "nan"/"inf" when out of range (i and vbus are raw measurements).
  */
 static const char *fmt(char *buf, size_t size, float x, unsigned int decimals)
 {
-	static const int32_t scale[] = {1, 10, 100, 1000};
+	static const int32_t scale[] = {1, 10, 100, 1000, 10000};
 	float y = x * (float)scale[decimals];
 
 	if (isnan(x)) {
@@ -381,6 +444,11 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_motor,
 		      "Change the target speed: speed <rpm> [device]", cmd_speed, 2, 1),
 	SHELL_CMD_ARG(pos, NULL,
 		      "Move to a position: pos <deg> [rpm] [device]", cmd_pos, 2, 2),
+	SHELL_CMD_ARG(filter, NULL,
+		      "Speed-feedback low-pass: filter <hz> (0 = off) [device]", cmd_filter, 2, 1),
+	SHELL_CMD_ARG(gains, NULL,
+		      "Loop bandwidths: gains <speed-hz> <position-hz> [device] (0 = 0.8 speed)",
+		      cmd_gains, 3, 1),
 	SHELL_CMD_ARG(status, &dsub_motor_name,
 		      "Show state, speed, currents: status [device]", cmd_status, 1, 1),
 	IF_ENABLED(CONFIG_PMSM_MOTOR_TRACE, (

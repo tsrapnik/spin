@@ -101,7 +101,11 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - **Why the bench tolerates far less speed-loop gain than the sim** (LOG.md, P4.2 inertia): the sim stays stable up to
   ≈ 150 Hz, the bench gets loud from ≈ 30 Hz with the measured inertia. Find the missing delay or noise in the sim
   (HF angle noise through the 1 ms speed difference, PLL dynamics, the current limit, the real current loop) so the
-  sim predicts the bench before tuning further; then reconsider the default gains (now 25 / 20 Hz)
+  sim predicts the bench before tuning further; then reconsider the default gains (now 25 / 20 Hz). Since
+  2026-12-04 the speed feedback is low-passed (70 Hz) and the injection is 4.5 V, which cut the i_q noise at hold
+  5× (LOG.md, hold hiss): retry higher speed bandwidths with them. Open: the 60–95 Hz hold oscillation seen with
+  zero mean torque (frequency moves with the filter, so loop phase, not a fixed resonance; LOG.md, hold
+  oscillation and notch)
 - **Detent feedforward in the device**: today only `samples/hfi_bench` (`zs detent`) identifies and applies it. A DT
   property (orders and coefficients, or a commissioning call `motor_identify_detent()`) and persistence (settings)
   would make it usable in applications; re-identify after mechanical changes. Mind the IP rules (PLAN/DESIGN, v3)

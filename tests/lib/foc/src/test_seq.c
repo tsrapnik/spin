@@ -485,6 +485,63 @@ ZTEST(foc_seq, test_position_speed_feedback)
 	}
 }
 
+/*
+ * Speed-feedback low-pass: first order at bw_wfb_hz on the angle
+ * difference (w_meas stays the raw mean); changing or turning it off at
+ * run time keeps the state.
+ */
+ZTEST(foc_seq, test_position_speed_filter)
+{
+	struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+	struct foc_status st = at(origin0, 0.0f, 0.0f);
+	float x = 0.0f;
+
+	c.bw_wfb_hz = 70.0f;
+
+	const float a = 1.0f - expf(-FOC_2PI_F * c.bw_wfb_hz * c.ts);
+	float y = 0.0f;
+
+	enter_run(&s, &c);
+	(void)foc_seq_step(&s, &st);
+	zassert_within(s.a_wfb, a, 1e-6f);
+	for (int k = 0; k < 20; k++) {
+		x += 7.5f * c.ts;
+		st = at(origin0, x, 0.0f);
+		(void)foc_seq_step(&s, &st);
+		y += a * (7.5f - y);
+		zassert_within(s.w_meas, 7.5f, 1e-3f, "k %d", k);
+		zassert_within(s.w_fb, y, 1e-3f, "k %d: %f vs %f", k, (double)s.w_fb, (double)y);
+	}
+	/* Off: the feedback is the raw difference again from the next step. */
+	foc_seq_set_speed_filter(&s, 0.0f);
+	zassert_equal(s.a_wfb, 1.0f);
+	x += 3.0f * c.ts;
+	st = at(origin0, x, 0.0f);
+	(void)foc_seq_step(&s, &st);
+	zassert_within(s.w_fb, 3.0f, 1e-3f, "%f", (double)s.w_fb);
+	/* No filter by default. */
+	foc_seq_init(&s, &(struct foc_seq_cfg){.ts = c.ts});
+	zassert_equal(s.a_wfb, 1.0f);
+}
+
+/* Run-time gains: speed PI from J / K_t (integrator kept), position gain. */
+ZTEST(foc_seq, test_set_gains)
+{
+	const struct foc_seq_cfg c = cfg_pos();
+	struct foc_seq s;
+	float kt = foc_torque_constant(c.psi, c.pole_pairs);
+	struct foc_pi_gains g = foc_gains_speed(c.j, kt, 20.0f);
+
+	enter_run(&s, &c);
+	s.speed.integ = 0.123f;
+	foc_seq_set_gains(&s, 20.0f, 15.0f);
+	zassert_within(s.speed.kp, g.kp, 1e-6f * g.kp);
+	zassert_within(s.speed.ki_ts, g.ki * c.ts, 1e-6f * g.ki * c.ts);
+	zassert_equal(s.speed.integ, 0.123f);
+	zassert_within(s.k_pos, FOC_2PI_F * 15.0f, 1e-4f);
+}
+
 /* Acceleration feedforward J a / K_t while the profile accelerates. */
 ZTEST(foc_seq, test_position_feedforward)
 {

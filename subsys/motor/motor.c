@@ -314,6 +314,38 @@ int motor_set_torque(const struct device *dev, float torque)
 	return ret;
 }
 
+int motor_set_speed_filter(const struct device *dev, float hz)
+{
+	struct motor_data *d = dev->data;
+	int ret = 0;
+
+	if (!(hz >= 0.0f && hz <= FLT_MAX)) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&d->lock, K_FOREVER);
+	if (!foc_seq_has_position(&d->seq)) {
+		ret = -ENOTSUP;
+	} else {
+		foc_seq_set_speed_filter(&d->seq, hz);
+	}
+	k_mutex_unlock(&d->lock);
+	return ret;
+}
+
+int motor_set_gains(const struct device *dev, float speed_hz, float position_hz)
+{
+	struct motor_data *d = dev->data;
+
+	if (!(speed_hz > 0.0f && speed_hz <= 1000.0f && position_hz >= 0.0f &&
+	      position_hz <= speed_hz)) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&d->lock, K_FOREVER);
+	foc_seq_set_gains(&d->seq, speed_hz, (position_hz > 0.0f) ? position_hz : 0.8f * speed_hz);
+	k_mutex_unlock(&d->lock);
+	return 0;
+}
+
 int motor_get_status(const struct device *dev, struct motor_status *st)
 {
 	struct motor_data *d = dev->data;
@@ -552,6 +584,7 @@ static int motor_init(const struct device *dev)
 				.t_pol_ramp = DT_INST_PROP(n, polarity_ramp_ms) * 1e-3f,           \
 				.t_pol_meas = DT_INST_PROP(n, polarity_window_ms) * 1e-3f,         \
 				.bw_pos_hz = POS_BW_HZ(n),                                         \
+				.bw_wfb_hz = DT_INST_PROP(n, position_speed_filter_hz),            \
 				.lag = DT_INST_PROP(n, speed_mode_lag_degrees) *                   \
 				       (FOC_PI_F / 180.0f),                                        \
 			},                                                                         \

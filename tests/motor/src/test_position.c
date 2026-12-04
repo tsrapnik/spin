@@ -177,6 +177,37 @@ ZTEST(motor_position, test_shell)
 	zassert_not_null(strstr(out, "), speed mode"), "%s", out);
 }
 
+/* Filter and gains at run time: argument checks; moves still land with them changed. */
+ZTEST(motor_position, test_filter_and_gains)
+{
+	zassert_ok(motor_set_speed_filter(motor, 50.0f), "stopped");
+	zassert_equal(motor_set_speed_filter(motor, -1.0f), -EINVAL);
+	zassert_equal(motor_set_speed_filter(motor, NAN), -EINVAL);
+	zassert_equal(motor_set_speed_filter(motor, INFINITY), -EINVAL);
+	zassert_equal(motor_set_gains(motor, 0.0f, 0.0f), -EINVAL);
+	zassert_equal(motor_set_gains(motor, 20.0f, 25.0f), -EINVAL, "position above speed");
+	zassert_equal(motor_set_gains(motor, INFINITY, 0.0f), -EINVAL);
+
+	(void)start_hold();
+	zassert_ok(run("motor gains 18 15"));
+	zassert_ok(run("motor filter 70"));
+	zassert_ok(motor_set_position(motor, 1.0f, 0.0f));
+	k_msleep(400);
+	zassert_within((double)status().position, 1.0, 1.0 * DEG);
+	zassert_ok(run("motor filter 0 motor"));
+	zassert_ok(run("motor gains 25 0"));
+	zassert_ok(motor_set_position(motor, 0.0f, 0.0f));
+	k_msleep(400);
+	zassert_within((double)status().position, 0.0, 1.0 * DEG);
+	zassert_not_ok(run("motor filter -5"));
+	zassert_not_ok(run("motor gains 25"));
+	zassert_not_ok(run("motor gains fast 10"));
+	zassert_not_ok(run("motor gains 25 10 nomotor"));
+	/* Back to the overlay's values for the other tests. */
+	zassert_ok(motor_set_speed_filter(motor, 0.0f));
+	zassert_ok(motor_set_gains(motor, 25.0f, 0.0f));
+}
+
 /* Torque mode: the rotor turns freely under torque and load, then back to holding. */
 ZTEST(motor_position, test_torque_mode)
 {
@@ -218,6 +249,9 @@ ZTEST(motor_position, test_not_supported)
 {
 	zassert_equal(motor_set_position(motor, 1.0f, 0.0f), -ENOTSUP);
 	zassert_equal(motor_set_torque(motor, 0.0f), -ENOTSUP);
+	zassert_equal(motor_set_speed_filter(motor, 70.0f), -ENOTSUP);
+	zassert_not_ok(run("motor filter 70"));
+	zassert_not_null(strstr(out, "no position loop"), "%s", out);
 	zassert_false(status().position_loop);
 	zassert_not_ok(run("motor pos 90"));
 	zassert_not_null(strstr(out, "no position loop"), "%s", out);

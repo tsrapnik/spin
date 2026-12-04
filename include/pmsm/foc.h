@@ -1308,6 +1308,14 @@ struct foc_seq_cfg {
 	float bw_pos_hz; /**< Position-loop gain K / 2 pi, Hz; 0: off. */
 	float lag;       /**< Speed mode: largest position error, rad mechanical. */
 	/**
+	 * First-order low-pass on the speed feedback of the position loop (the
+	 * angle difference over each step), Hz; 0: off. The difference turns
+	 * the HF angle noise into broadband i_q noise (150..400 Hz, audible
+	 * hiss) through the speed-PI gain; the filter trades it for lag at the
+	 * speed-loop crossover (LOG.md, position speed filter).
+	 */
+	float bw_wfb_hz;
+	/**
 	 * Detent feedforward (position loop only): i_q += h(theta) at the PLL
 	 * angle advanced by half a step, in A. Identify it as the i_q the
 	 * loop needs at constant slow speed (foc_harm_fit, LOG.md, P4.3); n =
@@ -1364,7 +1372,9 @@ struct foc_seq {
 	struct foc_pos origin;    /**< Electrical angle at position 0. */
 	struct foc_pos ref;       /**< Position reference, electrical. */
 	struct foc_pos fb_prev;   /**< Measured angle at the previous step, electrical. */
-	float w_meas;             /**< Speed feedback of the last step, rad/s mechanical. */
+	float w_meas;             /**< Angle difference over the last step, rad/s mechanical. */
+	float a_wfb;              /**< Speed-feedback low-pass weight, (0, 1]; 1: off. */
+	float w_fb;               /**< Low-passed w_meas: the speed-PI feedback, rad/s. */
 	float pos;                /**< Measured position at the last step. */
 	float pos_ref;            /**< Position reference at the last step. */
 	float i_ff;               /**< Acceleration feedforward of the last step, A. */
@@ -1417,6 +1427,21 @@ bool foc_seq_set_position(struct foc_seq *s, float pos, float w);
  * 64 are dropped (n = 0).
  */
 void foc_seq_set_detent(struct foc_seq *s, const struct foc_harm *h);
+
+/**
+ * \brief Set the speed-feedback low-pass of the position loop (see
+ *        foc_seq_cfg.bw_wfb_hz) at any time; its state is kept.
+ *        \p hz <= 0, NaN or +Inf: off.
+ */
+void foc_seq_set_speed_filter(struct foc_seq *s, float hz);
+
+/**
+ * \brief Change the loop bandwidths at any time, for tuning: the speed PI
+ *        as foc_seq_cfg.bw_speed_hz (from the configured J / K_t; the
+ *        integrator is kept) and, with the position loop, its gain as
+ *        foc_seq_cfg.bw_pos_hz. Negative or non-finite values count as 0.
+ */
+void foc_seq_set_gains(struct foc_seq *s, float bw_speed_hz, float bw_pos_hz);
 
 /**
  * \brief Current mode: RUN commands i_q = \p iq (A, clamped to +-i_max, NaN

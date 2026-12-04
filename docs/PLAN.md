@@ -173,6 +173,12 @@ result here.
   The low-speed target (1°) is not met in v3: the rest (estimate floor ≈ 1.6°, ≈ 3° loop error of unknown origin at
   30 rpm, the sim/bench gap in the speed-loop limit) is in FEATURES (LOG.md, P4.3)
 
+- [x] P4.4 Hiss at hold (user, 2026-12-04): the HF angle noise through the 1 ms speed difference and the speed-PI
+  gain. Speed-feedback low-pass (`position-speed-filter-hz`), run-time `motor filter` / `motor gains`. Bench i_q sd
+  at hold: 1.5 → 4.5 V injection halves it, the 70 Hz filter halves it again: 20 → 3.8 mA, quiet (user). 18 / 15 Hz
+  gains (2.7 mA) fail snap-back, load-step and low-speed targets in the sim: kept at 25 / 20 (user). A notch against
+  a 60–95 Hz hold oscillation had no effect: removed (LOG.md, hold hiss)
+
 ### P5 Docs
 - [x] P5.1 README (control loop P&ID and signal flow with the position loop, profile, position frame and its limits),
   integration guide properties, BRINGUP stage, DESIGN.md gets the v3 decisions and IP table, FEATURES cleaned up,

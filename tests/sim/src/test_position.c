@@ -31,6 +31,7 @@ struct pos_case {
 	float j_scale;  /* plant inertia / the controller's (0: 1) */
 	float rs_scale; /* controller Rs / plant (0: 1) */
 	float ls_scale; /* controller Ls / plant (0: 1) */
+	float wfb_hz;   /* speed-feedback low-pass (0: the 70 Hz bench default, < 0: off) */
 };
 
 struct pos_sim {
@@ -49,8 +50,10 @@ static void init_case(struct pos_sim *ps, const struct pos_case *pc)
 	cc.rs *= (pc->rs_scale > 0.0f) ? pc->rs_scale : 1.0f;
 	cc.ls *= (pc->ls_scale > 0.0f) ? pc->ls_scale : 1.0f;
 	sc.i_max = 0.8f;
+	/* The bench defaults (LOG.md, hold hiss): 25 / 20 Hz, speed feedback at 70 Hz. */
 	sc.bw_speed_hz = 25.0f;
 	sc.bw_pos_hz = 20.0f;
+	sc.bw_wfb_hz = (pc->wfb_hz == 0.0f) ? 70.0f : fmaxf(pc->wfb_hz, 0.0f);
 	sc.lag = (float)(30.0 * DEG);
 	drive_init(&ps->d, &prm, &cc, &sc);
 	ps->d.i_noise = 2e-3f;
@@ -118,26 +121,32 @@ static double move(struct pos_sim *ps, double x, double w, double settle)
 	return over;
 }
 
-ZTEST(sim_position, test_moves)
+static void moves(struct pos_sim *ps)
 {
 	const double targets[] = {90.0 * DEG, -90.0 * DEG, 10.0 * TURN, -10.0 * TURN};
-	struct pos_sim ps;
 
-	init(&ps);
 	for (size_t k = 0; k < ARRAY_SIZE(targets); k++) {
 		double x = targets[k];
-		double over = move(&ps, x, 30.0, 0.1);
+		double over = move(ps, x, 30.0, 0.1);
 
 		printf("move to %+8.1f deg at 30 rad/s: 0.1 s after the reference landed %+.2f deg "
 		       "off, overshoot %.2f deg mech, max angle err %.1f deg el\n",
-		       x / DEG, (where(&ps) - x) / DEG, over / DEG, ps.err_max / DEG);
-		zassert_equal(ps.d.s.state, FOC_STATE_RUN);
-		zassert_true(fabs(where(&ps) - x) < 1.0 * DEG, "x %f: off %f deg", x / DEG,
-			     (where(&ps) - x) / DEG);
+		       x / DEG, (where(ps) - x) / DEG, over / DEG, ps->err_max / DEG);
+		zassert_equal(ps->d.s.state, FOC_STATE_RUN);
+		zassert_true(fabs(where(ps) - x) < 1.0 * DEG, "x %f: off %f deg", x / DEG,
+			     (where(ps) - x) / DEG);
 		zassert_true(over < 0.1 * 90.0 * DEG, "x %f: overshoot %f deg", x / DEG,
 			     over / DEG);
 	}
-	zassert_true(ps.err_max < 10.0 * DEG, "err %f deg el", ps.err_max / DEG);
+	zassert_true(ps->err_max < 10.0 * DEG, "err %f deg el", ps->err_max / DEG);
+}
+
+ZTEST(sim_position, test_moves)
+{
+	struct pos_sim ps;
+
+	init(&ps);
+	moves(&ps);
 }
 
 /*
@@ -297,6 +306,46 @@ ZTEST(sim_position, test_load_steps)
 	printf("load steps: largest deviation %.2f deg mech\n", dev / DEG);
 	/* 10.2 deg at the bench gains (25 / 20 Hz, quieter than 75 / 15). */
 	zassert_true(dev < 15.0 * DEG, "deviation %f deg", dev / DEG);
+}
+
+/* Standard deviation of the i_q reference over t s of hold at 0. */
+static double hold_iq_sd(const struct pos_case *pc, double t)
+{
+	struct pos_sim ps;
+	double sum = 0.0, sum2 = 0.0;
+
+	init_case(&ps, pc);
+	run_for(&ps, 0.3);
+
+	unsigned int n = (unsigned int)(t / ps.d.p.ts);
+
+	for (unsigned int k = 0; k < n; k++) {
+		cycle(&ps);
+
+		double iq = (double)ps.d.s.cmd.i_ref.q;
+
+		sum += iq;
+		sum2 += iq * iq;
+	}
+
+	double m = sum / n;
+
+	return sqrt(fmax(sum2 / n - m * m, 0.0));
+}
+
+/*
+ * Hold at 0: the speed feedback (angle difference over 1 ms) turns the HF
+ * angle noise into i_q noise through the speed-PI gain, the audible hiss
+ * on the bench. The 70 Hz low-pass must cut it clearly (LOG.md, hold hiss).
+ */
+ZTEST(sim_position, test_hold_noise)
+{
+	double off = hold_iq_sd(&(struct pos_case){.wfb_hz = -1.0f}, 1.0);
+	double on = hold_iq_sd(&(struct pos_case){0}, 1.0);
+
+	printf("hold i_q sd (25 / 20 Hz): filter off %.1f mA, 70 Hz %.1f mA (%.0f %%)\n", off * 1e3,
+	       on * 1e3, 100.0 * on / off);
+	zassert_true(on < 0.6 * off, "off %f on %f", off, on);
 }
 
 /* Speed mode at rpm for t: peak-to-peak lag of the rotor behind the ideal ramp. */

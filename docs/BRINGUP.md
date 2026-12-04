@@ -420,6 +420,10 @@ nominal bandwidth; tuning on top of that hid the error, and correcting J later m
 1. **Gains by ear and by the i_q noise at hold** (`zs gains <speed> <pos> <J nano>`, `zs hold 2`, i_q column): step
    the speed bandwidth up from low; stop where the motor gets audible. Here: 25 Hz speed under 20 Hz position quiet
    (i_q sd 0.03 A), 30 Hz audible (0.05 A), 75 Hz loud. The sim did not predict this (it allows ≈ 150 Hz).
+   **Hiss at hold** (LOG.md, hold hiss): record i_q at hold (`motor trace 9`, `motor trace dump`, needs
+   `CONFIG_PMSM_MOTOR_TRACE`) and step the levers one at a time: `hfi-voltage-millivolts` (angle noise ∝ 1/V_h),
+   `motor filter <hz>` (3–4 × the speed bandwidth) and `motor gains <speed> <pos>`. Here: 20 mA → 3.8 mA with 4.5 V
+   and 70 Hz. Check every combination in the sim's snap-back, load-step and low-speed scenarios before keeping it.
 2. **Acceptance runs** against the encoder: `zs step ±90` (overshoot, settling), `zs rep 20` (0 → ±10 turns → 0,
    every return against the start: here within 0.11°, no trend), `zs slow ±1 30` and `zs slow ±30 10` (lag spread
    split into control and estimate error), and `zs hold 20` while turning the rotor by hand (here 3.09 turns, back to

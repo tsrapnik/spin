@@ -46,6 +46,27 @@ void foc_seq_init(struct foc_seq *s, const struct foc_seq_cfg *cfg)
 	s->mode = FOC_SEQ_SPEED;
 	s->w_move = s->w_max;
 	foc_seq_set_detent(s, cfg->detent);
+	foc_seq_set_speed_filter(s, cfg->bw_wfb_hz);
+}
+
+void foc_seq_set_speed_filter(struct foc_seq *s, float hz)
+{
+	/* Exact discretisation of the first-order pole; 0 or Inf: no filter. */
+	float a = 1.0f - expf(-FOC_2PI_F * nonneg(hz) * s->ts);
+
+	s->a_wfb = (a > 0.0f && a <= 1.0f) ? a : 1.0f;
+}
+
+void foc_seq_set_gains(struct foc_seq *s, float bw_speed_hz, float bw_pos_hz)
+{
+	float integ = s->speed.integ;
+
+	/* k_ff = J / K_t: the same gains as foc_gains_speed(J, K_t, bw). */
+	foc_pi_init(&s->speed, foc_gains_speed(s->k_ff, 1.0f, nonneg(bw_speed_hz)), s->ts);
+	s->speed.integ = integ;
+	if (s->hfi != 0U) {
+		s->k_pos = nonneg(FOC_2PI_F * nonneg(bw_pos_hz));
+	}
 }
 
 void foc_seq_set_detent(struct foc_seq *s, const struct foc_harm *h)
@@ -153,6 +174,7 @@ static void measure(struct foc_seq *s, struct foc_pos fb)
 			    ? foc_sanitizef(foc_pos_sub(fb, s->fb_prev) / (pp * s->ts), FLT_MAX)
 			    : 0.0f;
 	s->fb_prev = fb;
+	s->w_fb = foc_sanitizef(s->w_fb + s->a_wfb * (s->w_meas - s->w_fb), FLT_MAX);
 	s->pos = foc_sanitizef(foc_pos_sub(fb, s->origin) / pp, FLT_MAX);
 }
 
@@ -165,7 +187,7 @@ static void run_current(struct foc_seq *s, struct foc_pos fb, float *iq)
 {
 	measure(s, fb);
 	s->ref = fb;
-	s->w_ref = foc_sanitizef(s->w_meas, s->w_max);
+	s->w_ref = foc_sanitizef(s->w_fb, s->w_max);
 	s->w_cmd = s->w_ref;
 	s->i_ff = 0.0f;
 	s->pos_ref = s->pos;
@@ -202,6 +224,7 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 		s->origin = fb;
 		s->ref = fb;
 		s->fb_prev = fb;
+		s->w_fb = 0.0f;
 		s->origin_set = 1U;
 	}
 
@@ -252,13 +275,13 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 	 * over the coming step), added to the current reference only: the
 	 * current loop stays closed (docs/PLAN.md, IP).
 	 */
-	s->i_det = foc_sanitizef(foc_harm_eval(s->detent, fb.theta + pp * s->w_meas * 0.5f * ts),
+	s->i_det = foc_sanitizef(foc_harm_eval(s->detent, fb.theta + pp * s->w_fb * 0.5f * ts),
 				 s->i_max);
 
 	float i_add = foc_clampf(s->i_ff + s->i_det, -s->i_max, s->i_max);
 
 	c->i_ref.q = foc_clampf(
-		foc_pi_step(&s->speed, v - s->w_meas, -s->i_max - i_add, s->i_max - i_add) + i_add,
+		foc_pi_step(&s->speed, v - s->w_fb, -s->i_max - i_add, s->i_max - i_add) + i_add,
 		-s->i_max, s->i_max);
 	s->pos_ref = foc_sanitizef(foc_pos_sub(s->ref, s->origin) / pp, FLT_MAX);
 }

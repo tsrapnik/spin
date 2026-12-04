@@ -353,14 +353,17 @@ per turn, and while stopped the rotor coasts.
 
 $$
 \omega^* = \omega_{prof} + \mathrm{sign}(e)\,\min\!\left(K|e|,\ \sqrt{2a|e|},\ \omega_{lim}\right), \qquad
-i_q^* = \mathrm{PI}(\omega^* - \Delta\hat\theta/(p\,T)) + \frac{J\,a_{prof}}{K_t} + i_{det}(\hat\theta)
+i_q^* = \mathrm{PI}(\omega^* - \mathrm{LP}[\Delta\hat\theta/(p\,T)]) + \frac{J\,a_{prof}}{K_t} + i_{det}(\hat\theta)
 $$
 
 e is the reference minus the estimate, K = 2π·`position-bandwidth-hz`. Near the target the controller is a
 proportional gain; further out the square root brakes in time to stop at the acceleration limit a, and ω_lim caps
 the speed, so an error of any size (a rotor pushed many turns away) returns along the limits without overshooting
 from saturation. The speed feedback is the PLL angle difference over the 1 ms step: an exact mean with half a step
-of delay (the v2 60° speed average is up to 6.4 ms late at low speed). The speed-PI integrator takes a constant load,
+of delay (the v2 60° speed average is up to 6.4 ms late at low speed). The difference turns the HF angle noise into
+broadband i_q noise through the speed-PI gain, audible as a hiss at hold; the optional first-order low-pass LP
+(`position-speed-filter-hz`; FIT1036 board: 70 Hz) cuts it (bench, with 4.5 V injection: 20 → 3.8 mA at hold), at no
+measurable cost in the sim at 25 Hz speed bandwidth. The speed-PI integrator takes a constant load,
 so it leaves no position error.
 
 **Profile.** An online trapezoid takes the reference to the target at up to the requested speed and
@@ -461,13 +464,14 @@ With `zero-speed = "hfi"` (`handover-speed-rpm`, `align-time-ms`, `start-acceler
 | Property | Default | Change when |
 |---|---|---|
 | `d-inductance-nano-henries`, `q-inductance-nano-henries` | — (required) | Measure as in docs/BRINGUP.md, stage 12; \|k_s\| must be ≥ 1 % |
-| `hfi-voltage-millivolts` | 1500 | Angle noise ∝ 1/V_h against the audible tone at f_PWM/2; ≤ vbus-min / 4 |
+| `hfi-voltage-millivolts` | 1500 | Angle noise ∝ 1/V_h against the audible tone at f_PWM/2; ≤ vbus-min / 4. FIT1036 board at 36 kHz: 4500 (the tone is at 18 kHz) |
 | `hfi-blend-low-rpm`, `hfi-blend-high-rpm`, `hfi-off-rpm` | 90, 180, 260 | Blend where the EMF is already clean (≳ 10× the observer's noise) |
 | `hfi-fade-ms` | 20 | Rarely |
 | `hf-lock-time-ms` | 50 | Rarely; ≥ a few PLL time constants |
 | `polarity-current-milliamps` | 500 | Contrast too small at some rotor position (docs/BRINGUP.md, stage 13) |
 | `polarity-window-ms`, `polarity-ramp-ms` | 5, 3 | Rotor moves during the test: shorter |
 | `position-bandwidth-hz` | 0 = 0.8 × speed-bandwidth-hz | At most speed-bandwidth-hz (build check) |
+| `position-speed-filter-hz` | 0 (off) | Hiss at hold: 3–4 × speed-bandwidth-hz (FIT1036 70). Try at run time: `motor filter <hz>`, `motor gains <speed> <pos>` |
 | `speed-mode-lag-degrees` | 30 | How far a stalled rotor may fall behind in speed mode before the reference is dragged (no catch-up) |
 
 Build-time checks (`BUILD_ASSERT`) reject missing or round inductances, a voltage above vbus-min / 4 and blend speeds

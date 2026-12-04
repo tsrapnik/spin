@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Low-pass on the position loop's speed feedback against the audible hiss at hold: `position-speed-filter-hz`
+  (default 0 = off), `motor_set_speed_filter()`, shell `motor filter <hz>`; run-time loop bandwidths
+  `motor_set_gains()`, shell `motor gains <speed> <position>`; core `foc_seq_set_speed_filter()`,
+  `foc_seq_set_gains()`.
 - Sensorless position control for `zero-speed = "hfi"` motors: a position loop around the speed loop
   (`position-bandwidth-hz`, default 0.8 of `speed-bandwidth-hz`), online trapezoid profile,
   `motor_set_position()`, shell `motor pos <deg> [rpm]`, position fields in `motor_status`. Positions are
@@ -46,6 +50,14 @@ All notable changes to this project are documented here. The format follows
 - FIT1036 inertia measured: 2.4e-5 kg·m² (was the estimate 6e-6); `samples/motor_basic` on nucleo_c542rc:
   `speed-bandwidth-hz` 25 (position 20 Hz).
 - `samples/motor_basic` on nucleo_c542rc starts with HF injection (`zero-speed = "hfi"`).
+- `samples/motor_basic` (and motor_demo) on nucleo_c542rc: HF injection 4.5 V (was 1.5) and the speed feedback
+  low-passed at 70 Hz: i_q noise at hold 20 → 3.8 mA, the hiss is gone.
+
+### Fixed
+
+- `samples/motor_demo`: switching applications could overflow the 1 KiB main stack (UsageFault, system halted, shell
+  silent); `CONFIG_MAIN_STACK_SIZE=2048` (peak use 1032 bytes).
+- Shell `motor trace dump`: i_d and i_q were printed with a 4-decimal scale read past the end of a table (garbage).
 
 ## [0.1.1] - 2026-11-30
 

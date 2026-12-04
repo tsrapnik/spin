@@ -169,6 +169,18 @@ properties:
       speed 0 and runs speed mode as a position ramp (no creep at low
       speed); motor_set_position() moves to a position.
 
+  position-speed-filter-hz:
+    type: int
+    default: 0
+    description: |
+      zero-speed = "hfi" only: first-order low-pass on the speed feedback of
+      the position loop (the estimated angle's change over each 1 ms step);
+      0 (default) is off. That difference turns the HF angle noise into a
+      broadband i_q noise, audible as a hiss at hold; the filter cuts it at
+      the cost of lag at the speed-loop crossover: keep it at >= 3-4x
+      speed-bandwidth-hz (docs/LOG.md, position speed filter). Tune at run
+      time with motor_set_speed_filter() / shell "motor filter <hz>".
+
   speed-mode-lag-degrees:
     type: int
     default: 30

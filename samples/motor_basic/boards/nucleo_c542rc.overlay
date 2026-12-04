@@ -80,10 +80,16 @@
 		zero-speed = "hfi";
 		FIT1036_DT_HFI;
 		/*
-		 * Speed loop inside the position loop (20 Hz by default, 0.8 of it):
-		 * bench tuning with the measured inertia; quiet up to 25 Hz, audible
-		 * from 30 Hz (docs/LOG.md, P4.2).
+		 * Quiet hold (docs/LOG.md, hold hiss): the HF angle noise through the
+		 * 1 ms speed difference was an audible hiss. 4.5 V injection halves
+		 * the angle noise, a 70 Hz low-pass on the speed feedback cuts the
+		 * rest: i_q noise at hold 20 -> 3.8 mA. Speed loop 25 Hz under the
+		 * 20 Hz position loop (0.8 of it) as tuned in P4.2; 18 / 15 Hz is
+		 * quieter still (2.7 mA) but fails the snap-back and low-speed
+		 * targets in the sim.
 		 */
+		hfi-voltage-millivolts = <4500>;
 		speed-bandwidth-hz = <25>;
+		position-speed-filter-hz = <70>;
 	};
 };

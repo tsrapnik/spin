@@ -20,4 +20,13 @@ config DEMO_POT_RANGE_DEG
 	help
 	  End to end; the position demo maps it 1:1 onto the rotor.
 
+config DEMO_KNOB_CAP_TEST
+	bool "Knob torque-cap test"
+	help
+	  Bench test: run only the knob application (4) and cap its torque
+	  command. The cap starts at 50 mNm; each button press (or
+	  'demo next') lowers it by 10 mNm, below 10 it wraps to 50. The
+	  application keeps running across changes. The LED blinks the cap
+	  in tens of mNm.
+
 source "Kconfig.zephyr"

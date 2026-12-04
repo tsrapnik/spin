@@ -168,6 +168,32 @@ int motor_set_position(const struct device *dev, float position, float speed);
 int motor_set_torque(const struct device *dev, float torque);
 
 /**
+ * \brief Change the loop bandwidths at any time, for tuning (as
+ *        speed-bandwidth-hz and position-bandwidth-hz; the gains follow
+ *        from the configured inertia). The speed loop's integrator is kept.
+ *
+ * \param speed_hz Speed-loop bandwidth, 0 < speed_hz <= 1000.
+ * \param position_hz Position-loop bandwidth, at most \p speed_hz; 0: 0.8 *
+ *        \p speed_hz. Ignored without the position loop.
+ *
+ * \retval 0 Accepted; kept until the next call or reset.
+ * \retval -EINVAL Out of range or not finite.
+ */
+int motor_set_gains(const struct device *dev, float speed_hz, float position_hz);
+
+/**
+ * \brief Change the low-pass on the position loop's speed feedback
+ *        (position-speed-filter-hz) at any time, for tuning.
+ *
+ * \param hz Corner frequency in Hz; 0 turns the filter off.
+ *
+ * \retval 0 Accepted; kept until the next call or reset.
+ * \retval -EINVAL \p hz is negative or not finite.
+ * \retval -ENOTSUP No position loop (zero-speed = "align-if").
+ */
+int motor_set_speed_filter(const struct device *dev, float hz);
+
+/**
  * \brief Read a consistent snapshot, at most one motor-thread period old.
  *
  * \retval 0 Done.

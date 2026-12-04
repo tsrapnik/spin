@@ -1485,3 +1485,80 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   offset calibration (256 PWM periods ≈ 7 ms). Not the ISR; the same before (≈ 13 periods at 20 kHz).
 - Open, bench: tone by ear and angle noise against the AS5600 at 1.5 / 2 V (`zs vh`), `hfi sweep` for L_d/L_q,
   STSPIN830 temperature, the v3 acceptance runs.
+
+## Follow-up: position-loop noise
+
+#### Position speed filter
+
+- 2026-12-04 (user: audible noise at hold in position control). Cause, from the P4.2 bench numbers: i_q sd at hold
+  0.038 A; the speed PI's K_p = J·ω_c/K_t = 2.4e-5 · 2π·25 / 0.158 = 0.024 A/(rad/s), so ≈ 1.6 rad/s mech of feedback
+  noise, which is what σ ≈ 0.7° el of PLL angle noise per 1 ms sample gives through the angle difference
+  (√2·0.7°/11/1 ms). The position term (K·e) adds ≈ 10× less. A linear model of the 1 kHz loop (rigid rotor, white
+  angle noise; scratch) gives 43 mA (bench 38), 88 % of it above 200 Hz: the hiss. The v2 `speed-filter-hz` acts on
+  `omega_f`, which the position loop does not use.
+- Model, first-order low-pass on the speed feedback (i_q sd / 2° step overshoot): off 43 mA / 17.4 %; 300 Hz 35 / 16.9;
+  200 Hz 28 / 16.7; 150 Hz 24 / 16.4; 100 Hz 19 / 16.8; 70 Hz 15 / 18.9 (the lag starts to show). Second order
+  150 Hz 16 mA / 16.6 %: not worth the extra state. Chosen: first order, 100 Hz (≈ 4× the speed loop).
+- Core: `foc_seq_cfg.bw_wfb_hz`, `foc_seq.a_wfb` (exact pole, 1 = off) and `w_fb` (filtered; `w_meas` stays the raw
+  mean), `foc_seq_set_speed_filter()` (keeps the state). The speed PI and the detent angle advance use `w_fb`; current
+  mode tracks it (bumpless return); RUN entry starts it at 0. Device: `position-speed-filter-hz` (default 100),
+  `motor_set_speed_filter()` (-EINVAL, -ENOTSUP), shell `motor filter <hz> [device]`; hfi_bench: 100 Hz,
+  `zs gains … <filter>`.
+- Sim (`sim_position`, 25 / 20 Hz, 2 mA sense noise, detent): new `test_hold_noise`: i_q sd at hold, 1 s, 45.9 mA
+  off → 16.9 mA at 100 Hz (37 %). Other scenarios with the filter: 1 / 30 rpm lag 1.32 / 2.32° (was 1.23 / 2.33),
+  load steps 10.47° (10.2), with detent feedforward 30 rpm 0.26°; moves, hand tests, repeatability, parameter errors
+  pass unchanged. Unit tests: filter response, run-time off, non-finite set (cfg field and setter).
+- Not tried on hardware yet: by ear and `zs hold 2` (i_q sd), then `motor filter` 50…150 for the quietest setting
+  that keeps `zs step` overshoot ≤ 10 %; then whether a speed loop above 25 Hz becomes quiet enough (FEATURES, bench
+  vs sim speed-loop limit).
+- 2026-12-04 (bench, motor_demo, filter 50 Hz, 2.5 V): still audible. The phone spectrum showed a hump around 100 Hz
+  and fixed lines at ≈ 550 / 770 / 1300 Hz; turning the rotor away and letting it return made it quiet.
+
+#### Hold oscillation and notch
+
+- Per-cycle traces (`motor trace 9`, 4 kHz, 1024 samples) in the motor_demo build with `CONFIG_PMSM_MOTOR_TRACE`.
+  Found first: the trace dump printed i_d / i_q with `fmt(…, 4)` and `fmt()` had scales for 0–3 decimals only: read
+  past its table, garbage values (fixed: scale 10000 added).
+- The "quiet" state after a push: i_q = −0.800 A = i_max, rotor 2.4° mech from the target, speed 0: the loop was
+  saturated, not quiet (the angle estimate under full current is off; not followed up).
+- A loud state with i_q mean ≈ 0 (crosses zero half the time), rotor ±20–28 rpm: a narrow line whose frequency moves
+  with the speed-feedback filter: off ≈ 95 Hz (sd 35 mA), 100 Hz → 78 Hz (41 mA), 50 Hz → 62–66 Hz (54–57 mA). A
+  frequency that moves with the filter points to loop phase, not a fixed resonance. With a steady load (i_q −65 mA)
+  the same hold showed only a small 90 Hz line (sd 10 mA).
+- Notch (biquad on the speed-PI output, run-time `motor notch`) at 95 / 40 Hz and 80 / 60 Hz: in the states that
+  could be reproduced (i_q ≈ −34 mA, broadband noise) no measurable change (sd 18–19 mA either way); the oscillating
+  state did not come back to test against. Removed again (user).
+
+#### Hold hiss
+
+- Broadband noise at hold is the main annoyance (user). i_q sd at hold (two recordings each, agreeing within ±1 mA):
+
+  | V_h | Gains | Filter off | 100 Hz | 70 Hz | 50 Hz |
+  |---|---|---|---|---|---|
+  | 2.5 V | 25 / 20 | 20 mA | 9.3 | 7.8 | — |
+  | 2.5 V | 18 / 15 | 13.6 | — | 5.2 | 4.2 |
+  | 4.5 V | 25 / 20 | 9.0 | 5.0 | 3.8 | — |
+  | 4.5 V | 18 / 15 | 7.0 | — | 2.7 | 2.4 |
+
+  hf_eps sd 2.3 → 1.2° el from 2.5 to 4.5 V (∝ 1/V_h). The i_d sd (1.5 mA) is the measurement floor. (A first sweep
+  was void: the flash had failed silently and the old firmware ran.)
+- Sim (`sim_position`) with 18 / 15 Hz: 1 / 30 rpm lag 4.38 / 3.62° (was 1.32 / 2.32), load-step deviation 19.3°
+  (10.5), snap-back overshoot > 5°: fails the v3 targets. 25 / 20 Hz with the 70 Hz filter: 1.37 / 2.29°, 10.86°,
+  snap-back passes, hold i_q sd 45.9 → 13.3 mA (`test_hold_noise`). Decision (user): 4.5 V, 25 / 20 Hz, 70 Hz filter
+  in the motor_basic / motor_demo overlay (bench 3.8 mA, quiet). The binding keeps the filter off by default.
+- Code now: `foc_seq_cfg.bw_wfb_hz` / `foc_seq_set_speed_filter()` (as in the position speed filter entry above),
+  `foc_seq_set_gains()` (speed PI from J / K_t, integrator kept; position gain), device `motor_set_speed_filter()`,
+  `motor_set_gains()`, shell `motor filter <hz>`, `motor gains <speed> <pos>`; the 100 Hz binding default of the
+  first entry is now 0. Tests: unit (filter response, gains, non-finite), device (`test_filter_and_gains`), sim
+  (`test_hold_noise`).
+
+#### Demo stack overflow
+
+- motor_demo (bench build with the sounds of feature/sound) sometimes stopped on an application switch: shell silent, motor coasting. Live registers (pyOCD, no
+  halt): ICSR VECTACTIVE 6 (UsageFault), PSP exactly at the bottom of `z_main_stack` (1024 bytes, PSPLIM stack
+  guard); motor state frozen, TIM1 duties all 50 % (no current). The switch (stop, sound, start with offset
+  calibration, a log message) runs in main; static frames main 312, motor_start 160, ps_stm32_calibrate_offsets 208
+  bytes, plus FPU exception frames. `CONFIG_MAIN_STACK_SIZE=2048`; after 10 switches `kernel thread stacks`: main
+  peak 1032 / 2048 bytes (so 1024 did overflow), all others ≤ 36 %.
+- `late` counted 24 → 128 over those 10 starts: the known motor-thread periods lost to the offset calibration at
+  each start (LOG.md, PWM 36 kHz), not the ISR.
