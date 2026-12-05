@@ -77,13 +77,22 @@ struct demo {
 #define DEMO_DETENTS         4
 #define DEMO_DETENT_DEG      80.0f
 /**
- * Knob: detent torque, Nm. Between the end detents the rotor sees only
- * this profile (plus friction compensation and damping): 0 on a detent, a
- * smooth peak DEMO_KNOB_PEAK of the spacing away, 0 again at the midpoint.
+ * Knob: peak detent torque, Nm. Between the end detents the rotor sees only
+ * this profile (plus friction compensation and damping): 0 on a detent,
+ * rising stiffly to this peak DEMO_KNOB_PEAK of the spacing away, falling
+ * to DEMO_KNOB_MID_NM by DEMO_KNOB_FALL and flat from there to the midpoint,
+ * where it changes sign: no point between two detents is at rest.
  */
-#define DEMO_KNOB_NM         0.025f
+#define DEMO_KNOB_NM         0.05f
 /** Knob: where the detent torque peaks, fraction of the spacing (0.25: a sine). */
-#define DEMO_KNOB_PEAK       0.2f
+#define DEMO_KNOB_PEAK       0.1f
+/** Knob: where the fall from the peak ends, fraction of the spacing (PEAK..0.5). */
+#define DEMO_KNOB_FALL       0.25f
+/**
+ * Knob: torque from DEMO_KNOB_FALL to the midpoint, Nm. Above the cogging
+ * (8 mNm) plus the standstill friction (2 mNm), so the rotor always snaps.
+ */
+#define DEMO_KNOB_MID_NM     0.015f
 /** Knob: beyond the end detents a wall reaching this torque (above max current: all of it). */
 #define DEMO_KNOB_WALL_NM    0.2f
 /** Knob: ... at this distance past the end detent. */

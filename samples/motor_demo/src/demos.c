@@ -135,15 +135,24 @@ static struct demo_cmd free_step(struct demo *d, float speed, float dt)
 	return torque_cmd(friction(d, d->w) + d->t_hat);
 }
 
-/* Detent profile 0..1 over the distance a (fraction of the spacing, 0..0.5) from a detent. */
+/*
+ * Detent profile 0..1 (of DEMO_KNOB_NM) over the distance a (fraction of the
+ * spacing, 0..0.5) from a detent: a quarter sine up to the peak, a raised
+ * cosine down to the middle level, then flat.
+ */
 static float detent_shape(float a)
 {
 	const float p = DEMO_KNOB_PEAK;
+	const float f = DEMO_KNOB_FALL;
+	const float m = DEMO_KNOB_MID_NM / DEMO_KNOB_NM;
 
 	if (a < p) {
 		return sinf(0.5f * PI * a / p);
 	}
-	return cosf(0.5f * PI * fminf((a - p) / (0.5f - p), 1.0f));
+	if (a < f) {
+		return m + (1.0f - m) * 0.5f * (1.0f + cosf(PI * (a - p) / (f - p)));
+	}
+	return m;
 }
 
 /*

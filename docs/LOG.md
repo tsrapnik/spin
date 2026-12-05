@@ -1322,3 +1322,15 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   Sim: 15 mNm deflects 6.4° and returns; 30 / 60 mNm on the wall 1.5 / 3°; single pushes step exactly one detent
   (80.0, 160.0, 239.9°). Bench: holds still on detent 0, no late motor-thread periods from the faster loop.
 
+
+#### Knob detents harder, no rest between them
+
+- Bench (user): the knob detents were too soft to feel where they are, and the rotor could stay between two
+  detents. Cause of the latter: the detent torque fell to 0 at the midpoint, so near it the profile was below the
+  motor's own cogging (≈ 8 mNm) plus the standstill friction (2.1 mNm).
+- Profile now (`detent_shape()`): a quarter sine from 0 on the detent to 50 mNm at 0.1 of the spacing (8°; was
+  25 mNm at 16°), a raised cosine down to 15 mNm at 0.25 (20°), flat 15 mNm to the midpoint, where the sign
+  flips: no point between two detents is at rest. Spring at a detent 0.56 Nm/rad (was 0.14), ≈ 24 Hz with
+  the rotor alone (was 12 Hz); damping ζ 0.7 as before. 50 mNm ≈ 0.32 A.
+- Sim (native_sim, "sim friction 2"): 15 / 30 / 45 mNm deflect 1.6 / 3.4 / 5.8° (was 15 mNm 6.4°) and return to
+  ±0.1°; 60 mNm pushes of 0.13–0.31 s each end on a detent (0, 80, 160°), none between. Not yet on the bench.

@@ -18,9 +18,11 @@ green LED blinks the number of the running application every 2.5 s.
    the upper half makes the present position the far one.
 #. **Knob**: four detents 80° apart over 240°, detent 0 where the
    application starts, the others clockwise. A haptic detent in torque
-   mode: between the end detents a 25 mNm detent torque (0 on a detent,
-   peak 16° away, 0 at the midpoint) with the friction compensated, so
-   turning from detent to detent is light and it snaps in; past detent 0 or
+   mode: between the end detents a detent torque that is 0 on a detent,
+   rises stiffly to 50 mNm 8° away, falls to 15 mNm by 20° and stays there
+   up to the midpoint, where it changes sign (no rest between two detents),
+   with the friction compensated, so a detent is clearly felt, turning from
+   detent to detent is light and it always snaps in; past detent 0 or
    3 a stiff wall reaching the full current within 10°. Damped on the 1 ms
    speed. The pot is not used.
 #. **Zero friction**: torque mode (``motor_set_torque()``). The motor
