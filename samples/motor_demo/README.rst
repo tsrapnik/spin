@@ -75,11 +75,15 @@ therefore commands torque:
   (steady-state i_q in speed mode over speed; about 11 mNm from 30 to
   700 rpm, 17 mNm at 900 rpm on the bench, five times the 2.1 mNm
   standstill bearing friction), interpolated over the speed;
-- plus a residual friction estimate from a 2 Hz observer of the speed
-  (``motor_status.speed``): with that torque the speed should stay
-  constant, a slow drift is friction still missing (at most 5 mNm);
-- an unexplained torque above 5 mNm is the hand, not friction: the
-  observer restarts and learns nothing from it;
+- plus the residual friction the curve misses, learnt per 100 rpm of
+  speed (at most 5 mNm) from the unexplained torque J·dw/dt while the
+  rotor coasts, with a 3 s time constant;
+- an unexplained torque above 1 mNm is the hand, not friction: nothing is
+  learnt from it, nor for 0.5 s after it. Friction is a function of the
+  speed, a hand is not: learnt from the speed change alone, a light brake
+  would be compensated and the rotor would speed up again once let go.
+  Now a brake by hand slows the rotor like a real one, and it keeps the
+  lower speed it reached;
 - below 10 rpm the torque is 0: a stopped rotor stays stopped and starts
   freely.
 
@@ -89,7 +93,11 @@ what it misses. The table is in ``src/main.c``; measure it again for
 another motor or supply. Below about 70 rpm the detent torque (8 mNm,
 not compensated by the motor device yet) can still stop the rotor.
 
-A light brake (below about 5 mNm) is learnt as friction and compensated.
+A brake below 1 mNm is partly learnt as friction (slowly, like a real
+residual), so the rotor creeps back up a little after it. ``demo show``
+prints the unexplained torque and ``(hand)`` while learning is off: if the
+speed noise on the bench trips the 1 mNm gate while coasting, raise
+``DEMO_FREE_HAND_NM`` in ``src/demos.h``.
 Above max-speed-rpm the drive cuts the torque in the direction of motion.
 
 Simulation

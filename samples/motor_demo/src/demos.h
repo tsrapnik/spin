@@ -53,6 +53,9 @@ struct demo_cmd {
 	float speed; /**< Position moves: speed limit, rad/s; 0: max-speed-rpm. */
 };
 
+/** \brief Zero friction: residual bins, DEMO_FREE_BIN_RPM apart over +-DEMO_SPEED_MAX_RPM. */
+#define DEMO_FREE_BINS 21
+
 /** \brief State of the running application. */
 struct demo {
 	struct demo_cfg cfg;
@@ -63,8 +66,12 @@ struct demo {
 	float w_knob; /**< DEMO_KNOB: filtered fast speed, rad/s. */
 	bool upper;   /**< DEMO_MULTITURN: at the far position. */
 	float w;      /**< DEMO_FREE: measured speed, rad/s. */
-	float w_hat;  /**< DEMO_FREE: observer speed, rad/s. */
-	float t_hat;  /**< DEMO_FREE: residual friction estimate, Nm. */
+	float w_hat;  /**< DEMO_FREE: low-passed w, for the acceleration, rad/s. */
+	float t_hat;  /**< DEMO_FREE: residual friction at the present speed, Nm. */
+	float t_un;   /**< DEMO_FREE: unexplained torque (hand or residual), Nm. */
+	float hand_s; /**< DEMO_FREE: time left without learning after a hand, s. */
+	/** DEMO_FREE: residual friction per DEMO_FREE_BIN_RPM of speed, Nm. */
+	float res[DEMO_FREE_BINS];
 };
 
 /** \brief Step period of demo_step(), s. */
@@ -103,13 +110,19 @@ struct demo {
 #define DEMO_KNOB_TAU_S      0.003f
 /** Zero friction: low-pass of the measured speed, s. */
 #define DEMO_FREE_MEAS_TAU_S 0.01f
-/** Zero friction: bandwidth of the friction observer, Hz. */
-#define DEMO_FREE_OBS_HZ     2.0f
+/** Zero friction: the acceleration is the speed change over this low-pass, s. */
+#define DEMO_FREE_ACC_TAU_S  0.04f
 /**
  * Zero friction: an unexplained torque above this is the hand, not
- * friction: the observer does not learn it, Nm.
+ * friction: nothing is learnt from it, Nm.
  */
-#define DEMO_FREE_HAND_NM    0.005f
+#define DEMO_FREE_HAND_NM    0.001f
+/** Zero friction: ... nor for this long after it, s. */
+#define DEMO_FREE_HOLD_S     0.5f
+/** Zero friction: time constant of learning the residual friction, s. */
+#define DEMO_FREE_LEARN_S    3.0f
+/** Zero friction: the residual is learnt per this much speed, rpm. */
+#define DEMO_FREE_BIN_RPM    100.0f
 /** Zero friction: largest residual friction estimate, Nm. */
 #define DEMO_FREE_RES_MAX_NM 0.005f
 /** Zero friction: below this no torque at all (stopped by hand stays stopped). */

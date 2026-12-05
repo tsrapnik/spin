@@ -93,45 +93,55 @@ static float friction(const struct demo *d, float w)
  * - Feedforward: the friction curve measured on the drive (steady-state
  *   i_q in speed mode over speed), so it includes everything the motor
  *   loses while turning, not only the bearings.
- * - Residual T^ from a slow observer of the speed. With T_cmd = T_f(w) + T^
- *   the model rotor sees no net torque:
- *
- *     dw^/dt = l1 (w - w^),   dT^/dt = -J l2 (w - w^)
- *
- *   The real rotor gets J dw/dt = T^ - T_res (+ the hand): the error obeys
- *   s^2 + l1 s + l2 = 0, both poles at -2 pi DEMO_FREE_OBS_HZ, T^ -> T_res.
- * - A hand torque looks like friction, but is larger: an unexplained
- *   torque T_u gives an observer error of about T_u / (J l1), so an error
- *   beyond that of DEMO_FREE_HAND_NM is the hand. Then the observer
- *   restarts from the measured speed and learns nothing.
- * - Below DEMO_FREE_MIN_RPM the torque is 0 and the estimate resets: a rotor
- *   stopped by hand stays stopped and starts freely when pushed.
+ * - Plus the residual friction the curve misses, learnt per speed
+ *   (DEMO_FREE_BINS bins, linear in between) from the unexplained torque
+ *   T_u = J dw/dt: while coasting, d res/dt = -T_u / DEMO_FREE_LEARN_S.
+ * - Friction is a function of the speed, a hand is not. Learnt from the
+ *   speed change alone, the residual would be a speed controller: a light
+ *   brake would be learnt as friction and the rotor would speed up again
+ *   once let go. So nothing is learnt while |T_u| is above
+ *   DEMO_FREE_HAND_NM (a hand) or for DEMO_FREE_HOLD_S after it, and what is
+ *   learnt stays at its speed: a hand that slowed the rotor leaves it at
+ *   the lower speed.
+ * - Below DEMO_FREE_MIN_RPM the torque is 0: a rotor stopped by hand stays
+ *   stopped and starts freely when pushed.
  */
 static struct demo_cmd free_step(struct demo *d, float speed, float dt)
 {
 	float j = d->cfg.inertia;
-	float w0 = TWO_PI * DEMO_FREE_OBS_HZ;
+	float u = 0.5f * (float)(DEMO_FREE_BINS - 1);
 
 	if (dt > 0.0f && isfinite(speed)) {
 		d->w += fminf(dt / DEMO_FREE_MEAS_TAU_S, 1.0f) * (speed - d->w);
 	}
+	d->t_un = j * (d->w - d->w_hat) / DEMO_FREE_ACC_TAU_S;
+	if (dt > 0.0f) {
+		d->w_hat += fminf(dt / DEMO_FREE_ACC_TAU_S, 1.0f) * (d->w - d->w_hat);
+	}
 	if (fabsf(d->w) < DEMO_FREE_MIN_RPM * RPM || !(j > 0.0f)) {
-		d->w_hat = d->w;
 		d->t_hat = 0.0f;
 		return torque_cmd(0.0f);
 	}
 
-	float e = d->w - d->w_hat;
-	float e_hand = DEMO_FREE_HAND_NM / (j * 2.0f * w0);
+	/* Bins k and k + 1 around the speed, weight f of k + 1. */
+	float x = clampf(u + d->w / (DEMO_FREE_BIN_RPM * RPM), 0.0f, 2.0f * u);
+	unsigned int k = (unsigned int)fminf(x, 2.0f * u - 1.0f);
+	float f = x - (float)k;
 
-	/* Near the top speed the drive cuts the torque: nothing to learn. */
-	if (!(fabsf(e) <= e_hand) || fabsf(d->w) > 0.9f * DEMO_SPEED_MAX_RPM * RPM) {
-		d->w_hat = d->w;
-		e = 0.0f;
+	if (!(fabsf(d->t_un) <= DEMO_FREE_HAND_NM)) {
+		d->hand_s = DEMO_FREE_HOLD_S;
+	} else if (d->hand_s > 0.0f) {
+		d->hand_s -= dt;
+	} else if (fabsf(d->w) < 0.9f * DEMO_SPEED_MAX_RPM * RPM) {
+		/* Near the top speed the drive cuts the torque: nothing to learn. */
+		float step = d->t_un * fminf(dt / DEMO_FREE_LEARN_S, 1.0f);
+
+		d->res[k] = clampf(d->res[k] - (1.0f - f) * step, -DEMO_FREE_RES_MAX_NM,
+				   DEMO_FREE_RES_MAX_NM);
+		d->res[k + 1U] = clampf(d->res[k + 1U] - f * step, -DEMO_FREE_RES_MAX_NM,
+					DEMO_FREE_RES_MAX_NM);
 	}
-	d->w_hat += fminf(2.0f * w0 * dt, 1.0f) * e;
-	d->t_hat = clampf(d->t_hat - dt * j * w0 * w0 * e, -DEMO_FREE_RES_MAX_NM,
-			  DEMO_FREE_RES_MAX_NM);
+	d->t_hat = (1.0f - f) * d->res[k] + f * d->res[k + 1U];
 	return torque_cmd(friction(d, d->w) + d->t_hat);
 }
 
@@ -250,6 +260,11 @@ struct demo_cmd demo_enter(struct demo *d, enum demo_app app, float pot, float p
 		d->w = 0.0f;
 		d->w_hat = 0.0f;
 		d->t_hat = 0.0f;
+		d->t_un = 0.0f;
+		d->hand_s = 0.0f;
+		for (unsigned int k = 0; k < DEMO_FREE_BINS; k++) {
+			d->res[k] = 0.0f;
+		}
 		c = torque_cmd(0.0f);
 		break;
 	case DEMO_SPEED:

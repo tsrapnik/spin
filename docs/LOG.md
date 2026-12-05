@@ -1334,3 +1334,21 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   the rotor alone (was 12 Hz); damping ζ 0.7 as before. 50 mNm ≈ 0.32 A.
 - Sim (native_sim, "sim friction 2"): 15 / 30 / 45 mNm deflect 1.6 / 3.4 / 5.8° (was 15 mNm 6.4°) and return to
   ±0.1°; 60 mNm pushes of 0.13–0.31 s each end on a detent (0, 80, 160°), none between. Not yet on the bench.
+
+
+#### Zero friction: a brake by hand no longer undone
+
+- Bench (user): a finger against the freewheeling rotor slows it a bit, and once let go it speeds up again; only a
+  strong brake keeps it slow. Reproduced on native_sim: 3 mNm for 1 s, 861 → 671 rpm, back to 860 rpm after.
+- Cause: the 2 Hz residual-friction observer learnt every torque below its 5 mNm hand gate as friction. Learnt
+  from the speed change, a single residual is a speed controller: its integral is −J·Δw/τ, so the speed lost while
+  learning comes back (with 2 Hz poles a 200 rpm slowdown left ≈ 3 mNm of extra torque).
+- Fix (`free_step()`): the residual is learnt per 100 rpm of speed (21 bins over ±1000 rpm, linear in between,
+  τ 3 s), from the unexplained torque J·dw/dt (speed change over a 40 ms low-pass), and only while that is below
+  1 mNm and for 0.5 s after it was above. Friction depends on the speed, a hand does not: what is learnt stays at
+  its speed, so a slowdown by hand is not undone. `demo show` prints the unexplained torque and "(hand)".
+- Sim (native_sim, "sim friction 2" + a finger as extra Coulomb friction): coasting t_un noise ≤ 12 µNm (one
+  −52 µNm). 2 / 3 / 6 mNm for 0.3 / 0.2 / 0.1 s: 562 → 340 rpm and it stays (−2 rpm/s, the residual still being
+  learnt). 4 mNm for 0.5 s or 2 mNm for 1 s: stops and stays stopped. A 1 mNm finger (at the gate) for 1 s:
+  562 → 213 rpm, then creeps up 11 rpm/s (46 µNm learnt). Pushes, a reverse push and a later brake behave the
+  same. Not yet on the bench; open: the HFI speed noise there must stay below the 1 mNm gate while coasting.

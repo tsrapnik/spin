@@ -345,8 +345,9 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "last command %s %d.%03d", kinds[c.kind], (int)v,
 		    (int)(fabsf(v - (float)(int)v) * 1000.0f));
 	if (d.app == DEMO_FREE) {
-		shell_print(sh, "speed %d rpm (observer %d rpm), residual friction %d uNm",
-			    (int)(d.w * 9.549f), (int)(d.w_hat * 9.549f), (int)(d.t_hat * 1e6f));
+		shell_print(sh, "speed %d rpm, residual friction %d uNm, unexplained %d uNm%s",
+			    (int)(d.w * 9.549f), (int)(d.t_hat * 1e6f), (int)(d.t_un * 1e6f),
+			    (d.hand_s > 0.0f) ? " (hand)" : "");
 	} else if (d.app == DEMO_KNOB) {
 		shell_print(sh, "detent %d", d.detent);
 	}
