@@ -1785,3 +1785,11 @@ free on the IHM16M1 since R39 is not fitted), read as an aux channel in the 1 ms
   speed demo braking from 180–210 rpm), every sound on the first try (0 × −EAGAIN), including stops with
   `st.speed` at 26 rpm. Switch to switch ≈ 0.9–1.4 s, set by the sound lengths. tests/motor, all samples
   (native_sim, native_sim/native/64, nucleo_c542rc build) pass.
+
+#### Demo sound level
+
+- The five application sounds at 1400 mA (`sound play <name> 1400`, motor stopped, 24 V; the excitation clamps at
+  max-current, 1.4 A): all played, no excitation fault, bus 24.2 V. The user found them good, so
+  `CONFIG_DEMO_SOUND_MA=1400` in the demo's nucleo_c542rc.conf (4.7× the 300 mA default, ≈ +13 dB). Estimate, not
+  measured: above ≈ 1.5 kHz, 1.4 A needs about the full phase voltage at 24 V (ωL·I ≈ 11 V at 2 kHz), so the top
+  notes have no headroom left; more than max-current would mostly raise the low notes.
