@@ -56,7 +56,7 @@ The v1–v3 decisions in [DESIGN.md](DESIGN.md) stay binding.
 
 ## IP / patents (checked 2026-12-05)
 
-Not legal advice: a patent attorney's FTO is needed before a product release. Three web searches (USPTO full text,
+Not legal advice: a patent attorney's FTO is needed before a product release. Nine web searches (USPTO full text,
 Google Patents pages), not a full search; claims read from search summaries, not verbatim.
 
 | Patent / prior art | Claims (essence) | Status | Rule for this project |
@@ -65,7 +65,11 @@ Google Patents pages), not a full search; claims read from search summaries, not
 | US5650597 (capacitive touch sensor) | Synchronous rectifier re-timed to the excitation signal | Filed ≈ 1995: expired | Prior art for demodulating in step with the excitation |
 | Diode-pump frequency/capacitance meters (textbook, 1960s) | Diode pair + integrating capacitor: average current = C·ΔV·f | Literature | Prior art for the front end |
 | US10146363 (charge pump synchronised to a touch drive signal) | A **supply-boosting** charge pump enabled in step with the touch panel's AC drive | Active | Not our technique: our diode pair is a passive rectifier of the sense signal, no supply boost. Keep it passive (no switched pump synchronised to the PWM) |
-| US10587213, US10401415 (motor drive detects leakage current) | Determine and report a large leakage current of an inverter / motor | Active (filed ≈ 2017–2018) | Not used by circuit B (it measures the housing voltage, not leakage current). **The current-transformer fallback (not chosen, below) measures leakage-type current: search its claims before building it** |
+| US10587213 (Fanuc, filed 2018), US10401415 | Leakage current of an inverter-driven motor, estimated from the DC-link and AC input voltages (US10587213, per database summary); determine and report an inverter with a large leakage current | Active | Different method and purpose (insulation / fault reporting from supply voltages). Neither B nor the CT fallback estimates leakage from supply voltages or reports a fault |
+| Summation (residual-current) transformers: EP1092160B1, EP1201015A1 (HF fault currents up to ≈ 20 kHz), DE3438818C2 / US4598331A | A core around all conductors senses the difference current | Expired | Prior art for the CT fallback: a core around the three motor leads that senses i<sub>a</sub> + i<sub>b</sub> + i<sub>c</sub> |
+| US6593751B2 (International Rectifier, filed 2001) | A small current transformer senses the common-mode leakage current of an inverter-driven motor (in the ground wire, or on the DC link) to detect insulation degradation | Filed 2001: expired by term (≈ 2021; legal status not confirmed) | Prior art for sensing the motor's common-mode current with a CT, the core of the CT fallback |
+| US11841403B2, US12523232B2 (Scott Fetzer, 2021–2026) | Polarity-independent leakage-current detector with a CT for (single-phase) motors, alerts on advance / imminent motor failure | Active | Different application (failure warning, line/neutral CT). Rule for the CT fallback: no motor-failure warning or alarm from the CT signal, use it only as a touch input |
+| US10213923 (Carbon Robotics, robotic arm object avoidance) | Electrodes on a robot arm; contact is told from proximity by the **rate of change** of the measured capacitance | Active | Our detector compares the level with a slow baseline (threshold, hysteresis, durations). **Do not classify contact vs proximity by the rate of change of capacitance** |
 | Touch panels avoiding common-mode edges (e.g. US9927925 timing-controlled touch sensor) | Sense between the display's common-voltage edges | Active (various) | Opposite idea (the edges are interference there); we use the edges as excitation on a motor housing. No match for "touch on a motor housing, excited by the inverter's common mode" found |
 
 Rule: if the design moves away from the passive tap + diode pump (synchronous switching demodulation, own
@@ -98,13 +102,23 @@ excitation, a current transformer), search again first and record the result her
   and the ISR is at ≈ 80 %; the diode pump averages every edge without timing.
 - **Own excitation** (a timer pin driving the housing, lock-in at its frequency): independent of V<sub>bus</sub> and
   duty, but has to compete with 20 V edges through 450 pF; not needed for a button.
+- **Higher gain on the three shunt amplifiers** (to revive the shunt sum): the drive is limited to 1.4 A, but the
+  range must hold the current limit plus HF-injection ripple and transients, so at most ≈ 2× (±1.55 A,
+  ≈ 0.8 mA per count, three resistor reworks on the IHM16M1). Earthed touch without the second hand is estimated
+  at ≈ 1.3 mA (firm) / 0.6 mA (light) at the probe sample: 0.8–1.6 counts. Gain does not fix what made the method
+  fail: the dependence on the phase currents through the dead time, three channels' gain/offset mismatch and their
+  ≈ 1 µs sampling skew (with 9 mA/µs HF-injection slope ≈ 9 mA), and the need for probe periods.
 - **Current transformer around the three motor leads** (fallback if a wire to the housing is not possible): the
   phase currents cancel magnetically, only i<sub>a</sub> + i<sub>b</sub> + i<sub>c</sub> (the common-mode current
   out of the windings into the housing) remains, at every edge, whatever the return path. Ferrite toroid, the three
   leads as one primary turn, ≈ 20 turns secondary straight into the same diode pump (R<sub>L</sub> ≈ 220 kΩ for
   ≈ 1.2 V). Estimate: ≈ 1.1 nC per V<sub>bus</sub> swing released, 2–3 nC touched (C<sub>s</sub> ≈ 50 pF assumed),
   a larger relative change than B, but C<sub>s</sub> and the AS5600 board's coupling set the baseline. Not chosen
-  because B needs no core in the motor leads; T6 if ever needed, with the patent search first (IP table).
+  because B needs no core in the motor leads; T6 if ever needed. Patent check done (2026-12-05, IP table): usable,
+  prior art expired; rules: no leakage/fault reporting, no rate-of-change contact classification. Cost: prototype
+  a clip-on EMI ferrite over the motor cable with 10–20 turns of thin wire (≈ €1–3); product ≈ €0.5–2 (toroid or
+  ready-made current-sense transformer plus winding/assembly) against ≈ €0.2 for B. Bench only: the AS5600 board's
+  ≈ 150 pF from the windings to GND adds ≈ 3.6 nC per edge to the CT's baseline.
 
 ## Milestones
 
@@ -157,7 +171,11 @@ excitation, a current transformer), search again first and record the result her
   one diagram), DESIGN.md gets the v4 decisions and IP table, FEATURES (A, CT fallback, own excitation), CHANGELOG
 
 ### T6 Fallback, only if a wire to the housing is not possible
-- [ ] T6.1 Patent search on leakage-current sensing (IP table); ferrite toroid around the three motor leads,
+- [ ] T6.1 (patent check done, IP table) Core: a small high-µ MnZn toroid is the cheapest right choice in volume
+  (≈ €0.05–0.3); a clip-on NiZn EMI ferrite works for the prototype with ≥ 20 turns (lower µ: more magnetising
+  loss); option without hand winding: a multi-line common-mode choke with one winding used as a 1:1 sense winding
+  (needs ≥ 1.5 A windings). Loaded by the diode pump the CT does not limit the common-mode current (≈ 60 mV reflected
+  into the leads). Ferrite or toroid around the three motor leads,
   ≈ 20-turn secondary into the same diode pump; scope and V<sub>out</sub> released / touched; compare with B
 
 ## Verification
