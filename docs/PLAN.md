@@ -1,194 +1,166 @@
-# Position control — plan (v3)
+# Touch on the motor housing — plan (v4)
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked/needs decision.
 
-Living documents: this plan (current phase), [DESIGN.md](DESIGN.md) (binding decisions of v1 and v2, module layout,
-power-stage contract), [LOG.md](LOG.md) (engineering log: append findings after every step, section v3),
+Living documents: this plan (current phase), [DESIGN.md](DESIGN.md) (binding decisions of v1–v3, module layout,
+power-stage contract), [LOG.md](LOG.md) (engineering log: append findings after every step, section v4),
 [FEATURES.md](FEATURES.md) (backlog), [HARDWARE.md](HARDWARE.md), [BRINGUP.md](BRINGUP.md). Anything not needed
-for the v3 goal goes to FEATURES.md. When v3 is done, its decisions move into DESIGN.md and this file is
+for the v4 goal goes to FEATURES.md. When v4 is done, its decisions move into DESIGN.md and this file is
 replaced by the next plan.
 
-## Goal (v3 done =)
+## Goal (v4 done =)
 
-The FIT1036 on nucleo_c542rc + IHM16M1 is **position-controlled, sensorless**: it moves to a commanded multi-turn
-position along a speed/acceleration-limited profile; a stationary motor can be turned by hand **as far as you like**
-and snaps back to its position on release (v2 speed loop: rests 11.7° mech off, LOG.md Z5.2); and it runs smoothly
-at 1–30 rpm (v2: stick-slip at 1 rpm, uneven at 30 rpm, LOG.md Z5.3). The angle comes from the v2 estimator (HF
-injection at low speed, back-EMF above); the AS5600 stays the bench reference only. The same code passes closed-loop
-simulations in CI on `native_sim` with a plant that has detent torque.
+In `samples/motor_demo` on nucleo_c542rc + IHM16M1 + FIT1036, a **double tap on the motor** (rotor or stator, one
+hand, no second hand on GND) is detected reliably while the drive runs or holds, in all five applications. The
+sensor is the motor's own housing: the bridge's common-mode edges drive it through the winding-to-housing
+capacitance, a touch loads it, and a small add-on circuit on the devkit (a 47 pF tap and a diode charge pump into
+PA4) turns the change into a DC voltage read once per millisecond. The current loop, the HF injection, the ISR and
+the injected ADC sequence stay unchanged. The detector is plain C with host tests replaying recorded bench traces.
 
-Scope: motors with `zero-speed = "hfi"`. Without saliency there is no angle at standstill, so the v1 align + I/f
-path gets no position mode (`-ENOTSUP`).
+Background and first bench numbers: LOG.md, "Experiment: motor housing as a touch button" (the dropped shunt-sum
+method) and section v4 (housing swing 20.7 / 18.6 / 16.7 Vpp released / light / firm at 24 V). Circuit diagrams and
+the reasoning behind them: the "Housing touch front ends" page (artifact, private), circuit B.
 
-Acceptance (bench against the AS5600, and the same in the sim; low-speed numbers set in P1.1 from the sim baseline,
-LOG.md P1.1):
+Acceptance (bench, 24 V, laptop charger plugged in = board earthed through its Y-capacitor, unless stated):
 
 | Test | Target |
 |---|---|
-| Snap back | Hold position; turn the rotor by hand ¼ turn, 1 turn and 10 turns, each way, slowly and fast (into the back-EMF region); release: returns within the speed and acceleration limits to ±1° mech of the setpoint, no fault, no overshoot beyond 5° mech |
-| Repeatability | Commanded sequence 0 → +10 turns → 0 → −10 turns → 0, repeated 20 times (crosses the HF/EMF blend on every move). At each return to 0 the encoder reads the same place to ±1° mech, with no trend over the 20 cycles (sensorless position errors would accumulate as drift) |
-| Step / move | ±90° mech step: overshoot ≤ 10 %, settled within 0.1 s; profile following error ≤ 2° mech at 1 rpm |
-| Low speed | 1 rpm and 30 rpm in speed mode: position lag behind the ideal ramp, peak to peak, ≤ 1° mech (v2 sim: 8.2 / 6.5°; floor from sense noise alone ≈ 1° at 1 rpm); never stuck at 1 rpm (v2 sim: below 20 % of the reference 75 % of the time) |
-| Budget | ISR < 50 % of the period (v2: 41 %); position loop in the 1 kHz thread. Since 2026-12-02: ISR ends before the next peak and < 80 % of the period (36 kHz PWM, LOG.md, PWM 36 kHz) |
+| Double tap | 20 of 20 double taps detected in each application (speed, position, multiturn, knob, zero friction): 10 light, 10 firm, half on the rotor, half on the stator; motor at rest/holding and spinning up to 300 rpm |
+| False events | None in 5 min per application without a double tap: hands off; a hand hovering at 1 cm; one long grab; turning the rotor by hand, also fast back-and-forth swings; app switches with their sounds; pot sweeps |
+| Latency | Event ≤ 150 ms after the second tap is released |
+| Bus voltage | The same double taps detected at 12 V and 30 V without retuning (normalised by V<sub>bus</sub>) |
+| Earth | Laptop on battery (no earth): measured and documented (hum, touch size, detection rate); not a pass criterion |
+| Budget | ISR unchanged (`ps timing` within noise of the v3 numbers, < 80 %); the touch read and detector ≤ 10 µs per 1 ms step |
+| Sim | Detector ztests pass on native_sim and native_sim/native/64 (ASan/UBSan) from synthetic and recorded traces |
 
-Expected accuracy floor: the HF angle error (−5…+8° el, repeatable per rotor position; −13…+10° el at full current,
-LOG.md Z5.1/Z5.2) divided by 11 pole pairs ≈ ±0.7° mech at rest, ±1.2° mech at full load.
+Expected signal (front end as in the decisions below, prediction from the scope readings): V<sub>out</sub> ≈ 1.48 V
+released, ≈ 1.33 V light touch (−185 counts), ≈ 1.15 V firm (−410 counts); ADC noise ≈ 2 counts.
 
 ## Decisions
 
-The v1 and v2 decisions in [DESIGN.md](DESIGN.md) stay binding except where a row below supersedes one (marked).
+The v1–v3 decisions in [DESIGN.md](DESIGN.md) stay binding.
 
 | Topic | Decision |
 |---|---|
-| Position feedback | The PLL angle, unwrapped. The ISR counts electrical turns of θ̂ (int32 wrap counter, a jump > π per cycle cannot happen below w_max) and reports turns + wrapped θ̂ in `foc_status`. The sequencer forms errors as (Δturns·2π + Δθ)/p in mechanical rad, so float32 never holds a large absolute angle. No separate filter: the PLL is the estimator |
-| Reference frame | **Relative**: position 0 = the rotor at RUN entry (after the polarity test). Sensorless gives the electrical angle only; the mechanical angle is ambiguous by 2π/p and lost on every stop (the PWM is off, the rotor coasts). No homing, no absolute position across starts. Units: mechanical rad in the core and API, degrees in the shell |
-| Loop structure | Textbook cascade in the 1 kHz thread: position controller → speed PI (v1 gains, from `speed-bandwidth-hz`) → i_q. Speed feedback of the cascade: the PLL angle difference over the 1 ms step (exact mean, 0.5 ms delay), not the 60° average the v2 speed loop uses (up to 6.4 ms late at low speed: lock loss in moves, LOG.md P2.2/P2.2b). Feedforward from the profile: speed (into the speed-PI reference) and acceleration (i_q += J·a/K_t). The speed-PI integrator takes the load, so a constant load leaves no position error. Position controller: v = sign(e)·min(K_p·\|e\|, √(2·a·\|e\|), v_max), the textbook square-root (time-optimal braking) form; K_p = 2π·`position-bandwidth-hz`, ≤ speed bandwidth / 4. Bench tuning with the measured inertia (P4.2): 20 Hz over a 25 Hz speed loop, quiet; from 30 Hz speed audible. Default position bandwidth 0.8 × speed (the textbook fifth was too soft against the detent). The sim tolerates far more (≈ 150 Hz): why is open (postponed). Any error, also many turns, returns within the acceleration and speed limits, without overshoot from saturation |
-| Profile | Online trapezoid in the sequencer: speed limited to the commanded maximum (≤ w_max), acceleration to `acceleration-rpm-per-s`; braking distance checked every step (same square-root rule, discrete form so it ends without chatter). A new target or limit applies at any time from the current reference state (no restart). No S-curve |
-| Position error (decided 2026-12-01, user: turn by hand as far as wanted, snap back) | **No following-error limit and no fault in position mode**: the reference stays where it is, however far the rotor is pushed. Holding against a hand costs up to i_max, as the v2 speed loop at 0 already does. The snap-back speed is v_max of the last move (default `max-speed-rpm`) and the acceleration limit |
-| Speed mode on the position loop (supersedes v2 RUN speed loop for HFI motors; user yes 2026-12-01) | With `zero-speed = "hfi"` speed mode runs through the position loop too: the position reference integrates the ramped speed reference, and that speed is the feedforward. Fixes the creep at 1 rpm and the drift at 0 rpm with one controller. While the target is ≠ 0 the reference is dragged along at `speed-mode-lag-degrees` (default 30° mech) behind a stalled or held rotor, so a stall does not wind up a catch-up move. Once the ramped reference reaches a target of 0 the drive holds position like position mode (no drag: snap back) |
-| Mode switching | `motor_set_speed` → speed mode, `motor_set_position` → position mode, at any time in RUN; bumpless: the profile starts from the current reference position and speed |
-| Lock loss | Sensorless position is only as good as the PLL lock: a π slip of the HF estimate or a lost EMF lock moves the position by a multiple of 2π/(2p) without any signal, and the snap-back then goes to the wrong place. Hand-turning is the hardest case and gets its own sim and bench tests. Not detected in v3; stall/observer-loss detection stays in FEATURES |
-| Injection schedule after an abrupt stop (supersedes the v2 "Blend" row in part; user decision 2026-12-01: fix in the estimator) | A fast rotor stopped by hand within a few ms slipped by whole electrical turns in the sim (P2.3: injection off, EMF gone, the averaged speed still high). The injection level and the HF weight are scheduled on min(\|ω̂_f\|, \|ê\|/ψ) (`foc_cycle_cfg.hfi_psi`, from the DT flux linkage) and rise at once; only the fade towards the EMF stays rate-limited to `hfi-fade-ms` (the v2 reason for the limit). LOG.md, P2.4 |
-| Detent torque | The detent (8 mNm at 2·f_e, 5 mNm cogging, LOG.md Z1.1) causes the uneven low speed, not the noise or the HF angle (LOG.md, P1.1). The cascade's integrated position error should fix 1 rpm (≈ 27× stiffer at 0.37 Hz); at 30 rpm the detent is near the position bandwidth (≈ 2.7×), so the detent feedforward (FEATURES) may be needed: decided in P2.3 (sim) and P4.2 (bench) |
-| Simulation | Plant gets a detent torque T_det·sin(2θ + φ) (+ optional 264-per-turn cogging) and the measured friction, fitted to the Z1.1 map, so the sim shows the stick-slip of the speed-only loop before the fix. A "hand" in the sim: an external torque profile that drives the rotor N turns at a given speed against the controller, then lets go |
-| API (extends v1 "API") | `motor_set_position(dev, pos, speed_max)` (mechanical rad, rad/s; returns `-ENOTSUP` without HFI, `-EINVAL` non-finite); `motor_status` gets `position`, `position_ref`, `position_target`, `mode`. Shell `motor pos <deg> [rpm]`, position in `motor status` |
+| Sensing principle (user, 2026-12-05: circuit B) | The housing is a floating electrode on a capacitive divider: C<sub>wh</sub> ≈ 450 pF to the windings, stray C<sub>s</sub> to board GND, the tap C<sub>m</sub>. The excitation is the drive's own common mode: with centre-aligned PWM every leg switches up and down once per period, so v<sub>cm</sub> moves by V<sub>bus</sub> in three V<sub>bus</sub>/3 steps each way at any duty and speed (no leg clamped at max duty 910 ‰). A touch adds the body's capacitance to earth (100–300 pF measured) and lowers the housing swing ΔV<sub>h</sub> = V<sub>bus</sub> · C<sub>wh</sub> / C<sub>total</sub>. No own excitation, no probe periods |
+| Measured quantity | The housing **voltage swing** through a tap, not a current in any ground path: then any return path (charger Y-capacitor, USB, earth wire, several at once) works and none can bypass the measurement |
+| Earth reference | Board GND needs an AC path to earth well above C<sub>body</sub> (≥ ≈ 1 nF). The laptop charger provides it through the USB ground and its Y-capacitor (bench: works without an earth wire; DC reading megaohms). Optional for battery use: a 4.7 nF Y-rated capacitor from board GND to the PSU's earth terminal. Without any path the touch still shows, with 50 Hz hum (T1.3) |
+| Front end | Stator → C<sub>m</sub> 47 pF C0G (≥ 2 kV in the final build, ≥ 250 V on the prototype) → R<sub>m</sub> 22 kΩ pulse-rated (R<sub>m</sub>·C<sub>m</sub> ≈ 1 µs: follows the settled housing voltage) → node P → BAT54S (D1 GND → P, D2 P → N) → node N: R<sub>L</sub> 47 kΩ ∥ C<sub>L</sub> 47 nF (τ ≈ 2 ms) → 1 kΩ → PA4. V<sub>out</sub> = k(ΔV<sub>h</sub> − 2V<sub>f</sub>)/(1 + k), k = R<sub>L</sub> f<sub>PWM</sub> C<sub>m</sub> ≈ 0.08. D1 is the charge pump's return path, not ESD protection. ESD (final build): no TVS on the housing (it swings ±10–15 V and a TVS would load the divider); C<sub>m</sub> ≥ 2 kV and R<sub>m</sub> are the barrier, a ≤ 15 pF ≈ 6 V bidirectional ESD diode at node P; optional 10 MΩ housing → GND bleeder |
+| MCU input | PA4 = ADC1_IN4, morpho CN7-32 (on the IHM16M1 only R39, not fitted: free). Regular conversion via `aux-adc-channels` (second entry after the pot) and `power_stage_stm32_read_aux()`, which injected conversions pre-empt: the current sampling keeps its timing. No change to the driver |
+| Normalisation | Invert the front end to the divider ratio r = ΔV<sub>h</sub>/V<sub>bus</sub>, with ΔV<sub>h</sub> = V<sub>out</sub>(1 + k)/k + 2V<sub>f</sub> and V<sub>bus</sub> from `motor_status`. r ≈ 0.86 released (bench, probe included); a touch lowers it by ≈ 10 % (light) to 19 % (firm). Independent of V<sub>bus</sub> and f<sub>PWM</sub> |
+| Gate | Evaluate only while the bridge switches (RUN, or STOP with excitation running). In STOP with the bridge off there are no edges: the baseline freezes and no event is possible |
+| Detector | Plain C (`samples/motor_demo/src/touch.c`, no Zephyr, like `twist.c`), stepped every 1 ms: 20 ms block means (rejects mains hum), slow baseline (≈ 5 s) frozen while touched, touch at −4 % of r below the baseline, release at −2 %, two blocks of debounce; double tap = two touches of 60–600 ms with a gap ≤ 700 ms and no third within 400 ms (rules of the dropped detector v2, commit ab11452, without its phase-current regression). Thresholds are set from the recorded traces in T3 |
+| Action (user, 2026-12-05) | A double tap switches to the next application, like B1. It replaces the triple twist, which is removed with its code (T4.1); B1 stays. Knock detection was removed already (LOG.md, "Experiment: motor housing as a touch button") |
+| Simulation | No housing model in the plant. native_sim gets the touch input from the application layer: shell `demo touch <permille>` sets the simulated drop of r (like `demo pot`). Detector tests replay recorded bench traces (CSV in the test, as for the twist) |
+| Prototype hardware | Built on the devkit without changes to either board: a small perfboard (or dead-bug) with the front end, two Dupont leads to the IHM16M1's stacking pins CN7-32 (PA4) and a GND pin, a ring lug under a stator mounting screw. See T1.1 |
 
-## IP / patents (checked 2026-12-01)
+## IP / patents (checked 2026-12-05)
 
-Not legal advice: a patent attorney's FTO is needed before a product release, especially for the US. Web searches
-(Google Patents, Justia, vendor docs), not a full search; Google Patents dates are estimates.
-
-The new parts of v3 are textbook servo control: cascaded position/speed loops, speed and acceleration feedforward,
-trapezoidal profiles and square-root braking are in control texts and products since the 1970s. The patents found on
-these ideas are expired. The angle source is the v2 estimator, whose IP rules ([DESIGN.md](DESIGN.md), IP) stay
-binding; position control adds no new estimator technique.
-
-| Patent / product | Claims (essence) | Status | Rule for this project |
-|---|---|---|---|
-| US4259626 | Follow a reference velocity until the remaining distance falls below a value, then a position-error law; integrated position error against limit cycles | Expired (1981) | Free to use; we use one continuous square-root law anyway |
-| US3586946 | Recovery from stall: maximum acceleration to the reference velocity, auxiliary error at crossover | Expired | Not used (no catch-up in speed mode) |
-| US7088077 (GM), US20040070362 | Sensorless IPM control with sinusoidal HF injection (≈ 0.3–1 kHz) in the stationary frame, through standstill | Filed ≈ 2002–2004, expired or expiring; not checked | Not our method (square wave at f_PWM/2 along d̂, v2) |
-| LineStream / TI SpinTAC (InstaSPIN-MOTION) | Position and speed control based on **Active Disturbance Rejection Control** (Gao; US8041436, US8180464 expired, **US8644963 filed 2012, possibly active to ≈ 2032**), single-parameter tuning, proprietary "st-curve" profiles | Partly active | **No ADRC / extended-state observer for the load, no bandwidth-parameterised single-knob tuning of that kind, no st-curve.** Plain PI speed loop, P/square-root position loop, trapezoid |
-| CN103427746A | SPMSM full speed range: pulsating HF injection at low speed, sliding-mode observer above | CN | v2 already uses HFI + Luenberger observer (no SMO); relevant only for sales in CN |
-| US11456687, US11722082 | Sensorless control by one-to-one assignment of admittance / flux linkage to rotor position | Active | Not our method; listed in FEATURES as FTO candidates |
-| Sensorless HFI position servo (papers: IEEE 6389307, 955987; IFAC SPMSM zero speed) | Position control on HF-injection angle estimates | Literature, no patent found | Prior art for the combination of HFI and a position loop |
-
-Detent feedforward (P4.3, checked 2026-12-02; web search and Google Patents pages, claims read from page summaries,
-not verbatim; not legal advice):
+Not legal advice: a patent attorney's FTO is needed before a product release. Three web searches (USPTO full text,
+Google Patents pages), not a full search; claims read from search summaries, not verbatim.
 
 | Patent / prior art | Claims (essence) | Status | Rule for this project |
 |---|---|---|---|
-| EP0000530A1 (1978), EP0564608A1 (1993); Jahns & Soong, "Pulsating torque minimization techniques for PMSM drives — a review" (IEEE TIE 1996) | Position-indexed cogging compensation added to the current command | Expired / literature | Prior art for a detent table or harmonics added to i_q |
-| US8058828B2 (Foxnum, 2008) | Cogging torque from speed and inertia, Fourier coefficients by band-pass filters, opposite current injected | Expired (fees, 2019) | Free |
-| US9205556B1 (Redwood Robotics / X, 2013) | Cogging profile from the winding current at encoder positions in both directions, the difference stored | Expired (fees) | Free |
-| US8541968B2 (= US20110084636A1; NOV / Grant Prideco, 2008) | Two test runs with different compensation signals, vibration/speed response of each, a closed-form complex compensation amplitude from the pair | Active to ~2030 | **No identification from paired compensation trials** (no a/b test with the response ratio formula). Identify the detent from i_q at constant slow speed instead |
-| US10333445B2 (Steering Solutions / Nexteer, 2017) | Feedforward controller: a ripple current command plus the base one turned into a **voltage command** from R, L, speed and back-EMF | Active to ~2037 | **No voltage feedforward computed from the ripple current**: the detent current is added to the current PI reference only; the current loop stays closed |
+| US5730165A (Philipp, charge-transfer "QT" sensing), US6466036B1 (charge-transfer measurement circuit) | Charge an electrode, transfer the charge to a summing capacitor, measure it | Filed 1995 / 1998: expired | Free; prior art for transferring the electrode's charge into an integrating capacitor |
+| US5650597 (capacitive touch sensor) | Synchronous rectifier re-timed to the excitation signal | Filed ≈ 1995: expired | Prior art for demodulating in step with the excitation |
+| Diode-pump frequency/capacitance meters (textbook, 1960s) | Diode pair + integrating capacitor: average current = C·ΔV·f | Literature | Prior art for the front end |
+| US10146363 (charge pump synchronised to a touch drive signal) | A **supply-boosting** charge pump enabled in step with the touch panel's AC drive | Active | Not our technique: our diode pair is a passive rectifier of the sense signal, no supply boost. Keep it passive (no switched pump synchronised to the PWM) |
+| US10587213, US10401415 (motor drive detects leakage current) | Determine and report a large leakage current of an inverter / motor | Active (filed ≈ 2017–2018) | Not used by circuit B (it measures the housing voltage, not leakage current). **The current-transformer fallback (not chosen, below) measures leakage-type current: search its claims before building it** |
+| Touch panels avoiding common-mode edges (e.g. US9927925 timing-controlled touch sensor) | Sense between the display's common-voltage edges | Active (various) | Opposite idea (the edges are interference there); we use the edges as excitation on a motor housing. No match for "touch on a motor housing, excited by the inverter's common mode" found |
 
-Rules: build only from the textbook structure above; when a design choice in P2 goes beyond it (a disturbance
-observer, a profile shape other than the trapezoid, automatic tuning), search for patents first and record the
-result here.
+Rule: if the design moves away from the passive tap + diode pump (synchronous switching demodulation, own
+excitation, a current transformer), search again first and record the result here.
 
 ## Not chosen (recorded so they are not re-evaluated from scratch)
 
-- **Following-error fault in position mode**: catches stalls and lock loss, but forbids turning the motor by hand
-  beyond the limit, which is a wanted behaviour (decided 2026-12-01).
-- **Position loop in the ISR** (PID straight to i_q at 20 kHz): higher bandwidth, but the HF angle noise (0.9° el per
-  sample) needs the averaging the 1 kHz loop gets for free, and it adds ISR cycles at 41 % budget. Revisit only if
-  P4 shows the 1 kHz loop is too slow against the detent torque.
-- **PID position loop without the speed loop**: one loop less, but the speed loop and its tested gains already exist,
-  and the cascade separates the load integrator from the position gain.
-- **Disturbance observer / ADRC** for the load: active patents (IP table); the speed-PI integrator does the job.
-- **Absolute position / homing**: needs an index (sensor or end stop); out of scope sensorless (FEATURES).
-- **Position control for align-if motors above the handover speed**: no position at standstill, so neither hold nor
-  point-to-point moves work.
-- **The AS5600 as position feedback**: would be B2 of v2 (not sensorless); stays the reference only.
+- **Triple twist and double knock as gestures** (LOG.md, "Experiment: motor housing as a touch button", knock and
+  triple-twist entries): the knock is hidden in the position loop's i<sub>q</sub> activity; the twist works (9 of 10
+  from rest) but needed ever stricter rules against snap-back false triggers and occupies the rotor as an input.
+  Replaced by the housing touch (user, 2026-12-05).
+
+- **Shunt sum i0 sampled after a probe edge** (feature/touch, LOG.md "Experiment: motor housing as a touch
+  button"): the touch is ≈ 1.6 ADC counts in the ±3 A range, the sum depends on the phase currents (≈ −0.25 mA per
+  mA through the dead time), so taps that push the rotor hide the touch; needs probe periods and ISR time.
+- **Circuit A, hand on a pad** (through-body, mutual capacitance): zero baseline and the best accuracy, but needs the
+  second hand on a pad. Earthing the board (needed by B) also makes A leak through the feet.
+- **Sensor in the GND–PE bond**: the charger's Y-capacitor and the USB/PC are parallel earth paths that conduct from
+  0 V; a diode rectifier needs ≈ 0.3 V, so they take almost all of the touch current; also carries the PSU's and
+  PC's own common-mode noise.
+- **Rectifier straight from the housing to GND**: pins the housing near 0 V, a touch barely changes the current.
+- **Fourth shunt between the three shunts and GND**: by Kirchhoff it carries exactly the sum of the three shunt
+  currents, i.e. the old i0. During the zero vector V0 (all low sides on) the motor currents cancel in it and only
+  common-mode current remains, but in every active vector it carries the DC-link current (up to ≈ 1.4 A), and the
+  rising-edge common-mode charge never passes it (it comes from V<sub>bus</sub> through the high sides). The touch
+  is ≈ 3 nC per period against ≈ 10 µC of DC-link charge, and the same transistor edges create both, a few ns of
+  switching jitter × 1 A is already larger than the touch: no timing or matched filter separates them. A
+  high-gain amplifier on it saturates in the active vectors and does not recover within the ≈ 2 µs window.
+- **Synchronous sampling of the housing voltage** with an extra ADC trigger: the injected sequence is full (4 ranks)
+  and the ISR is at ≈ 80 %; the diode pump averages every edge without timing.
+- **Own excitation** (a timer pin driving the housing, lock-in at its frequency): independent of V<sub>bus</sub> and
+  duty, but has to compete with 20 V edges through 450 pF; not needed for a button.
+- **Current transformer around the three motor leads** (fallback if a wire to the housing is not possible): the
+  phase currents cancel magnetically, only i<sub>a</sub> + i<sub>b</sub> + i<sub>c</sub> (the common-mode current
+  out of the windings into the housing) remains, at every edge, whatever the return path. Ferrite toroid, the three
+  leads as one primary turn, ≈ 20 turns secondary straight into the same diode pump (R<sub>L</sub> ≈ 220 kΩ for
+  ≈ 1.2 V). Estimate: ≈ 1.1 nC per V<sub>bus</sub> swing released, 2–3 nC touched (C<sub>s</sub> ≈ 50 pF assumed),
+  a larger relative change than B, but C<sub>s</sub> and the AS5600 board's coupling set the baseline. Not chosen
+  because B needs no core in the motor leads; T6 if ever needed, with the patent search first (IP table).
 
 ## Milestones
 
-### P0 Plan
-- [x] P0.1 This plan; LOG.md section v3; FEATURES items "position control layer" and "position-controlled very-low-speed
-  mode" point here. User decisions 2026-12-01: speed mode on the position loop, no following-error limit in
-  position mode (snap back from any distance), IP check of the new parts (table above)
+### T0 Plan
+- [x] T0.1 This plan; LOG.md section v4 (bench feasibility: housing swing, body capacitance, earth via the charger);
+  IP check (table above). User decisions 2026-12-05: circuit B; a double tap switches the application and replaces
+  the triple twist
 
-### P1 Plant and sim baseline (host)
-- [x] P1.1 Plant: detent torque (2·f_e, amplitude and phase from the Z1.1 map) and optional slot cogging; plant tests.
-  Sim scenario that reproduces the v2 problems with the speed loop: drift after a load step at 0 rpm, stick-slip at
-  1 rpm (speed sd, stop-go count). Fix the acceptance numbers above from it: `plant_params.detent`, `plant.fric_w_eps`,
-  `plant.theta_m`, `tests/sim/src/test_low_speed.c` (LOG.md, P1.1)
+### T1 Prototype front end on the devkit
+- [ ] T1.1 Build: perfboard 2 × 3 cm or dead-bug on a pin header. Parts on hand are fine for the prototype: C<sub>m</sub>
+  47 pF C0G ≥ 250 V; R<sub>m</sub> 22 kΩ; BAT54S on a SOT-23 adapter, or two through-hole Schottky diodes (BAT85,
+  BAT43; 1N4148 also works with 2V<sub>f</sub> ≈ 1.2 V); R<sub>L</sub> 47 kΩ; C<sub>L</sub> 47 nF; 1 kΩ. Housing:
+  ring lug under a stator mounting screw (check the FIT1036 mount), a short wire routed away from the phase leads.
+  Two Dupont leads: V<sub>out</sub> → CN7-32 (PA4) and GND → CN7-20 on the IHM16M1's stacking pins. ⚠ Check before
+  connecting: PA4 is free on MB2213 (UM3615 solder bridges; Arduino A2) and CN7-32 has no other load. Photo and
+  wiring in HARDWARE.md
+- [ ] T1.2 Scope with the drive holding at 24 V: node P (−0.3 … ≈ 1.8 V clamp), V<sub>out</sub> released / light /
+  firm against the prediction (1.48 / 1.33 / 1.15 V), ripple (≈ 18 mV expected), settling after the steps. Then
+  the same with C<sub>m</sub> fitted but the scope probe removed from the housing (the probe's ≈ 15 pF was part of
+  the first measurement)
+- [ ] T1.3 Earth cases: charger plugged in, laptop on battery, explicit 4.7 nF to PE. Hum amplitude on V<sub>out</sub>
+  and touch size each; decide whether the 4.7 nF goes into the documented setup
 
-### P2 Core (`lib/foc`, no Zephyr)
-- [x] P2.1 `foc_cycle`: electrical turn counter of θ̂, `foc_status.turns`; reset on leaving STOP; unaffected by a flip
-  (zeroed at RUN entry in the sequencer). Unit tests incl. `test_nonfinite.c`; ISR cost measured in the scratch
-  benchmark (LOG.md, Z5.3): `foc_status.turns`, `foc_pos_diff()`; cost from the disassembly ≈ 1 % of
-  `foc_cycle_step`, on-target timing in P4.1 (LOG.md, P2.1)
-- [x] P2.2 `foc_seq`: position reference state (turns + angle), online trapezoid profile, square-root position
-  controller with speed and acceleration feedforward, speed mode on the position loop (drag at a target ≠ 0, hold at
-  0), mode switching. New `foc_seq_cfg` fields (position bandwidth, speed-mode lag, J/K_t for the feedforward). Unit
-  tests: profile shape (reaches the target, no overshoot of the reference, limits kept, retarget mid-move both ways),
-  return from errors of many turns within the limits, bumpless switches, non-finite inputs. Core and unit tests done
-  (off by default); closed-loop probes: lock loss in moves from the speed-average delay, low speed not yet better
-  than v2: loop analysis and tuning in P2.2b (LOG.md, P2.2)
-- [x] P2.2b Loop analysis and tuning: speed feedback for the position loop with a short delay (candidate: the position
-  difference over each 1 ms step, an exact average), noise path from the estimator through K and the speed PI, gains
-  vs the 1 kHz sampling; keep lock in moves through the blend region with the detent plant; low-speed lag spread
-  towards the 1° target. The v2 speed loop stays unchanged. Done: `w_meas` from the 1 ms angle difference fixes the
-  lock loss and the noise amplification; 15 / 75 Hz (position / speed) is stable over J × 0.5…2: 1 rpm 1.2°, 30 rpm
-  2.3–2.5° mech (LOG.md, P2.2b)
-- [x] P2.3 Sim scenarios (`tests/sim/src/test_position.c`, salient plant with detent, noise on): moves of ±90° and
-  ±10 turns through the blend region; the 20-cycle repeatability sequence; hold against load steps; the sim "hand"
-  turning the rotor ¼, 1 and 10 turns slow and fast, release, back to the setpoint; 1 and 30 rpm in speed mode;
-  stall in speed mode (no catch-up after release); J ±50 %, Rs/L ±30 %. v1 and v2 scenarios pass unchanged. Done
-  (`sim_position`, 7 scenarios): all positions within 0.5° mech; 30 rpm lag 2.4° (target 1°, detent); a hand that
-  stops a fast rotor within a few ms can slip the estimate (LOG.md, P2.3)
+### T2 Read path and recordings
+- [ ] T2.1 motor_demo overlay: `aux-adc-channels = <10 4>`, PA4 pinctrl; read every 1 ms next to the pot; time
+  cost of the second regular conversion in the loop. Shell `demo touch log <s>`: V<sub>out</sub>, V<sub>bus</sub>,
+  r, state, speed, i<sub>q</sub> per 1 ms (like `demo log`); `ps timing` unchanged
+- [ ] T2.2 Recordings for the detector (CSV, with a known sequence): released, hover, light and firm taps and
+  double taps on rotor and stator, long grab, hand turning, triple twist, spinning 30–300 rpm, app switches with
+  sounds, pot sweeps, 12 / 24 / 30 V, charger and battery. Check r against V<sub>bus</sub> and duty (at high
+  modulation one leg's up and down edges come within ≈ 2.5 µs, close to R<sub>m</sub>C<sub>m</sub>)
 
-- [x] P2.4 Estimator: injection back at once after an abrupt stop (decision row above). Instant hand stops from
-  100–500 rpm: 5 of 32 slipped before, 0 of 32 after; the |ê|/ψ schedule takes the worst transient angle error from
-  180° to 26° el. Scenario `test_hand_instant_stop` (LOG.md, P2.4)
+### T3 Detector (plain C, host-tested)
+- [ ] T3.1 `src/touch.c` / `touch.h`: normalisation to r, gate, 20 ms blocks, baseline, hysteresis, double-tap
+  rules; non-finite inputs (NaN V<sub>bus</sub> or reading) → no event, baseline untouched. Thresholds from T2.2
+- [ ] T3.2 Host tests in the sample's native_sim self-check and/or a ztest suite: synthetic traces (steps, taps of
+  each length, hum, drift, gate off) and the recorded T2.2 traces replayed: all double taps found, no false event;
+  offline replay equals the C code (as for the twist)
 
-### P3 Device and shell
-- [x] P3.1 Binding: `position-bandwidth-hz`, `speed-mode-lag-degrees`; BUILD_ASSERTs (position bandwidth ≤ speed
-  bandwidth / 4). `motor_set_position`, status fields, shell `motor pos` and status lines; `tests/motor` scenario
-  `pmsm.motor.position` (move, hold, mode switch, `-ENOTSUP` on align-if). Done: `position-bandwidth-hz` (0 = speed /
-  5), `speed-mode-lag-degrees` (30); `motor_set_position()` (`-EAGAIN` when not started); suite `motor_position` in the
-  existing scenarios (pmsm.motor.hfi: move, snap back, speed mode, errors, shell; align-if: `-ENOTSUP`); motor_basic
-  on nucleo: speed 75 Hz (LOG.md, P3.1)
+### T4 Integration and acceptance
+- [ ] T4.1 motor_demo: remove the triple twist (`src/twist.c` / `twist.h`, its hooks and self-check in `main.c`,
+  `CMakeLists.txt`, `sample.yaml`, README.rst, the guide); `demo log` stays as a diagnostic. The double-tap action
+  (decision row), its sound, `demo touch <permille>` on native_sim, the
+  guide PDF (`scripts/gen_demo_pdf.py`), README.rst of the sample; sample.yaml self-check
+- [ ] T4.2 Bench acceptance runs (table above), `ps timing`, results in LOG.md
 
-### P4 Hardware
-- [x] P4.1 `samples/hfi_bench`: `zs` position profiles logged against the AS5600 (position error, following error,
-  speed sd). Snap back after hand turns, repeatability sequence, ±90° steps, 1 / 30 rpm. ISR timing (`ps timing`)
-  Bench code done (`zs pos/hold/rep/step/slow`, native_sim self-check). Automated bench runs done: steps ≤ 0.3 %
-  overshoot, within 1° after ≤ 136 ms; repeatability 20 × ±10 turns within 0.11° mech, no trend; low speed lag spread
-  2.7–3.8° (1 rpm) and 4.3° (30 rpm) against 1°, partly encoder and HF-axis error; ISR max 42 %. Hand test: pushed
-  3.09 turns, rests 0.00° mech from the start. The low-speed gap goes to P4.2 (LOG.md, P4.1)
-- [x] P4.2 Tune the defaults (position bandwidth, speed-mode lag) from P4.1; decide on the detent feedforward (only if
-  the low-speed target is missed; then plan it here as P4.3, with a patent search first)
-  Status: measured inertia in the parameters, defaults 25 / 20 Hz confirmed on the bench (LOG.md, P4.2). Low speed
-  misses 1° (bench 2.5° at 1 rpm, 3.8° at 30 rpm; ≈ 1.6° of it is the estimate floor): decided (user, 2026-12-02) to
-  keep P4.2 open for the detent feedforward, P4.3. Postponed: why the hardware's speed-loop limit is far below the sim's
-- [x] P4.3 Detent feedforward: patent search first (record here); measure the detent torque against the electrical
-  angle on the bench (amplitude and phase of the 2- and 4-per-period lines, and the 24-per-period cogging if it is
-  electrical); i_q feedforward −T_det(θ̂_e)/K_t on the position loop's current reference; sim scenario with the plant's
-  detent; bench `zs slow` against P4.2 (control error at 30 rpm). Done: `foc_harm`, `foc_seq_set_detent()`, sim 30 rpm
-  2.33 → 0.25°; bench identifies 8.1 mNm at 2 per period (Z1.1 map: 8.0), 30 rpm 3.8 → 3.0°, 1 rpm unchanged (≈ 2.4°).
-  The low-speed target (1°) is not met in v3: the rest (estimate floor ≈ 1.6°, ≈ 3° loop error of unknown origin at
-  30 rpm, the sim/bench gap in the speed-loop limit) is in FEATURES (LOG.md, P4.3)
+### T5 Docs
+- [ ] T5.1 HARDWARE.md (add-on circuit, values, wiring, earth requirement, ESD for a demo build), BRINGUP stage
+  (scope checks of T1.2), README (the housing as a touch electrode: divider, common-mode excitation, diode pump;
+  one diagram), DESIGN.md gets the v4 decisions and IP table, FEATURES (A, CT fallback, own excitation), CHANGELOG
 
-- [x] P4.4 Hiss at hold (user, 2026-12-04): the HF angle noise through the 1 ms speed difference and the speed-PI
-  gain. Speed-feedback low-pass (`position-speed-filter-hz`), run-time `motor filter` / `motor gains`. Bench i_q sd
-  at hold: 1.5 → 4.5 V injection halves it, the 70 Hz filter halves it again: 20 → 3.8 mA, quiet (user). 18 / 15 Hz
-  gains (2.7 mA) fail snap-back, load-step and low-speed targets in the sim: kept at 25 / 20 (user). A notch against
-  a 60–95 Hz hold oscillation had no effect: removed (LOG.md, hold hiss)
-
-### P5 Docs
-- [x] P5.1 README (control loop P&ID and signal flow with the position loop, profile, position frame and its limits),
-  integration guide properties, BRINGUP stage, DESIGN.md gets the v3 decisions and IP table, FEATURES cleaned up,
-  CHANGELOG
-  Done: README "Position control" (loop, profile, speed mode, detent feedforward, limits), P&ID with ZIC 400,
-  signal flow (thread band, v2 states); BRINGUP stages 15 (inertia) and 16 (position loop); DESIGN.md v3 goal,
-  decisions, alternatives, IP tables; FEATURES "Position control: beyond v3"; CHANGELOG (LOG.md, P5.1)
+### T6 Fallback, only if a wire to the housing is not possible
+- [ ] T6.1 Patent search on leakage-current sensing (IP table); ferrite toroid around the three motor leads,
+  ≈ 20-turn secondary into the same diode pump; scope and V<sub>out</sub> released / touched; compare with B
 
 ## Verification
 
 As in [DESIGN.md](DESIGN.md#verification) (twister on native_sim, native_sim/native/64 with ASan + UBSan,
-nucleo_c542rc builds; `scripts/lint.sh`), plus on target: the acceptance table above against the AS5600 reference and
-the ISR budget.
+nucleo_c542rc builds; `scripts/lint.sh`), plus on target: the acceptance table above and the ISR budget.

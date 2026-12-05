@@ -1713,3 +1713,40 @@ to the board ground gives that charge a return path outside the shunts, so i_a +
   peak 1032 / 2048 bytes (so 1024 did overflow), all others ≤ 36 %.
 - `late` counted 24 → 128 over those 10 starts: the known motor-thread periods lost to the offset calibration at
   each start (LOG.md, PWM 36 kHz), not the ISR.
+
+## v4: touch on the motor housing (2026-12-05)
+
+T0 bench feasibility (housing voltage as a touch electrode, circuit B); plan in PLAN.md.
+
+Idea (user): touch without the second hand on GND, with board GND bonded to earth. Instead of measuring a return
+current, the housing is treated as a floating node on a capacitive divider (C_wh to the windings, stray to GND); a
+touch adds the body's capacitance to earth and lowers the housing's swing. Proposed front end (not built): 47 pF C0G +
+22 kΩ tap from the stator into a BAT54S charge pump, R_L 47 kΩ ∥ C_L 47 nF, 1 kΩ to PA4 (ADC1_IN4, morpho CN7-32,
+free on the IHM16M1 since R39 is not fitted), read as an aux channel in the 1 ms loop (no ISR change).
+
+- **Body to earth (multimeter, thumb to the socket's PE pin):** 100 pF in shoes, 300 pF in socks (tiled floor on
+  concrete). Board GND to PE: megaohms, so the USB/PC does not earth the board here; a wire to PE was added for the test.
+- **Multimeter on the housing is useless for this:** no capacitance reading to PE (motor running or not); DC 106 mV
+  released / 95 mV touched. The meter averages the 36 kHz swing and its 10 MΩ holds the housing at DC.
+- **Scope (Hantek 2D72, 5 V/div, 10 µs/div, clip on board GND, tip on the housing; 24 V, motor running, board earthed;
+  read from photos, ±5 %):** three V_bus/3 common-mode steps each way per 28 µs period, as expected. Housing swing
+  ≈ 20.7 Vpp released (ratio 0.86 of V_bus, probe ≈ 15 pF included), ≈ 18.6 Vpp light touch (−10 %), ≈ 16.7 Vpp
+  pressing hard (−19 %). As capacitance added to the divider (C_wh = 450 pF): +60 pF light, +125 pF hard. No visible
+  settling after the steps at 10 µs/div: the floor path is fast compared with the period.
+- **Finding:** the change depends on finger pressure: the skin contact acts as a series capacitance, so a light
+  touch gives about half the effect of a firm one. Through the proposed front end, predicted ≈ 1.48 V released,
+  1.33 V light (−185 counts), 1.15 V firm (−410 counts), against ≈ 2 counts of ADC noise.
+- **Open:** Vpp by the scope's own measurement instead of photos; a quick tap (≤ 100 ms) on the rotor; the same
+  test with the board unearthed for comparison.
+- **Correction: the board was already earthed for AC.** Without the extra earth wire the touch works just as well. The
+  megaohm reading only shows there is no DC path; the laptop charger couples the USB ground to its earth pin through
+  its Y-capacitor (nF, far above C_body), which an ohmmeter cannot see. So B needs an AC path from board GND to earth
+  of ≫ C_body (≥ ≈ 1 nF), not a wire.
+- **Charger unplugged (laptop on battery):** the swing still drops on touch (the loop closes through the system's own
+  capacitance to earth, the bench PSU's included), but the whole trace moves up and down slowly, presumably 50 Hz
+  mains coupled onto the floating system. For the planned C_m tap this is a slow shift that the diode clamp follows:
+  ≈ 7 mV at the output per 10 V of hum at 47 pF, removed by 20 ms block means. Hum amplitude and touch size on
+  battery not measured yet.
+- **Decision (user):** circuit B goes ahead as v4 (PLAN.md). A double tap on the housing switches the application and
+  replaces the triple twist, whose code is removed in T4.1; the twist and knock work stays recorded above in
+  "Experiment: motor housing as a touch button". B1 stays.
