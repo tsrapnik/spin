@@ -270,6 +270,41 @@ properties:
       Above this speed the injection fades out (hysteresis to
       hfi-blend-high-rpm). At least hfi-blend-high-rpm.
 
+  hfi-angle-offset-millidegrees:
+    type: int
+    default: 0
+    description: |
+      HF angle correction: constant offset of the HF axis from the rotor,
+      electrical millidegrees (the PLL locks to the HF axis minus the
+      correction). Measured against an encoder (samples/hfi_bench,
+      "zs errmap" / "zs hfimap").
+
+  hfi-angle-harmonics:
+    type: array
+    description: |
+      HF angle correction, angle-dependent part: up to 4 triplets
+      <order a b>, a cos(order theta) + b sin(order theta) in electrical
+      millidegrees at the electrical angle theta. On the FIT1036 + IHM16M1
+      mostly order 6 (docs/LOG.md, P4.4).
+
+  hfi-cross-saturation-millidegrees-per-amp:
+    type: int
+    default: 0
+    description: |
+      HF angle correction, load-dependent part: the HF axis leads the rotor
+      by this much per amp of q current (cross-saturation), electrical
+      millidegrees per amp.
+
+  detent-feedforward:
+    type: array
+    description: |
+      Detent (cogging) feedforward added to the q-current reference: up to
+      8 triplets <order a b>, a cos(order theta) + b sin(order theta) in
+      microamps at the electrical angle theta. Identified at constant slow
+      speed ("motor detent" shell command, samples/hfi_bench "zs detent").
+      Applied in speed, position and torque mode, each order faded out with
+      speed.
+
   hfi-fade-ms:
     type: int
     default: 20

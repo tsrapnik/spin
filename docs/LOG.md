@@ -1817,3 +1817,80 @@ free on the IHM16M1 since R39 is not fitted), read as an aux channel in the 1 ms
   ±150 mNm 100 ms: through all detents, stops on the end detent; 100 mNm steady: 21° into the wall, back to detent 3.
   Every rest within 2° of a detent. Host check of `knob_step()`: ±2.5° noise on the midpoint, 20 000 steps, no
   detent change and a constant torque; NaN position → 0 Nm. Not yet on the bench.
+
+## Follow-up: HF angle correction and detent feedforward (P4.4, 2026-12-05)
+
+Goal: take out of the estimate what is repeatable (HF axis error) and then as much of the detent as the
+estimate allows (the 24-per-period slot cogging was thought unreachable: ±6° el of HF error is ±144° of
+its phase). Everything measured on the bench (`samples/hfi_bench` against the calibrated AS5600) before it went
+into the device.
+
+#### P4.4 library
+
+- `foc_cycle_cfg` gets an HF angle correction: δ = k_cross·i_q + offset + Σ (a cos nθ + b sin nθ) at the
+  injection axis (up to `FOC_HFI_MAP_MAX` = 4 orders); the PLL locks to the HF axis minus δ. Sim
+  (`test_hfi_cycle.c`): with the plant's cross-saturation (9.25° el/A) the angle under load is +0.49 / +0.39 /
+  +0.73° el off instead of +4.19 / +7.68 / −6.56° el; a map shifts the lock by exactly −δ(θ̂).
+- `foc_seq`: detent table up to 8 orders ≤ 64; each order fades from full weight at 22.5° of its phase per step
+  to none at 45° (no aliasing at the 1 kHz step: n = 24 at 14 → 28 rpm); also applied in current (torque) mode.
+  `foc_seq_fit_start/stop` collect i_q − i_ff against the angle in the step (the identification now lives in the
+  library, not in the bench sample).
+- **Timing** (ISR at 36 kHz, period 27.8 µs): without correction run mean 21.2 / max 21.8 µs (79 %). The
+  map evaluated per cycle with a sin/cos per order: 23.1 / 27.0 µs, **3 late** — over budget, and the UART
+  dropped characters. One sin/cos and complex powers: 24.0 / 24.5 µs (88 %). Tabulated at init (129 points,
+  linear interpolation at the axis): **21.9 / 22.4 µs (81 %)**, late 0. So the table it is, which also makes
+  the number of orders free in the ISR.
+
+#### P4.4 bench: the HF error is a 6th harmonic
+
+- `zs errmap <rpm> <s>`: speed mode both ways, every ~2 ms the estimate error (PLL − encoder) fitted against
+  the PLL angle (orders 1 2 3 4 6 12 24) and against the mechanical angle (1 2 11 22), i_q and the lag
+  behind the ideal ramp against the electrical angle.
+- At 2 rpm, 1.5 V injection: **n 6: 5.8–6.0° el** (sin), n 12 ≈ 1.2–2.4° el (its value depends on the
+  indexing angle while the 6th is in), n 2 ≈ 0.9°, n 4 ≈ 0.6°; mechanical orders ≤ 0.5°; the same in both
+  directions. At 4.5 V injection the same map (n 6 6.0°): not dead time (that would scale with 1/V_h), a
+  saliency harmonic of the motor. So it is the "position-dependent HF axis offset" of P2.2b, now resolved:
+  the 1.6° mech estimate floor was mostly this one line.
+- `zs hfimap apply [orders]` adds the last errmap to the map; three passes (each restart, re-measure, apply):
+  map offset +0.37°, n 6 (+0.22, +6.36), n 12 (+0.22, +0.12), n 2 (−0.92, −0.11), n 4 (−0.34, −0.56) ° el.
+  Residual all orders ≤ 0.23° el at 1.5 V, ≤ 0.27° el at 4.5 V.
+- Estimate spread in `zs slow` (deg mech p-p, encoder residual and noise included): 1.4–1.5 → **0.38–0.48**
+  (4.5 V).
+- Cross-saturation (9.25° el/A from P2.x) not yet checked on the bench: no load rig in the errmap; kept at 0
+  in the DT values.
+
+#### P4.4 bench: the slot cogging is small
+
+- With the corrected angle the fit sees **no 24-per-period line**: i_q at 2 rpm 0.23–0.5 mNm (encoder-indexed
+  too, so not an estimate artefact), and the lag ripple at 10 rpm (where the loop does not follow it) is
+  0.04–0.05° mech at n 24, which by J ω² is ≈ 1 mNm at most. The 5 mNm `FIT1036_COGGING24` of Z1.1 (read from
+  bin 24 of a 120-point map, "could also be 24 per turn") is not 24 per electrical period; the sim keeps it as a
+  pessimistic case. Lag ripple per mechanical turn: ≤ 0.02° (n 1, 2, 11), 0.14° at 22/turn (= n 2 el).
+- Detent (5 rpm, 4.5 V, map on, plus one `refine` pass): n 2 (−21.9, −30.4) mA = 5.9 mNm, n 4 (8.6, 6.5) mA =
+  1.7 mNm, n 6 < 0.5 mNm (dropped). Repeatability between identifications ≈ ±10 mA on n 2.
+- Lag spread in `zs slow`, deg mech p-p at 1 / 5 / 30 rpm:
+
+  | | 1 rpm | 5 rpm | 30 rpm |
+  |---|---|---|---|
+  | as before (1.5 V, nothing) | 1.97 | 3.07 | 3.41 |
+  | detent n 2, 4 only (old `zs detent`) | 1.41 | 2.57 | 2.58 |
+  | HF map (4.5 V) | 0.48 | 1.39 | 2.13 |
+  | HF map + detent n 2 4 6, refined | **0.41** | **1.36** | **1.90** |
+
+  What is left at 5–30 rpm is the loop's ("control") spread, broadband: the periodic content in electrical
+  and mechanical orders sums to ≈ 0.3°. It is HF angle noise through the loop, not detent.
+- Sim (`test_position.c`): the i_q fit gets 0.7 of the plant's n 24 in one pass at 2 rpm; at 1–2 rpm the
+  cogging ripple stops the rotor in each slot, friction becomes synchronous and biases the fit (0.65–1.2× at
+  0.5–2 rpm). Tried and dropped: a torque balance with the acceleration from the angle (double difference, and
+  per harmonic from the position ripple): the estimate does not resolve the 24th-order ripple (0.95–3.8×, sign
+  flips). A second pass with half the difference gets the sim close; more passes overshoot.
+
+#### P4.4 device
+
+- DT: `hfi-angle-offset-millidegrees`, `hfi-angle-harmonics` (triplets `<n a b>` mdeg el; not `…-map`, which
+  devicetree reserves for nexus maps), `hfi-cross-saturation-millidegrees-per-amp`, `detent-feedforward`
+  (triplets in µA). The bench values in `fit1036.h` / `FIT1036_DT_CORRECTIONS`, used by motor_basic and
+  motor_demo on the nucleo.
+- motor_demo with them: starts, holds (26 mA of detent feedforward at rest, torque command 0), motor-thread late
+  count unchanged after start. A 15 mNm kick in "zero friction" ran on at ≈ 400 rpm: that app's own behaviour
+  (no deceleration by design), not the correction.

@@ -142,7 +142,7 @@ c ≠ 0; flux states keep them consistent. Both λ follow from one co-energy, so
 (∂λ_d/∂i_q = ∂λ_q/∂i_d = −k·i_q) and T_e does no work over a closed current cycle.
 
 T_c is Coulomb friction (a passive load, sign smoothed in the sim), T_load an active torque, T_det the detent
-(cogging) torque with zero current, Σ T_n·sin(nθ + φ_n) (FIT1036: 8 mNm at n = 2, 5 mNm at n = 24, from the encoder map). With the PWM off the
+(cogging) torque with zero current, Σ T_n·sin(nθ + φ_n) (FIT1036: 6–8 mNm at n = 2, ≈ 2 mNm at n = 4; the encoder map's 5 mNm line is not at n = 24, LOG.md, P4.4). With the PWM off the
 sim holds the currents at 0 (valid while the line-to-line EMF stays below V_bus). The simulated power stage can add
 current-sense noise and ADC quantisation (seeded, off by default; the IHM16M1 values reproduce the bench's HF angle
 noise).
@@ -377,14 +377,20 @@ dragged along at most `speed-mode-lag-degrees` (30°) ahead of it, so it does no
 Holding 0 and position mode have no such limit: there is **no following-error fault**, the rotor comes back from any
 distance.
 
-**Detent feedforward** (bench sample `zs detent`, core `foc_seq_set_detent()`): the detent torque is a function of the
-electrical angle, so the i_q the loop needs at constant slow speed, fitted against θ̂ (Fourier, orders 2 and 4 per
-electrical period, mean of both directions), is fed forward. On the FIT1036 it finds 8.1 mNm at twice the electrical
-frequency (the encoder map: 8.0 mNm) and takes the 30 rpm lag from 3.8 to 3.0°; the slot cogging at 24 per period
-cannot be indexed without a sensor (the HF angle error is ±6° el).
+**Detent feedforward** (core `foc_seq_set_detent()` and `foc_seq_fit_*`, DT `detent-feedforward`, bench
+`zs detent`): the detent torque is a function of the electrical angle, so the i_q the loop needs at constant slow
+speed, fitted against θ̂ (Fourier, mean of both directions), is fed forward, each order faded out with speed. On the
+FIT1036: 5.9 mNm at twice and 1.7 mNm at four times the electrical frequency. There is no 24-per-period slot cogging
+worth taking out (≤ 1 mNm, LOG.md, P4.4).
 
-**Limits.** At low speed the bench stays at 2–3° mech of lag spread (target was 1°): ≈ 1.6° is the HF estimate's
-error that depends on the rotor position, the rest a loop error not yet explained. The speed loop gets audibly noisy
+**HF angle correction** (DT `hfi-angle-offset-millidegrees`, `hfi-angle-harmonics`,
+`hfi-cross-saturation-millidegrees-per-amp`): the HF axis is off the rotor by a repeatable function of the angle,
+on the FIT1036 a 6th harmonic of 6° el (a saliency harmonic, the same at any injection level). Measured once
+against an encoder, tabulated at init and subtracted before the PLL: the estimate spread drops from ≈ 1.5° to
+0.4–0.5° mech.
+
+**Limits.** At low speed the bench reaches 0.4° mech of lag spread at 1 rpm, 1.4–1.9° at 5–30 rpm (target was 1°):
+the estimate is 0.4–0.5° of it, the rest broadband loop error (HF angle noise), not detent. The speed loop gets audibly noisy
 above ≈ 25 Hz on the bench while the sim allows ≈ 150 Hz. A slip of the estimate (e.g. a fast rotor stopped dead,
 fixed for the sim cases in v3) would move the position without notice. See docs/FEATURES.md, "Position control:
 beyond v3". The gains assume the right inertia (`inertia-nano-kg-m2`): the FIT1036's was 4× the first estimate.

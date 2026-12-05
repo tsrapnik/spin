@@ -79,6 +79,8 @@
 		/* Start and run through zero speed with HFI (docs/LOG.md, Z5). */
 		zero-speed = "hfi";
 		FIT1036_DT_HFI;
+		/* HF angle map and detent feedforward measured on the bench (LOG.md, P4.4). */
+		FIT1036_DT_CORRECTIONS;
 		/*
 		 * Quiet hold (docs/LOG.md, hold hiss): the HF angle noise through the
 		 * 1 ms speed difference was an audible hiss. 4.5 V injection halves

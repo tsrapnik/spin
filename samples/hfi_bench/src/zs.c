@@ -95,9 +95,6 @@ static bool pwm_on;
 static atomic_t active;
 
 static K_MUTEX_DEFINE(lock); /* seq and the API. */
-/* Detent identification (zs detent): the thread fits i_q against the PLL angle while set. */
-static atomic_t fit_on;
-static struct foc_harm_fit fit; /* thread only while fit_on */
 /* Torque test (zs inertia): the thread sends i_q = tq_ma instead of the sequencer's. */
 static atomic_t tq_on;
 static atomic_t tq_ma;
@@ -176,10 +173,6 @@ static void zs_thread(void *a, void *b, void *c)
 		k_mutex_lock(&lock, K_FOREVER);
 		status_read(&st);
 		struct foc_cmd c = *foc_seq_step(&seq, &st);
-
-		if (atomic_get(&fit_on) != 0 && c.state == FOC_STATE_RUN) {
-			foc_harm_fit_add(&fit, st.theta, c.i_ref.q);
-		}
 
 		if (atomic_get(&tq_on) != 0 && c.state == FOC_STATE_RUN) {
 			c.i_ref.d = 0.0f;
@@ -973,20 +966,22 @@ static void print_harm(const struct shell *sh, const char *what, const struct fo
 }
 
 /*
- * zs detent <rpm> | off | show: identify the detent feedforward at constant
- * slow speed (P4.3): each direction two electrical periods after 0.3 s of
- * run-in, the commanded i_q fitted against the PLL angle once per step
- * (orders 2 and 4), the mean of both directions (friction drops out). The
- * result is applied at once and kept for later starts. Without
- * identification trials (docs/PLAN.md, IP).
+ * zs detent <rpm> [refine] [orders ...] | off | show: identify the detent
+ * feedforward at constant slow speed (P4.3, P4.4) with the sequencer's fit:
+ * each direction two electrical periods after 0.3 s of run-in, the commanded
+ * i_q (feedforward included) against the PLL angle once per step, the mean
+ * of both directions (friction drops out). Default orders 2 4 24. Without
+ * "refine" it starts from no feedforward; with it the current one stays on
+ * and half the difference is taken (one pass misses what the loop lets
+ * through). Applied at once, kept for later starts. Without identification
+ * trials (docs/PLAN.md, IP).
  */
 static int cmd_detent(const struct shell *sh, size_t argc, char **argv)
 {
-	ARG_UNUSED(argc);
-
-	static const unsigned int orders[FOC_HARM_MAX] = {2U, 4U, 0U};
+	unsigned int orders[FOC_HARM_MAX] = {2U, 4U, 24U};
 	struct foc_harm r[2][FOC_HARM_MAX];
 	struct foc_harm h[FOC_HARM_MAX];
+	bool refine = false;
 
 	if (strcmp(argv[1], "show") == 0) {
 		print_harm(sh, "detent", seq_cfg.detent);
@@ -1002,41 +997,64 @@ static int cmd_detent(const struct shell *sh, size_t argc, char **argv)
 	}
 
 	float rpm = fabsf(strtof(argv[1], NULL));
+	size_t a = 2U;
 
+	if (argc > a && strcmp(argv[a], "refine") == 0) {
+		refine = true;
+		a++;
+	}
+	if (argc > a) {
+		memset(orders, 0, sizeof(orders));
+		for (unsigned int k = 0; a < argc && k < FOC_HARM_MAX; k++, a++) {
+			orders[k] = (unsigned int)strtoul(argv[a], NULL, 10);
+		}
+	}
 	if (!running() || !(rpm >= 0.5f && rpm <= 60.0f)) {
 		shell_error(sh, "running ('zs start'), 0.5 <= rpm <= 60");
 		return -EINVAL;
 	}
-	/* Identify without feedforward. */
-	memset(h, 0, sizeof(h));
-	k_mutex_lock(&lock, K_FOREVER);
-	foc_seq_set_detent(&seq, h);
-	k_mutex_unlock(&lock);
+	if (!refine) {
+		memset(h, 0, sizeof(h));
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_set_detent(&seq, h);
+		k_mutex_unlock(&lock);
+	}
 
 	int ms = (int)(2.0f * 60000.0f / (rpm * (float)FIT1036_PP));
 
 	for (int d = 0; d < 2; d++) {
+		unsigned int cnt = 0U;
+
 		(void)zs_set_speed(d == 0 ? rpm : -rpm);
 		k_msleep(300);
 		k_mutex_lock(&lock, K_FOREVER);
-		foc_harm_fit_init(&fit, orders);
+		foc_seq_fit_start(&seq, orders);
 		k_mutex_unlock(&lock);
-		atomic_set(&fit_on, 1);
 		k_msleep(ms);
-		atomic_set(&fit_on, 0);
 		k_mutex_lock(&lock, K_FOREVER);
-		foc_harm_fit_get(&fit, r[d]);
+		foc_seq_fit_stop(&seq, r[d], &cnt);
 		k_mutex_unlock(&lock);
-		if (!running()) {
-			shell_error(sh, "drive stopped");
+		if (!running() || cnt == 0U) {
+			shell_error(sh, "drive stopped (%u samples)", cnt);
 			return -EIO;
 		}
 	}
 	(void)zs_set_speed(0.0f);
 	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
-		h[k] = (struct foc_harm){.n = orders[k],
-					 .a = 0.5f * (r[0][k].a + r[1][k].a),
-					 .b = 0.5f * (r[0][k].b + r[1][k].b)};
+		struct foc_harm m = {.n = r[0][k].n,
+				     .a = 0.5f * (r[0][k].a + r[1][k].a),
+				     .b = 0.5f * (r[0][k].b + r[1][k].b)};
+		struct foc_harm o = {0};
+
+		for (unsigned int j = 0; refine && j < FOC_HARM_MAX; j++) {
+			if (seq_cfg.detent[j].n == m.n && m.n != 0U) {
+				o = seq_cfg.detent[j];
+			}
+		}
+		h[k] = refine ? (struct foc_harm){.n = m.n,
+						  .a = o.a + 0.5f * (m.a - o.a),
+						  .b = o.b + 0.5f * (m.b - o.b)}
+			      : m;
 	}
 	print_harm(sh, "forward", r[0]);
 	print_harm(sh, "reverse", r[1]);
@@ -1045,7 +1063,241 @@ static int cmd_detent(const struct shell *sh, size_t argc, char **argv)
 	k_mutex_lock(&lock, K_FOREVER);
 	foc_seq_set_detent(&seq, h);
 	k_mutex_unlock(&lock);
-	shell_print(sh, "zs detent: applied (%d ms per direction)", ms);
+	shell_print(sh, "zs detent: applied%s (%d ms per direction)", refine ? " (refined)" : "",
+		    ms);
+	return 0;
+}
+
+/* The last zs errmap: estimate error, mean of both directions, against the PLL angle. */
+static struct foc_harm err_fit[FOC_HARM_MAX];
+static float err_mean;
+
+/*
+ * zs errmap <rpm> <s>: speed mode, each direction s seconds; against the
+ * calibrated encoder every ~2 ms: the estimate error (PLL minus encoder, el)
+ * fitted against the PLL angle (orders 1 2 3 4 6 12 24; where the HF angle
+ * correction reads its map, kept for "zs hfimap")
+ * and its mechanical angle (orders 1 2 11 22), the commanded and measured
+ * i_q against the encoder's electrical angle (orders 2 4 24); spreads
+ * before and after removing the electrical fit. Diagnosis only.
+ */
+static int cmd_errmap(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+
+	static const unsigned int oe[FOC_HARM_MAX] = {1U, 2U, 3U, 4U, 6U, 12U, 24U};
+	static const unsigned int om[FOC_HARM_MAX] = {1U, 2U, 11U, 22U};
+	static const unsigned int oi[FOC_HARM_MAX] = {2U, 4U, 24U};
+	static struct foc_harm_fit fe[2], fm[2], fi[2], fl[2], flm[2];
+	struct foc_harm he[FOC_HARM_MAX], hm[FOC_HARM_MAX], hi[FOC_HARM_MAX];
+	float rpm = fabsf(strtof(argv[1], NULL));
+	float secs = strtof(argv[2], NULL);
+	float mean[2] = {0.0f, 0.0f};
+	int ret = 0;
+
+	if (!running() || !(rpm >= 0.5f && rpm <= 60.0f) || !(secs > 0.0f && secs <= 60.0f)) {
+		shell_error(sh, "running ('zs start'), 0.5 <= rpm <= 60, 0 < s <= 60");
+		return -EINVAL;
+	}
+	for (int d = 0; d < 2 && ret == 0; d++) {
+		struct el_track t;
+		struct zs_status zs;
+		unsigned int n = 0U;
+		double sum = 0.0;
+
+		foc_harm_fit_init(&fe[d], oe);
+		foc_harm_fit_init(&fm[d], om);
+		foc_harm_fit_init(&fi[d], oi);
+		foc_harm_fit_init(&fl[d], oe);
+		foc_harm_fit_init(&flm[d], om);
+		(void)zs_set_speed(d == 0 ? rpm : -rpm);
+		k_msleep(500);
+		ret = el_track_init(&t);
+
+		int64_t t0 = k_uptime_get();
+
+		while (ret == 0 && k_uptime_get() - t0 < (int64_t)(secs * 1000.0f)) {
+			float th;
+
+			k_msleep(2);
+			ret = bench_rotor_theta_fast(&th);
+			(void)zs_get(&zs);
+			if (ret != 0) {
+				break;
+			}
+			t.acc += foc_wrap_pi(th - t.last) / (float)FIT1036_PP;
+			t.last = th;
+
+			float err = foc_wrap_pi(zs.theta - th);
+			float mech = foc_wrap_pi(t.acc);
+
+			foc_harm_fit_add(&fe[d], zs.theta, err);
+			foc_harm_fit_add(&fm[d], mech, err);
+			foc_harm_fit_add(&fi[d], th, zs.i.q);
+			/* Rotor behind the ideal ramp, rad mech, against its own angle. */
+			float lag =
+				(d == 0 ? rpm : -rpm) * RPM * (float)(k_uptime_get() - t0) * 1e-3f -
+				t.acc;
+
+			foc_harm_fit_add(&fl[d], th, lag);
+			foc_harm_fit_add(&flm[d], mech, lag);
+			sum += (double)err;
+			n++;
+			if (!running()) {
+				ret = -EIO;
+			}
+		}
+		mean[d] = (n > 0U) ? (float)(sum / (double)n) : 0.0f;
+		shell_print(sh, "%s: %u samples, mean error %+.2f deg el",
+			    d == 0 ? "forward" : "reverse", n, (double)(mean[d] * RAD2DEG));
+	}
+	(void)zs_set_speed(0.0f);
+	if (ret == 0) {
+		struct foc_harm r[FOC_HARM_MAX];
+
+		foc_harm_fit_get(&fe[0], he);
+		foc_harm_fit_get(&fe[1], r);
+		for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+			err_fit[k] = (struct foc_harm){.n = he[k].n,
+						       .a = 0.5f * (he[k].a + r[k].a),
+						       .b = 0.5f * (he[k].b + r[k].b)};
+		}
+		err_mean = 0.5f * (mean[0] + mean[1]);
+	}
+	for (int d = 0; d < 2 && ret == 0; d++) {
+		foc_harm_fit_get(&fe[d], he);
+		foc_harm_fit_get(&fm[d], hm);
+		foc_harm_fit_get(&fi[d], hi);
+		for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+			if (he[k].n != 0U) {
+				shell_print(sh, "%c err el n %2u: a %+.2f b %+.2f deg el",
+					    d == 0 ? 'F' : 'R', he[k].n,
+					    (double)(he[k].a * RAD2DEG),
+					    (double)(he[k].b * RAD2DEG));
+			}
+		}
+		for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+			if (hm[k].n != 0U) {
+				shell_print(sh, "%c err mech n %2u: a %+.2f b %+.2f deg el",
+					    d == 0 ? 'F' : 'R', hm[k].n,
+					    (double)(hm[k].a * RAD2DEG),
+					    (double)(hm[k].b * RAD2DEG));
+			}
+		}
+		print_harm(sh, d == 0 ? "F i_q" : "R i_q", hi);
+		for (int w = 0; w < 2; w++) {
+			foc_harm_fit_get(w == 0 ? &fl[d] : &flm[d], hm);
+			for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+				if (hm[k].n == 0U) {
+					continue;
+				}
+
+				float amp = sqrtf(hm[k].a * hm[k].a + hm[k].b * hm[k].b);
+
+				shell_print(sh, "%c lag %s n %2u: %.3f deg mech (a %+.3f b %+.3f)",
+					    d == 0 ? 'F' : 'R', w == 0 ? "el" : "mech", hm[k].n,
+					    (double)(amp * RAD2DEG), (double)(hm[k].a * RAD2DEG),
+					    (double)(hm[k].b * RAD2DEG));
+			}
+		}
+	}
+	return ret;
+}
+
+/*
+ * zs hfimap apply [orders] | set ... | off | show: HF angle correction from
+ * the last "zs errmap" (default the largest orders), the mean error as the
+ * offset, added to what is there; or set by hand (mdeg el); for the next
+ * start.
+ */
+static int cmd_hfimap(const struct shell *sh, size_t argc, char **argv)
+{
+	if (strcmp(argv[1], "off") == 0) {
+		memset(cycle_cfg.hfi_map, 0, sizeof(cycle_cfg.hfi_map));
+		cycle_cfg.hfi_offset = 0.0f;
+	} else if (strcmp(argv[1], "apply") == 0) {
+		struct foc_harm pick[FOC_HFI_MAP_MAX] = {0};
+
+		for (unsigned int m = 0; m < FOC_HFI_MAP_MAX; m++) {
+			float best = -1.0f;
+
+			for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+				const struct foc_harm *h = &err_fit[k];
+				float amp = h->a * h->a + h->b * h->b;
+				bool want = (argc > 2) ? false : true;
+				bool used = false;
+
+				for (size_t j = 2; j < argc; j++) {
+					want |= strtoul(argv[j], NULL, 10) == h->n;
+				}
+				for (unsigned int j = 0; j < m; j++) {
+					used |= pick[j].n == h->n;
+				}
+				if (h->n != 0U && want && !used && amp > best) {
+					best = amp;
+					pick[m] = *h;
+				}
+			}
+		}
+		for (unsigned int m = 0; m < FOC_HFI_MAP_MAX; m++) {
+			struct foc_harm *c = NULL;
+
+			for (unsigned int j = 0; j < FOC_HFI_MAP_MAX && pick[m].n != 0U; j++) {
+				if (cycle_cfg.hfi_map[j].n == pick[m].n) {
+					c = &cycle_cfg.hfi_map[j];
+				}
+			}
+			for (unsigned int j = 0;
+			     j < FOC_HFI_MAP_MAX && c == NULL && pick[m].n != 0U; j++) {
+				if (cycle_cfg.hfi_map[j].n == 0U) {
+					c = &cycle_cfg.hfi_map[j];
+					c->n = pick[m].n;
+				}
+			}
+			if (c != NULL) {
+				c->a += pick[m].a;
+				c->b += pick[m].b;
+			}
+		}
+		cycle_cfg.hfi_offset += err_mean;
+	} else if (strcmp(argv[1], "set") == 0 && argc >= 3 && (argc - 3) % 3 == 0) {
+		/* set <offset mdeg> [<n> <a mdeg> <b mdeg>] ...: replaces the map. */
+		const float k = 1e-3f * (FOC_PI_F / 180.0f);
+
+		memset(cycle_cfg.hfi_map, 0, sizeof(cycle_cfg.hfi_map));
+		cycle_cfg.hfi_offset = strtof(argv[2], NULL) * k;
+		for (size_t j = 3, m = 0; j + 2 < argc && m < FOC_HFI_MAP_MAX; j += 3, m++) {
+			cycle_cfg.hfi_map[m] =
+				(struct foc_harm){.n = (unsigned int)strtoul(argv[j], NULL, 10),
+						  .a = strtof(argv[j + 1], NULL) * k,
+						  .b = strtof(argv[j + 2], NULL) * k};
+		}
+	} else if (strcmp(argv[1], "show") != 0) {
+		return -EINVAL;
+	}
+	shell_print(sh, "HF angle correction (next start): offset %+.2f deg el",
+		    (double)(cycle_cfg.hfi_offset * RAD2DEG));
+	for (unsigned int j = 0; j < FOC_HFI_MAP_MAX; j++) {
+		if (cycle_cfg.hfi_map[j].n != 0U) {
+			shell_print(sh, "  n %2u: a %+.2f b %+.2f deg el", cycle_cfg.hfi_map[j].n,
+				    (double)(cycle_cfg.hfi_map[j].a * RAD2DEG),
+				    (double)(cycle_cfg.hfi_map[j].b * RAD2DEG));
+		}
+	}
+	return 0;
+}
+
+/*
+ * zs cross [mdeg/A]: HF angle correction for cross-saturation (the HF axis
+ * leads by k i_q), for the next start.
+ */
+static int cmd_cross(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc > 1) {
+		cycle_cfg.hfi_k_cross = strtof(argv[1], NULL) * 1e-3f * (FOC_PI_F / 180.0f);
+	}
+	shell_print(sh, "HF cross-saturation correction %.0f mdeg el/A (next start)",
+		    (double)(cycle_cfg.hfi_k_cross * RAD2DEG * 1e3f));
 	return 0;
 }
 
@@ -1085,8 +1337,14 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 	SHELL_CMD_ARG(slow, NULL, "Low speed, lag spread: slow <rpm> <s>", cmd_slow, 3, 0),
 	SHELL_CMD_ARG(inertia, NULL, "Torque step, J from w^2 vs angle: inertia <mA> <deg>",
 		      cmd_inertia, 3, 0),
-	SHELL_CMD_ARG(detent, NULL, "Detent feedforward: detent <rpm> (identify, apply) | off | show",
-		      cmd_detent, 2, 0),
+	SHELL_CMD_ARG(errmap, NULL, "Estimate error and i_q vs encoder: errmap <rpm> <s>",
+		      cmd_errmap, 3, 0),
+	SHELL_CMD_ARG(hfimap, NULL, "HF angle correction: hfimap apply [orders] | set <off mdeg> [<n> <a> <b> (mdeg)]... | off | show",
+		      cmd_hfimap, 2, 13),
+	SHELL_CMD_ARG(cross, NULL, "HF cross-saturation correction: cross [mdeg/A]", cmd_cross, 1, 1),
+	SHELL_CMD_ARG(detent, NULL,
+		"Detent feedforward: detent <rpm> [refine] [orders] (identify, apply) | off | show",
+		      cmd_detent, 2, 9),
 	SHELL_CMD_ARG(gains, NULL,
 		      "Loop gains for the next start: gains [speed Hz [pos Hz [J nano-kg-m^2]]]",
 		      cmd_gains, 1, 3),

@@ -36,6 +36,48 @@ static void hfi_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 	float psi = pos_or_zero(cfg->hfi_psi);
 
 	c->hfi_inv_psi = (psi > 0.0f) ? pos_or_zero(1.0f / psi) : 0.0f;
+
+	/* Angle correction: non-finite terms and orders out of range count as 0. */
+	c->hfi_k_cross = isfinite(cfg->hfi_k_cross) ? cfg->hfi_k_cross : 0.0f;
+	c->hfi_offset = foc_sanitizef(cfg->hfi_offset, FOC_HFI_CORR_MAX);
+	c->hfi_corr_on = (c->hfi_k_cross != 0.0f || c->hfi_offset != 0.0f) ? 1U : 0U;
+	for (unsigned int k = 0; k < FOC_HFI_MAP_MAX; k++) {
+		const struct foc_harm *m = &cfg->hfi_map[k];
+		bool ok =
+			m->n > 0U && m->n <= FOC_HARM_ORDER_MAX && isfinite(m->a) && isfinite(m->b);
+
+		c->hfi_map[k] = ok ? (struct foc_harm){.n = m->n,
+						       .a = foc_clampf(m->a, -FOC_HFI_CORR_MAX,
+								       FOC_HFI_CORR_MAX),
+						       .b = foc_clampf(m->b, -FOC_HFI_CORR_MAX,
+								       FOC_HFI_CORR_MAX)}
+				   : (struct foc_harm){0};
+		if (c->hfi_map[k].n != 0U) {
+			c->hfi_corr_on = 1U;
+		}
+	}
+	/* Tabulated: the ISR interpolates instead of a sin/cos per order. */
+	for (unsigned int k = 0; k <= FOC_HFI_TAB_N; k++) {
+		float th = -FOC_PI_F + FOC_2PI_F * (float)k / (float)FOC_HFI_TAB_N;
+
+		c->hfi_tab[k] = foc_harm_eval_n(c->hfi_map, FOC_HFI_MAP_MAX, th);
+	}
+}
+
+/*
+ * Offset of the HF axis from the rotor angle (foc_cycle_cfg.hfi_k_cross ...),
+ * rad electrical, at the q current \p iq and the injection axis \p axis;
+ * limited to +-FOC_HFI_CORR_MAX.
+ */
+static float hfi_corr(const struct foc_cycle *c, float iq, float axis)
+{
+	/* The map from its table (LOG.md, P4.4 timing): x in [0, N]. */
+	float x = (foc_wrap_pi(axis) + FOC_PI_F) * ((float)FOC_HFI_TAB_N / FOC_2PI_F);
+	unsigned int i = (unsigned int)foc_clampf(x, 0.0f, (float)FOC_HFI_TAB_N - 1.0f);
+	float f = foc_clampf(x - (float)i, 0.0f, 1.0f);
+	float m = c->hfi_tab[i] + f * (c->hfi_tab[i + 1U] - c->hfi_tab[i]);
+
+	return foc_sanitizef(c->hfi_k_cross * iq + c->hfi_offset + m, FOC_HFI_CORR_MAX);
 }
 
 void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
@@ -382,6 +424,16 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 
 		if (r.hf_valid != 0U && closed) {
 			eps = foc_hfi_error(&c->hfi, r.hf);
+			/*
+			 * Lock to the HF axis minus its known offset. eps == 0 is
+			 * how foc_hfi_error() rejects a sample: leave it at 0.
+			 */
+			if (c->hfi_corr_on != 0U && eps != 0.0f) {
+				float iq = foc_sanitizef(cmd->i_ref.q, c->i_trip);
+
+				eps = foc_clampf(eps - hfi_corr(c, iq, foc_hfi_axis(&c->hfi)),
+						 -1.0f, 1.0f);
+			}
 			c->hfi_eps = eps;
 			c->hfi_w = fminf(c->hfi_s, c->hfi_level);
 		}

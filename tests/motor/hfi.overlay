@@ -17,4 +17,13 @@
 	FIT1036_DT_HFI;
 	/* As samples/motor_basic on the bench (docs/LOG.md, P4.2). */
 	speed-bandwidth-hz = <25>;
+	/*
+	 * The correction properties end to end (DT -> foc_cycle/foc_seq), small
+	 * enough that the sim plant (no HF angle error, its own detent) runs
+	 * as without them.
+	 */
+	hfi-angle-offset-millidegrees = <(-50)>;
+	hfi-angle-harmonics = <6 0 100 12 (-50) 0>;
+	hfi-cross-saturation-millidegrees-per-amp = <100>;
+	detent-feedforward = <2 0 (-1000) 4 500 0>;
 };

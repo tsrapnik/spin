@@ -467,35 +467,30 @@ ZTEST(sim_position, test_parameter_errors)
 }
 
 /*
- * Identify the detent at constant slow speed (both directions, two
- * electrical periods each, after a run-in), fitting the commanded i_q
- * against the PLL angle once per sequencer step; the mean of the two
- * directions drops the friction (docs/PLAN.md, P4.3 and IP).
+ * Identify the detent at constant slow speed with the sequencer's fit (both
+ * directions, two electrical periods each after a run-in); the mean of the
+ * two directions drops the friction (docs/PLAN.md, P4.3 and IP).
  */
-static void identify_detent(struct pos_sim *ps, double rpm, struct foc_harm *h)
+static void identify_detent(struct pos_sim *ps, double rpm, const unsigned int *orders,
+			    struct foc_harm *h)
 {
-	const unsigned int orders[FOC_HARM_MAX] = {2U, 4U, 0U};
 	struct foc_harm r[2][FOC_HARM_MAX];
-	unsigned int per = (unsigned int)(2.0 * 60.0 / (rpm * (double)FIT1036_PP) / ps->d.p.ts);
+	double per = 2.0 * 60.0 / (rpm * (double)FIT1036_PP);
 
 	for (int d = 0; d < 2; d++) {
-		struct foc_harm_fit f;
+		unsigned int n = 0U;
 
-		foc_harm_fit_init(&f, orders);
 		foc_seq_set_speed(&ps->d.s, (float)((d == 0 ? 1.0 : -1.0) * rpm * RPM));
 		run_for(ps, 0.3);
-		for (unsigned int k = 0; k < per; k++) {
-			cycle(ps);
-			if (ps->d.k % ps->d.div == 0U) {
-				foc_harm_fit_add(&f, ps->d.st.theta, ps->d.s.cmd.i_ref.q);
-			}
-		}
-		foc_harm_fit_get(&f, r[d]);
+		foc_seq_fit_start(&ps->d.s, orders);
+		run_for(ps, per);
+		foc_seq_fit_stop(&ps->d.s, r[d], &n);
+		zassert_true(n > 0U);
 	}
 	foc_seq_set_speed(&ps->d.s, 0.0f);
 	run_for(ps, 0.2);
 	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
-		h[k] = (struct foc_harm){.n = orders[k],
+		h[k] = (struct foc_harm){.n = r[0][k].n,
 					 .a = 0.5f * (r[0][k].a + r[1][k].a),
 					 .b = 0.5f * (r[0][k].b + r[1][k].b)};
 	}
@@ -509,6 +504,7 @@ static void identify_detent(struct pos_sim *ps, double rpm, struct foc_harm *h)
 ZTEST(sim_position, test_detent_feedforward)
 {
 	const double kt = 1.5 * FIT1036_PP * (double)FIT1036_PSI;
+	const unsigned int orders[FOC_HARM_MAX] = {2U, 4U};
 	struct pos_sim ps;
 	struct foc_harm h[FOC_HARM_MAX];
 
@@ -519,7 +515,7 @@ ZTEST(sim_position, test_detent_feedforward)
 
 	foc_seq_set_speed(&ps.d.s, 0.0f);
 	run_for(&ps, 0.2);
-	identify_detent(&ps, 5.0, h);
+	identify_detent(&ps, 5.0, orders, h);
 	/* The plant: T = t sin(n theta) (phase 0) needs i_q = -t / K_t sin(n theta). */
 	printf("detent fit: n 2: a %+.4f b %+.4f A (plant: b %+.4f), n 4: a %+.4f b %+.4f A "
 	       "(plant: b %+.4f)\n",
@@ -536,6 +532,79 @@ ZTEST(sim_position, test_detent_feedforward)
 	printf("detent feedforward: lag spread 1 rpm %.2f -> %.2f, 30 rpm %.2f -> %.2f deg mech\n",
 	       l1 / DEG, f1 / DEG, l30 / DEG, f30 / DEG);
 	zassert_true(f1 < l1 && f30 < l30, "no gain");
+}
+
+/*
+ * With an accurate angle (the sim has no position-dependent HF axis offset)
+ * the 24-per-period slot cogging is indexed by the electrical angle too:
+ * identified slowly (the loop must follow it), it takes out more.
+ */
+ZTEST(sim_position, test_detent_feedforward_slot_cogging)
+{
+	const double kt = 1.5 * FIT1036_PP * (double)FIT1036_PSI;
+	const unsigned int o2[FOC_HARM_MAX] = {2U, 4U};
+	const unsigned int o3[FOC_HARM_MAX] = {2U, 4U, 24U};
+	struct pos_sim ps;
+	struct foc_harm h2[FOC_HARM_MAX], h3[FOC_HARM_MAX];
+
+	init(&ps);
+	identify_detent(&ps, 5.0, o2, h2);
+	foc_seq_set_detent(&ps.d.s, h2);
+
+	double a1 = lag_spread(&ps, 1.0, 3.0);
+	double a5 = lag_spread(&ps, 5.0, 2.0);
+
+	foc_seq_set_speed(&ps.d.s, 0.0f);
+	run_for(&ps, 0.2);
+	/*
+	 * With 24 included, slowly (24 x 11 x 2 rpm / 60 = 8.8 Hz). One pass
+	 * gets about 0.7 of it (the loop lets part through; at 1-2 rpm the
+	 * ripple stops the rotor in each slot, so friction is synchronous too).
+	 * The fit records the whole reference, feedforward included: a second
+	 * pass, half applied, gets close; more passes overshoot (LOG.md, P4.4).
+	 */
+	identify_detent(&ps, 2.0, o3, h3);
+	foc_seq_set_detent(&ps.d.s, h3);
+
+	struct foc_harm f[FOC_HARM_MAX];
+
+	identify_detent(&ps, 2.0, o3, f);
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		h3[k].a += 0.5f * (f[k].a - h3[k].a);
+		h3[k].b += 0.5f * (f[k].b - h3[k].b);
+	}
+	printf("slot cogging fit: n 24: a %+.4f b %+.4f A (plant: b %+.4f)\n", (double)h3[2].a,
+	       (double)h3[2].b, -(double)FIT1036_COGGING24 / kt);
+	zassert_within((double)h3[2].b, -(double)FIT1036_COGGING24 / kt,
+		       0.2 * (double)FIT1036_COGGING24 / kt, "n 24");
+	foc_seq_set_detent(&ps.d.s, h3);
+
+	double b1 = lag_spread(&ps, 1.0, 3.0);
+	double b5 = lag_spread(&ps, 5.0, 2.0);
+
+	printf("with n 24: lag spread 1 rpm %.2f -> %.2f, 5 rpm %.2f -> %.2f deg mech\n", a1 / DEG,
+	       b1 / DEG, a5 / DEG, b5 / DEG);
+	zassert_true(b1 < a1 && b5 < a5, "no gain from n 24");
+}
+
+/* The feedforward fades per order with speed: nothing of n 24 at 300 rpm. */
+ZTEST(sim_position, test_detent_fades_with_speed)
+{
+	struct pos_sim ps;
+	const struct foc_harm h[FOC_HARM_MAX] = {{.n = 24U, .a = 0.03f}};
+
+	init(&ps);
+	foc_seq_set_detent(&ps.d.s, h);
+	foc_seq_set_speed(&ps.d.s, (float)(300.0 * RPM));
+	run_for(&ps, 0.5);
+
+	double m = 0.0;
+
+	for (int k = 0; k < 2000; k++) {
+		cycle(&ps);
+		m = fmax(m, fabs((double)ps.d.s.i_det));
+	}
+	zassert_true(m == 0.0, "i_det %f at 300 rpm", m);
 }
 
 ZTEST_SUITE(sim_position, NULL, NULL, NULL, NULL, NULL);

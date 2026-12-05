@@ -847,6 +847,11 @@ static struct foc_cycle_cfg cyc_cfg_hfi(void)
 	c.hfi_w_off = 300.0f;
 	c.hfi_t_fade = 0.02f;
 	c.hfi_psi = 0.0096f;
+	/* HF angle correction on, so the bad values reach it. */
+	c.hfi_k_cross = 0.16f;
+	c.hfi_offset = 0.01f;
+	c.hfi_map[0] = (struct foc_harm){.n = 6U, .a = 0.004f, .b = 0.11f};
+	c.hfi_map[1] = (struct foc_harm){.n = 64U, .a = 0.01f};
 	return c;
 }
 
@@ -874,6 +879,11 @@ static const size_t cyc_fields[] = {
 	offsetof(struct foc_cycle_cfg, hfi_w_off),
 	offsetof(struct foc_cycle_cfg, hfi_t_fade),
 	offsetof(struct foc_cycle_cfg, hfi_psi),
+	offsetof(struct foc_cycle_cfg, hfi_k_cross),
+	offsetof(struct foc_cycle_cfg, hfi_offset),
+	offsetof(struct foc_cycle_cfg, hfi_map[0].a),
+	offsetof(struct foc_cycle_cfg, hfi_map[0].b),
+	offsetof(struct foc_cycle_cfg, hfi_map[1].a),
 };
 
 static bool cycle_hfi_ok(const struct foc_cycle *c)
@@ -884,7 +894,9 @@ static bool cycle_hfi_ok(const struct foc_cycle *c)
 	       in_range(c->hfi_w_lo, 0.0f, FLT_MAX) && c->hfi_w_hi >= c->hfi_w_lo &&
 	       c->hfi_w_off >= c->hfi_w_hi && isfinite(c->hfi_w_off) &&
 	       in_range(c->th_prev, -FOC_PI_F, FOC_PI_F) && in_range(c->e_mag, 0.0f, FLT_MAX) &&
-	       in_range(c->hfi_inv_psi, 0.0f, FLT_MAX);
+	       in_range(c->hfi_inv_psi, 0.0f, FLT_MAX) && isfinite(c->hfi_k_cross) &&
+	       in_range(c->hfi_offset, -FOC_HFI_CORR_MAX, FOC_HFI_CORR_MAX) &&
+	       isfinite(c->hfi_tab[0]) && isfinite(c->hfi_tab[FOC_HFI_TAB_N / 3U]);
 }
 
 static void set_field(void *cfg, size_t off, float x)
@@ -1267,6 +1279,8 @@ ZTEST(foc_nonfinite, test_harm)
 			float th = (k == 2 || k == 3) ? x : 0.5f;
 
 			zassert_true(isfinite(foc_harm_eval(h, th)), "x %e k %d", (double)x, k);
+			zassert_true(isfinite(foc_harm_eval_n(h, 2U, th)), "x %e k %d", (double)x,
+				     k);
 
 			struct foc_harm_fit f;
 			struct foc_harm r[FOC_HARM_MAX];
@@ -1289,6 +1303,18 @@ ZTEST(foc_nonfinite, test_harm)
 			seq_pos_drive(&s, (struct foc_status){.theta = th, .omega_f = 30.0f},
 				      "detent", (double)x);
 			zassert_true(isfinite(s.i_det), "x %e k %d", (double)x, k);
+
+			/* The sequencer's fit: bad angles and speeds while it collects. */
+			unsigned int cnt = 0U;
+
+			foc_seq_fit_start(&s, n);
+			seq_pos_drive(&s, (struct foc_status){.theta = th, .omega_f = x}, "fit",
+				      (double)x);
+			foc_seq_fit_stop(&s, r, &cnt);
+			for (unsigned int m = 0; m < FOC_HARM_MAX; m++) {
+				zassert_true(isfinite(r[m].a) && isfinite(r[m].b), "fit x %e k %d",
+					     (double)x, k);
+			}
 		}
 	}
 }

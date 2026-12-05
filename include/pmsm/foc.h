@@ -156,7 +156,10 @@ FOC_INLINE float foc_wrap_pi(float x)
 }
 
 /** \brief Number of harmonics in a foc_harm table (detent feedforward). */
-#define FOC_HARM_MAX 3U
+#define FOC_HARM_MAX 8U
+
+/** \brief Highest order a foc_harm table may hold (the slot cogging of 24N22P is 24). */
+#define FOC_HARM_ORDER_MAX 64U
 
 /**
  * \brief One harmonic of a periodic function of the electrical angle:
@@ -174,6 +177,9 @@ struct foc_harm {
  * set, this is a second guard); a non-finite \p theta gives 0.
  */
 float foc_harm_eval(const struct foc_harm *h, float theta);
+
+/** \brief As foc_harm_eval() over the first \p count entries of \p h only. */
+float foc_harm_eval_n(const struct foc_harm *h, unsigned int count, float theta);
 
 /**
  * \brief Least-squares fit of the harmonics of a signal sampled at angles
@@ -819,6 +825,14 @@ struct foc_hfi {
 /** \brief Smallest |k_s| foc_hfi accepts. */
 #define FOC_HFI_KS_MIN 0.01f
 
+/** \brief Orders in the HF angle map (foc_cycle_cfg.hfi_map), each a sin/cos per cycle. */
+#define FOC_HFI_MAP_MAX 4U
+
+/** \brief Largest |HF angle correction| the controller applies, rad electrical (30 deg). */
+#define FOC_HFI_CORR_MAX 0.5236f
+/** Points per electrical period of the tabulated HF angle map (linear interpolation). */
+#define FOC_HFI_TAB_N    128U
+
 /** \brief Result of foc_hfi_split(). */
 struct foc_hfi_split {
 	struct foc_ab fund; /**< Fundamental current, A. */
@@ -1041,7 +1055,9 @@ struct foc_status {
 	float hf_par;          /**< Mean along-axis HF response per volt, A/V; 0 if none. */
 	float hf_w;            /**< Weight of the HF error in the PLL, 0..1. */
 	float hf_level;        /**< Injection level 0..1 (amplitude = level * hfi_vh). */
-	float hf_eps;          /**< HF angle error of the last valid sample, [-1, 1] (~ rad). */
+	/** HF angle error of the last valid sample, after the HF angle correction, [-1, 1] (~ rad).
+	 */
+	float hf_eps;
 };
 
 /**
@@ -1098,6 +1114,29 @@ struct foc_cycle_cfg {
 	float hfi_t_fade; /**< Fade time towards the EMF (full -> 0), s; 0: immediate. */
 	/** Flux linkage for the schedule speed |e| / psi, Wb; 0: |omega_f| only. */
 	float hfi_psi;
+	/**
+	 * \name HF angle correction
+	 *
+	 * The low-inductance axis the HF error locks to is not exactly the
+	 * magnet's d axis. Its offset, HF axis minus rotor angle (rad
+	 * electrical), is modelled as
+	 *
+	 *   delta = hfi_k_cross * i_q + hfi_offset + h(theta)
+	 *
+	 * with i_q the commanded q current (cross-saturation turns the axis
+	 * with the load, LOG.md, Z3.2) and h a few harmonics of the electrical
+	 * angle, evaluated at the injection axis (identify them against an
+	 * encoder: samples/hfi_bench, "zs hfimap"). The PLL then locks to the
+	 * HF axis minus delta. All 0: no correction. The map is tabulated at
+	 * init (#FOC_HFI_TAB_N points), so its orders cost nothing in the ISR.
+	 * \{
+	 */
+	/** Axis turn per A of i_q, rad/A electrical. */
+	float hfi_k_cross;
+	/** Constant part, rad electrical. */
+	float hfi_offset;
+	/** Angle-dependent part, rad; n = 0: unused. */
+	struct foc_harm hfi_map[FOC_HFI_MAP_MAX];
 	/** \} */
 };
 
@@ -1186,16 +1225,21 @@ struct foc_cycle {
 	float hfi_k_fade;                    /**< Level change per cycle. */
 	float hfi_inv_psi;                   /**< 1 / hfi_psi, 1/Wb; 0: not used. */
 	float e_mag;                         /**< |e| of the last step, V. */
-	float hfi_level;         /**< Injection level 0..1 (amplitude = level * hfi_vh). */
-	float hfi_s;             /**< Speed part of the HF weight, rate-limited, 0..1. */
-	float hfi_w;             /**< Weight of the HF error in the PLL of the last step, 0..1. */
-	float hfi_eps;           /**< HF error of the last valid step, [-1, 1]. */
-	unsigned char meas_id;   /**< Current HF measurement window. */
-	unsigned int meas_n;     /**< Valid samples in it. */
-	float meas_sum;          /**< Sum of the along-axis response per volt, A/V. */
-	unsigned char flip_seen; /**< Last foc_cmd.flip acted on. */
-	uint32_t turns;          /**< Wraps of the PLL angle, see foc_status.turns. */
-	float th_prev;           /**< PLL angle the wraps were last counted at. */
+	float hfi_level; /**< Injection level 0..1 (amplitude = level * hfi_vh). */
+	float hfi_s;     /**< Speed part of the HF weight, rate-limited, 0..1. */
+	float hfi_w;     /**< Weight of the HF error in the PLL of the last step, 0..1. */
+	float hfi_eps;   /**< HF error of the last valid step, corrected, [-1, 1]. */
+	/* HF angle correction (foc_cycle_cfg.hfi_k_cross ...), sanitised. */
+	float hfi_k_cross, hfi_offset;
+	struct foc_harm hfi_map[FOC_HFI_MAP_MAX];
+	float hfi_tab[FOC_HFI_TAB_N + 1U]; /**< hfi_map over one period from -pi, rad. */
+	unsigned char hfi_corr_on;         /**< Any correction term is nonzero. */
+	unsigned char meas_id;             /**< Current HF measurement window. */
+	unsigned int meas_n;               /**< Valid samples in it. */
+	float meas_sum;                    /**< Sum of the along-axis response per volt, A/V. */
+	unsigned char flip_seen;           /**< Last foc_cmd.flip acted on. */
+	uint32_t turns;                    /**< Wraps of the PLL angle, see foc_status.turns. */
+	float th_prev;                     /**< PLL angle the wraps were last counted at. */
 };
 
 /**
@@ -1316,10 +1360,14 @@ struct foc_seq_cfg {
 	 */
 	float bw_wfb_hz;
 	/**
-	 * Detent feedforward (position loop only): i_q += h(theta) at the PLL
-	 * angle advanced by half a step, in A. Identify it as the i_q the
-	 * loop needs at constant slow speed (foc_harm_fit, LOG.md, P4.3); n =
-	 * 0: none.
+	 * Detent feedforward (position loop only, also in current mode): i_q +=
+	 * h(theta) at the PLL angle advanced by half a step, in A. Identify it
+	 * as the i_q the loop needs at constant slow speed (foc_seq_fit_start(),
+	 * LOG.md, P4.3); n = 0: none. Each order fades out with speed so the
+	 * 1 kHz step does not alias it: full weight up to
+	 * #FOC_SEQ_DETENT_FULL_RAD of its phase per step, none from
+	 * #FOC_SEQ_DETENT_ZERO_RAD (the 24th order of the FIT1036 at about 40 /
+	 * 80 rpm).
 	 */
 	struct foc_harm detent[FOC_HARM_MAX];
 	/** \} */
@@ -1331,6 +1379,12 @@ enum foc_seq_mode {
 	FOC_SEQ_POSITION, /**< foc_seq_set_position(): trapezoid to a position. */
 	FOC_SEQ_CURRENT,  /**< foc_seq_set_current(): fixed i_q, no speed or position loop. */
 };
+
+/** \brief Detent order at full weight up to this phase advance per step, rad (16 steps a period).
+ */
+#define FOC_SEQ_DETENT_FULL_RAD (FOC_2PI_F / 16.0f)
+/** \brief Detent order off from this phase advance per step, rad (8 steps a period). */
+#define FOC_SEQ_DETENT_ZERO_RAD (FOC_2PI_F / 8.0f)
 
 /** \brief Largest |target| of foc_seq_set_position(), rad mechanical (~16000 turns). */
 #define FOC_SEQ_POS_MAX 1.0e5f
@@ -1380,7 +1434,9 @@ struct foc_seq {
 	float i_ff;               /**< Acceleration feedforward of the last step, A. */
 	struct foc_harm detent[FOC_HARM_MAX]; /**< Detent feedforward, see foc_seq_cfg. */
 	float i_det;                          /**< Detent feedforward of the last step, A. */
-	float w_cmd; /**< Speed setpoint to the speed PI at the last step, rad/s. */
+	struct foc_harm_fit fit; /**< Detent identification, see foc_seq_fit_start(). */
+	unsigned char fit_on;    /**< The fit collects samples. */
+	float w_cmd;             /**< Speed setpoint to the speed PI at the last step, rad/s. */
 };
 
 /**
@@ -1424,9 +1480,30 @@ bool foc_seq_set_position(struct foc_seq *s, float pos, float w);
  * \brief Replace the detent feedforward table (see foc_seq_cfg.detent).
  *
  * Coefficients are clamped to +-i_max, non-finite ones and orders above
- * 64 are dropped (n = 0).
+ * #FOC_HARM_ORDER_MAX are dropped (n = 0).
  */
 void foc_seq_set_detent(struct foc_seq *s, const struct foc_harm *h);
+
+/**
+ * \brief Start identifying the detent feedforward: from the next step, every
+ *        RUN step of the position loop in speed or position mode adds the
+ *        i_q it commands (speed PI plus detent feedforward, without the
+ *        acceleration feedforward) at the angle the feedforward uses to a
+ *        fit of the orders \p n[0..FOC_HARM_MAX) (0: unused).
+ *
+ * Run it at a constant slow speed over whole electrical periods, once per
+ * direction, and average the two results (friction drops out); with the
+ * feedforward already on, the result is the whole table again (it can be
+ * refined). Without identification trials (docs/PLAN.md v3, IP). Current
+ * mode adds nothing (no loop). Restarting clears the sums.
+ */
+void foc_seq_fit_start(struct foc_seq *s, const unsigned int *n);
+
+/**
+ * \brief Stop collecting and return the fit in \p h (all 0 without
+ *        samples); \p count, if not NULL, gets the number of samples.
+ */
+void foc_seq_fit_stop(struct foc_seq *s, struct foc_harm *h, unsigned int *count);
 
 /**
  * \brief Set the speed-feedback low-pass of the position loop (see

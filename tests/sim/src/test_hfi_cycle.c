@@ -94,6 +94,69 @@ ZTEST(sim_hfi, test_angle_under_load)
 	}
 }
 
+/* As above with the cross-saturation correction (9.25 deg el per A, LOG.md, HFI improvement). */
+ZTEST(sim_hfi, test_angle_under_load_corrected)
+{
+	struct plant_params prm = hfi_salient();
+	const float iq[] = {0.4f, 0.8f, -0.8f};
+	struct foc_cycle_cfg cc = hfi_cycle_cfg();
+
+	cc.hfi_k_cross = 9.25f * (float)DEG;
+	prm.j = 1.0f;
+	for (size_t k = 0; k < ARRAY_SIZE(iq); k++) {
+		struct drive d;
+
+		drive_init(&d, &prm, &cc, &drive_seq_cfg);
+		d.manual = true;
+		d.i_noise = 2e-3f;
+		d.p.theta_e = 0.4;
+		d.cmd = (struct foc_cmd){.state = FOC_STATE_RUN};
+		drive_run(&d, 0.05f);
+		d.cmd.i_ref.q = iq[k];
+		drive_run(&d, 0.1f);
+
+		double e = drive_angle_err(&d);
+
+		printf("clamped, corrected, iq %+.1f A: angle err %+.2f deg\n", (double)iq[k],
+		       e / DEG);
+		zassert_true(fabs(e) < 1.5 * DEG, "iq %f: err %f deg", (double)iq[k], e / DEG);
+	}
+}
+
+/*
+ * HF angle map: on a plant without any axis offset, a map term shifts the
+ * lock by minus the map at the rotor angle (the map is subtracted).
+ */
+ZTEST(sim_hfi, test_angle_map_shifts_lock)
+{
+	struct plant_params prm = hfi_salient();
+	const double th0[] = {0.4, -1.0, 1.3};
+	struct foc_cycle_cfg cc = hfi_cycle_cfg();
+
+	cc.hfi_offset = 2.0f * (float)DEG;
+	cc.hfi_map[0] = (struct foc_harm){.n = 2U, .a = 0.1f, .b = -0.05f};
+	prm.j = 1.0f;
+	for (size_t k = 0; k < ARRAY_SIZE(th0); k++) {
+		struct drive d;
+
+		drive_init(&d, &prm, &cc, &drive_seq_cfg);
+		d.manual = true;
+		d.i_noise = 2e-3f;
+		d.p.theta_e = th0[k];
+		d.cmd = (struct foc_cmd){.state = FOC_STATE_RUN};
+		drive_run(&d, 0.1f);
+
+		double e = drive_angle_err(&d);
+		/* The map is read at the injection axis, i.e. the estimate th0 + e. */
+		double th = th0[k] + e;
+		double want = -(2.0 * DEG + 0.1 * cos(2.0 * th) - 0.05 * sin(2.0 * th));
+
+		printf("map, th0 %+.2f: angle err %+.2f deg, want %+.2f deg\n", th0[k], e / DEG,
+		       want / DEG);
+		zassert_within(e, want, 0.7 * DEG, "th0 %f: err %f deg", th0[k], e / DEG);
+	}
+}
+
 /*
  * Torque mode: a small i_q accelerates the free rotor from standstill through
  * the blend region to well above hfi_w_off, then the opposite i_q brings it

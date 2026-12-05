@@ -74,6 +74,26 @@
 #define FIT1036_COGGING24_MICRO_NM 5000
 
 /**
+ * \brief HF angle correction of this FIT1036 + IHM16M1 (bench against the
+ *        AS5600, docs/LOG.md P4.4): offset, electrical millidegrees.
+ *
+ * The HF axis error is mostly a 6th electrical harmonic of 6 deg el, the same
+ * at 1.5 and 4.5 V injection and in both directions (a saliency harmonic of
+ * the motor, not dead time). Per unit: measure with samples/hfi_bench.
+ */
+#define FIT1036_HFI_OFFSET_MILLIDEGREES 370
+/* clang-format off */
+/** \brief HF angle map, <order a b> triplets in electrical millidegrees (DT array cells). */
+#define FIT1036_HFI_MAP_MDEG 6 220 6360 12 220 120 2 (-920) (-110) 4 (-340) (-560)
+/**
+ * \brief Detent feedforward of this FIT1036, <order a b> triplets in
+ *        microamps (DT array cells): identified at 5 rpm with the HF map
+ *        applied plus one refining pass (P4.4). 5.9 and 1.7 mNm.
+ */
+#define FIT1036_DETENT_FF_UA 2 (-21900) (-30400) 4 8600 6500
+/* clang-format on */
+
+/**
  * \brief IHM16M1 current-sense LSB, micro-amp: 3.3 V / 4096 over
  *        0.33 ohm x 1.528 (12-bit ADC).
  */

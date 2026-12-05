@@ -6,6 +6,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #include <pmsm/foc.h>
 
@@ -72,13 +73,68 @@ void foc_seq_set_gains(struct foc_seq *s, float bw_speed_hz, float bw_pos_hz)
 void foc_seq_set_detent(struct foc_seq *s, const struct foc_harm *h)
 {
 	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
-		bool ok = h[k].n > 0U && h[k].n <= 64U && isfinite(h[k].a) && isfinite(h[k].b);
+		bool ok = h[k].n > 0U && h[k].n <= FOC_HARM_ORDER_MAX && isfinite(h[k].a) &&
+			  isfinite(h[k].b);
 
 		s->detent[k] = ok ? (struct foc_harm){.n = h[k].n,
 						      .a = foc_clampf(h[k].a, -s->i_max, s->i_max),
 						      .b = foc_clampf(h[k].b, -s->i_max, s->i_max)}
 				  : (struct foc_harm){0};
 	}
+}
+
+void foc_seq_fit_start(struct foc_seq *s, const unsigned int *n)
+{
+	unsigned int o[FOC_HARM_MAX];
+
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		o[k] = (n[k] <= FOC_HARM_ORDER_MAX) ? n[k] : 0U;
+	}
+	foc_harm_fit_init(&s->fit, o);
+	s->fit_on = 1U;
+}
+
+void foc_seq_fit_stop(struct foc_seq *s, struct foc_harm *h, unsigned int *count)
+{
+	s->fit_on = 0U;
+	foc_harm_fit_get(&s->fit, h);
+	if (count != NULL) {
+		*count = s->fit.count;
+	}
+}
+
+/*
+ * Detent feedforward at the electrical angle \p theta, rad, with the
+ * electrical speed \p w_e, rad/s: each order fades from full weight at
+ * FOC_SEQ_DETENT_FULL_RAD of phase per step to none at
+ * FOC_SEQ_DETENT_ZERO_RAD, so the 1 kHz step never aliases it.
+ */
+static float detent_eval(const struct foc_seq *s, float theta, float w_e)
+{
+	float adv = fabsf(w_e) * s->ts;
+	float x = 0.0f;
+
+	if (!isfinite(theta) || !(adv <= FLT_MAX)) {
+		return 0.0f;
+	}
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		const struct foc_harm *h = &s->detent[k];
+
+		if (h->n == 0U) {
+			continue;
+		}
+
+		float g = (FOC_SEQ_DETENT_ZERO_RAD - (float)h->n * adv) /
+			  (FOC_SEQ_DETENT_ZERO_RAD - FOC_SEQ_DETENT_FULL_RAD);
+
+		g = foc_clampf(g, 0.0f, 1.0f);
+		if (g > 0.0f) {
+			struct foc_sincos sc = foc_sincos(foc_wrap_pi((float)h->n * theta));
+
+			x += g * (h->a * sc.cos + h->b * sc.sin);
+		}
+	}
+	return foc_sanitizef(x, s->i_max);
 }
 
 /*
@@ -197,8 +253,7 @@ static void run_current(struct foc_seq *s, struct foc_pos fb, float *iq)
 	float pp = fmaxf(s->pp, 1.0f);
 
 	/* Detent feedforward as in the position loop: the torque is the one asked for. */
-	s->i_det = foc_sanitizef(foc_harm_eval(s->detent, fb.theta + pp * s->w_meas * 0.5f * s->ts),
-				 s->i_max);
+	s->i_det = detent_eval(s, fb.theta + pp * s->w_meas * 0.5f * s->ts, pp * s->w_meas);
 	s->speed.integ = i;
 	*iq = foc_clampf(i + s->i_det, -s->i_max, s->i_max);
 }
@@ -275,14 +330,19 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 	 * over the coming step), added to the current reference only: the
 	 * current loop stays closed (docs/PLAN.md, IP).
 	 */
-	s->i_det = foc_sanitizef(foc_harm_eval(s->detent, fb.theta + pp * s->w_fb * 0.5f * ts),
-				 s->i_max);
+	float th_ff = fb.theta + pp * s->w_fb * 0.5f * ts;
+
+	s->i_det = detent_eval(s, th_ff, pp * s->w_fb);
 
 	float i_add = foc_clampf(s->i_ff + s->i_det, -s->i_max, s->i_max);
 
 	c->i_ref.q = foc_clampf(
 		foc_pi_step(&s->speed, v - s->w_fb, -s->i_max - i_add, s->i_max - i_add) + i_add,
 		-s->i_max, s->i_max);
+	if (s->fit_on != 0U) {
+		/* What the rotor needs at this angle: all of i_q but the acceleration part. */
+		foc_harm_fit_add(&s->fit, foc_wrap_pi(th_ff), c->i_ref.q - s->i_ff);
+	}
 	s->pos_ref = foc_sanitizef(foc_pos_sub(s->ref, s->origin) / pp, FLT_MAX);
 }
 

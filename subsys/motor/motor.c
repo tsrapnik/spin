@@ -744,11 +744,34 @@ static int motor_init(const struct device *dev)
 	((DT_INST_PROP(n, position_bandwidth_hz) > 0)                                              \
 		 ? (float)DT_INST_PROP(n, position_bandwidth_hz)                                   \
 		 : 0.8f * (float)DT_INST_PROP(n, speed_bandwidth_hz))
-#define LD_NH(n)          ((int64_t)DT_INST_PROP(n, d_inductance_nano_henries))
-#define LQ_NH(n)          ((int64_t)DT_INST_PROP(n, q_inductance_nano_henries))
+#define LD_NH(n)        ((int64_t)DT_INST_PROP(n, d_inductance_nano_henries))
+#define LQ_NH(n)        ((int64_t)DT_INST_PROP(n, q_inductance_nano_henries))
 /* |k_s| in [FOC_HFI_KS_MIN, FOC_HFI_KS_MAX] = [1 %, 90 %], in integers. */
-#define KS_ABS_X1000(n)   ((LQ_NH(n) > LD_NH(n) ? LQ_NH(n) - LD_NH(n) : LD_NH(n) - LQ_NH(n)) * 1000)
+#define KS_ABS_X1000(n) ((LQ_NH(n) > LD_NH(n) ? LQ_NH(n) - LD_NH(n) : LD_NH(n) - LQ_NH(n)) * 1000)
 /* rpm -> rad/s electrical. */
+/* <order a b> triplets of an optional array property, scaled to SI; absent: zeros. */
+#define HARM_AT(inst, prop, i0, i1, i2, sc)                                                        \
+	COND_CODE_1(DT_INST_PROP_HAS_IDX(inst, prop, i2),                                          \
+		    ({.n = DT_INST_PROP_BY_IDX(inst, prop, i0),                                    \
+		      .a = DT_INST_PROP_BY_IDX(inst, prop, i1) * (sc),                             \
+		      .b = DT_INST_PROP_BY_IDX(inst, prop, i2) * (sc)}),                           \
+		    ({0}))
+#define MDEG (1e-3f * (FOC_PI_F / 180.0f))
+#define HFI_MAP(n)                                                                                 \
+	{HARM_AT(n, hfi_angle_harmonics, 0, 1, 2, MDEG),                                           \
+	 HARM_AT(n, hfi_angle_harmonics, 3, 4, 5, MDEG),                                           \
+	 HARM_AT(n, hfi_angle_harmonics, 6, 7, 8, MDEG),                                           \
+	 HARM_AT(n, hfi_angle_harmonics, 9, 10, 11, MDEG)}
+#define DETENT_FF(n)                                                                               \
+	{HARM_AT(n, detent_feedforward, 0, 1, 2, 1e-6f),                                           \
+	 HARM_AT(n, detent_feedforward, 3, 4, 5, 1e-6f),                                           \
+	 HARM_AT(n, detent_feedforward, 6, 7, 8, 1e-6f),                                           \
+	 HARM_AT(n, detent_feedforward, 9, 10, 11, 1e-6f),                                         \
+	 HARM_AT(n, detent_feedforward, 12, 13, 14, 1e-6f),                                        \
+	 HARM_AT(n, detent_feedforward, 15, 16, 17, 1e-6f),                                        \
+	 HARM_AT(n, detent_feedforward, 18, 19, 20, 1e-6f),                                        \
+	 HARM_AT(n, detent_feedforward, 21, 22, 23, 1e-6f)}
+
 #define RPM_ELEC(n, prop) (DT_INST_PROP(n, prop) * DT_INST_PROP(n, pole_pairs) * RPM)
 
 #define HFI_ASSERTS(n)                                                                             \
@@ -795,6 +818,13 @@ static int motor_init(const struct device *dev)
 	BUILD_ASSERT(DT_INST_PROP(n, handover_speed_rpm) < DT_INST_PROP(n, max_speed_rpm),         \
 		     "handover-speed must be below max-speed");                                    \
 	HFI_ASSERTS(n);                                                                            \
+	BUILD_ASSERT(DT_INST_PROP_LEN_OR(n, hfi_angle_harmonics, 0) % 3 == 0 &&                    \
+			     DT_INST_PROP_LEN_OR(n, hfi_angle_harmonics, 0) <=                     \
+				     3 * FOC_HFI_MAP_MAX,                                          \
+		     "hfi-angle-harmonics: up to 4 <order a b> triplets");                         \
+	BUILD_ASSERT(DT_INST_PROP_LEN_OR(n, detent_feedforward, 0) % 3 == 0 &&                     \
+			     DT_INST_PROP_LEN_OR(n, detent_feedforward, 0) <= 3 * FOC_HARM_MAX,    \
+		     "detent-feedforward: up to 8 <order a b> triplets");                          \
                                                                                                    \
 	K_KERNEL_STACK_DEFINE(motor_stack_##n, CONFIG_PMSM_MOTOR_THREAD_STACK_SIZE);               \
                                                                                                    \
@@ -826,6 +856,13 @@ static int motor_init(const struct device *dev)
 				.hfi_w_off = RPM_ELEC(n, hfi_off_rpm),                             \
 				.hfi_t_fade = DT_INST_PROP(n, hfi_fade_ms) * 1e-3f,                \
 				.hfi_psi = DT_INST_PROP(n, flux_linkage_micro_webers) * 1e-6f,     \
+				.hfi_k_cross =                                                     \
+					DT_INST_PROP(n,                                            \
+						     hfi_cross_saturation_millidegrees_per_amp) *  \
+					MDEG,                                                      \
+				.hfi_offset =                                                      \
+					DT_INST_PROP(n, hfi_angle_offset_millidegrees) * MDEG,     \
+				.hfi_map = HFI_MAP(n),                                             \
 			},                                                                         \
 		.seq =                                                                             \
 			{                                                                          \
@@ -850,6 +887,7 @@ static int motor_init(const struct device *dev)
 				.bw_wfb_hz = DT_INST_PROP(n, position_speed_filter_hz),            \
 				.lag = DT_INST_PROP(n, speed_mode_lag_degrees) *                   \
 				       (FOC_PI_F / 180.0f),                                        \
+				.detent = DETENT_FF(n),                                            \
 			},                                                                         \
 		.ex_bw_hz = DT_INST_PROP(n, excite_bandwidth_hz),                                  \
 		.stack = motor_stack_##n,                                                          \

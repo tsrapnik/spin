@@ -9,12 +9,17 @@
 
 float foc_harm_eval(const struct foc_harm *h, float theta)
 {
+	return foc_harm_eval_n(h, FOC_HARM_MAX, theta);
+}
+
+float foc_harm_eval_n(const struct foc_harm *h, unsigned int count, float theta)
+{
 	float x = 0.0f;
 
 	if (!isfinite(theta)) {
 		return 0.0f;
 	}
-	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+	for (unsigned int k = 0; k < count; k++) {
 		if (h[k].n == 0U || !isfinite(h[k].a) || !isfinite(h[k].b)) {
 			continue;
 		}
