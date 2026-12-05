@@ -72,21 +72,21 @@ static const char *const app_sound[DEMO_COUNT] = {
 /*
  * Zero-friction feedforward: friction torque over speed, mNm -> Nm.
  * nucleo_c542rc: steady-state i_q x K_t in speed mode on the bench
- * (FIT1036 + IHM16M1, 24 V, HFI; docs/LOG.md, zero friction: measured
- * friction curve), 3 s means, both directions agree within 0.5 mNm (mean
- * of both). Far above the 2.1 mNm standstill bearing friction.
+ * (FIT1036 + IHM16M1, 24 V, HFI with the HF angle map and the detent
+ * feedforward; docs/LOG.md, P4.4 zero friction), 2 s means of the 10 ms
+ * records at the measured speeds, mean of both directions (they agree
+ * within 0.3 mNm). Far above the 2.1 mNm standstill bearing friction.
  * native_sim: the sample's plant, "sim friction 2" + 20 uNm s/rad viscous.
  */
 #if defined(CONFIG_PMSM_POWER_STAGE_SIM)
 static const float fric_rpm[] = {10.0f, 1000.0f};
 static const float fric_nm[] = {2.0e-3f, 4.1e-3f};
 #else
-static const float fric_rpm[] = {10.0f,  31.0f,  52.0f,  82.0f,  113.0f, 143.0f,
-				 175.0f, 216.0f, 268.0f, 371.0f, 475.0f, 578.0f,
-				 682.0f, 785.0f, 888.0f, 938.0f, 975.0f};
-static const float fric_nm[] = {4.9e-3f,  6.0e-3f,   6.6e-3f,   9.3e-3f,   8.8e-3f,   8.7e-3f,
-				8.9e-3f,  9.5e-3f,   10.6e-3f,  11.85e-3f, 12.95e-3f, 13.9e-3f,
-				14.9e-3f, 15.75e-3f, 16.75e-3f, 15.8e-3f,  17.25e-3f};
+static const float fric_rpm[] = {10.0f,  30.0f,  51.0f,  81.0f,  111.0f, 141.0f, 172.0f, 212.0f,
+				 265.0f, 367.0f, 469.0f, 570.0f, 673.0f, 775.0f, 876.0f, 961.0f};
+static const float fric_nm[] = {6.04e-3f,  6.81e-3f,  7.20e-3f,  7.77e-3f,  8.30e-3f,  8.59e-3f,
+				9.09e-3f,  9.70e-3f,  10.82e-3f, 12.12e-3f, 13.14e-3f, 14.19e-3f,
+				14.97e-3f, 15.99e-3f, 17.03e-3f, 17.34e-3f};
 #endif
 
 static const struct device *const motor = DEVICE_DT_GET(MOTOR_NODE);

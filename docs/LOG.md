@@ -1894,3 +1894,21 @@ into the device.
 - motor_demo with them: starts, holds (26 mA of detent feedforward at rest, torque command 0), motor-thread late
   count unchanged after start. A 15 mNm kick in "zero friction" ran on at ≈ 400 rpm: that app's own behaviour
   (no deceleration by design), not the correction.
+
+#### P4.4 motor_demo: knob midpoint and zero-friction table
+
+- **Knob click at the midpoint.** The detent profile was flat at ±15 mNm (`DEMO_KNOB_MID_NM`) up to the
+  hysteresis 3° past the midpoint, where the present detent changed and the torque jumped by 30 mNm in one
+  step: it felt like a broken bearing ball. Now the torque is a function of the angle alone and passes
+  zero at the midpoint along a quarter-sine ramp of ±6° (`DEMO_KNOB_MID_RAMP_DEG`); past the midpoint the
+  next detent's profile pulls, so the hysteresis only keeps the bookkeeping from chattering. Host sweep of
+  `knob_step()` both ways in 0.08° steps: largest torque step 0.39 mNm (was 30). The rotor can rest only
+  within ~0.5° of the midpoint (friction 2 mNm against the ramp), where noise and cogging tip it.
+- **Zero friction slowed after a hard twist.** The friction table was measured before the HF angle map. New
+  curve (speed mode, 2 s means of the `demo log` 10 ms records, both directions within 0.3 mNm): 6.0 mNm at
+  10 rpm … 17.3 mNm at 961 rpm. Against the old table: +1.1 mNm at 10–52 rpm, −1.5 mNm at 82 rpm (old
+  bump), and the old dip at 938 rpm (15.8 mNm) was ≈ 1.4 mNm low. The hold pushes back with at most
+  1 mNm before it calls the deviation a hand, so above ~900 rpm the rotor lost the hold and decelerated;
+  after running slowly the learnt residual (+≈ 1 mNm from the low-speed error) happened to cover the dip.
+  With the new table, fresh (residual 0): 40 mNm kick to 876 rpm, then held at ≈ 815 rpm (residual
+  −0.1 mNm); 15 mNm kick held at 320 rpm (residual +0.25 mNm).

@@ -169,13 +169,18 @@ static struct demo_cmd free_step(struct demo *d, float speed, float dt)
 /*
  * Detent profile 0..1 (of DEMO_KNOB_NM) over the distance a (fraction of the
  * spacing, 0..0.5) from a detent: a quarter sine up to the peak, a raised
- * cosine down to the middle level, then flat.
+ * cosine down to the middle level, then flat, and a quarter sine to zero at
+ * the midpoint (DEMO_KNOB_MID_RAMP_DEG).
  */
 static float detent_shape(float a)
 {
 	const float p = DEMO_KNOB_PEAK;
 	const float f = DEMO_KNOB_FALL;
 	const float m = DEMO_KNOB_MID_NM / DEMO_KNOB_NM;
+	const float z = DEMO_KNOB_MID_RAMP_DEG / DEMO_DETENT_DEG;
+	/* a is measured from the edge of the dead band: the midpoint is at 0.5 - dead. */
+	const float mid = 0.5f - DEMO_KNOB_DEAD_DEG / DEMO_DETENT_DEG;
+	float g = sinf(0.5f * PI * clampf((mid - a) / z, 0.0f, 1.0f));
 
 	if (a < p) {
 		return sinf(0.5f * PI * a / p);
@@ -183,7 +188,7 @@ static float detent_shape(float a)
 	if (a < f) {
 		return m + (1.0f - m) * 0.5f * (1.0f + cosf(PI * (a - p) / (f - p)));
 	}
-	return m;
+	return m * g;
 }
 
 /*
@@ -248,7 +253,13 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 		t = -copysignf(t, x);
 	} else {
 		k = DEMO_KNOB_NM * 0.5f * PI / (DEMO_KNOB_PEAK * s);
-		t = -copysignf(DEMO_KNOB_NM * detent_shape(a), x);
+		/*
+		 * Past the midpoint (up to the hysteresis) the next detent pulls:
+		 * the profile mirrored there, continuous through zero.
+		 */
+		t = (fabsf(x) <= 0.5f)
+			    ? -copysignf(DEMO_KNOB_NM * detent_shape(a), x)
+			    : copysignf(DEMO_KNOB_NM * detent_shape(1.0f - fabsf(x) - dead), x);
 		/* Not close to a detent: there it would feed an oscillation. */
 		if (fabsf(d->w) >= DEMO_FREE_MIN_RPM * RPM &&
 		    fabsf(x) > DEMO_KNOB_FF_OFF_DEG / DEMO_DETENT_DEG) {
