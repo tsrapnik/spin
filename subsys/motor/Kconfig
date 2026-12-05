@@ -80,6 +80,9 @@ config PMSM_MOTOR_EXCITE_STILL_RPM
 	int "Speed at the stop below which the rotor counts as still (rpm)"
 	default 5
 	depends on PMSM_MOTOR_EXCITE
+	help
+	  Compared with the mean speed over the last 50..100 ms before the
+	  stop (PLL angle change), not with a single speed estimate.
 
 config PMSM_MOTOR_EXCITE_SETTLE_MS
 	int "Time after a stop after which the rotor counts as still (ms)"

@@ -49,12 +49,16 @@
 #define RUN_SETTLE   2
 
 /*
- * Switching: hold at 0 until the speed estimate stays below STILL_RPM for
- * STILL_MS (at most HOLD_MS), then stop. Below
- * CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM the sound may start at once.
+ * Switching: hold at 0 until the mean speed (position change over
+ * STILL_WIN_MS) stays below STILL_RPM for STILL_WINS windows in a row (at
+ * most HOLD_MS), then stop. Below CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM, which
+ * the motor checks over the last 50..100 ms, the sound may start at once.
+ * Not the speed estimate itself: at standstill under HFI it oscillates by
+ * tens of rpm on the bench (docs/LOG.md, demo switch hangs on the bench).
  */
 #define STILL_RPM     (0.8f * CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM)
-#define STILL_MS      30
+#define STILL_WIN_MS  50
+#define STILL_WINS    2
 #define HOLD_MS       3000
 /* A sound refused because the rotor may coast: retry for this long, ms. */
 #define SOUND_WAIT_MS (CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS + 1000)
@@ -277,18 +281,49 @@ static void stop_still(void)
 	struct motor_status st;
 	int still = 0;
 
-	/* Speed mode at 0 (with HFI a position ramp): brakes and holds. */
+	/*
+	 * A switch during the startup (HF lock, polarity, align, I/f): let it
+	 * reach RUN first. The speed estimate there is no rotor speed (with HFI
+	 * the PLL is still locking, hundreds of rpm), and a stop from it makes
+	 * motor_excite_start() refuse the sound for the full coast-down
+	 * allowance, CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS.
+	 */
 	(void)motor_get_status(motor, &st);
+	for (int t = 0; t < HOLD_MS && st.state != FOC_STATE_RUN && st.state != FOC_STATE_STOP &&
+			st.state != FOC_STATE_FAULT;
+	     t++) {
+		k_msleep(1);
+		(void)motor_get_status(motor, &st);
+	}
+
+	/* Speed mode at 0 (with HFI a position ramp): brakes and holds. */
 	if (st.state == FOC_STATE_RUN) {
+		int64_t t_end = k_uptime_get() + HOLD_MS;
+		int64_t t_win = k_uptime_get();
+		float p_win = st.position;
+
 		(void)motor_set_speed(motor, 0.0f);
-		for (int t = 0; t < HOLD_MS && still < STILL_MS; t++) {
+		while (still < STILL_WINS && k_uptime_get() < t_end) {
 			k_msleep(1);
 			(void)motor_get_status(motor, &st);
 			if (st.state != FOC_STATE_RUN) {
 				break;
 			}
-			still = (fabsf(st.speed) < STILL_RPM * (6.28318530718f / 60.0f)) ? still + 1
-											 : 0;
+
+			int64_t span = k_uptime_get() - t_win;
+
+			if (span < STILL_WIN_MS) {
+				continue;
+			}
+			/* Mean speed over the window, rad/s mechanical (no position loop: the
+			 * estimate). */
+			float w = st.position_loop
+					  ? fabsf(st.position - p_win) / ((float)span * 1e-3f)
+					  : fabsf(st.speed);
+
+			still = (w < STILL_RPM * (6.28318530718f / 60.0f)) ? still + 1 : 0;
+			p_win = st.position;
+			t_win += span;
 		}
 	}
 	(void)motor_stop(motor);

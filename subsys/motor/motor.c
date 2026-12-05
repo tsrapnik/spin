@@ -116,6 +116,15 @@ struct motor_data {
 	bool was_on, ran;
 	int64_t off_ms;
 	float off_speed; /* Mechanical rad/s, magnitude. */
+	/*
+	 * PLL angle while on, for a mean speed at the stop: the latest (last),
+	 * and anchors taken every SPEED_WIN_MS (new, and the one before, old).
+	 * Restarted in each controller state (sp_state): the polarity flip at
+	 * RUN entry turns the angle by pi.
+	 */
+	struct foc_pos sp_last, sp_new, sp_old;
+	int64_t sp_t_last, sp_t_new, sp_t_old;
+	enum foc_state sp_state;
 #endif
 
 	struct k_timer timer;
@@ -254,6 +263,48 @@ HOT static void on_sample(const struct device *ps, const struct power_stage_samp
 	}
 }
 
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+/*
+ * Window of the mean speed at the stop, ms. At standstill under HFI the PLL
+ * speed oscillates by tens of rpm with zero mean (bench: up to 39 rpm in
+ * omega_f, while the angle moves less than 4 rpm over 50 ms); one sample of
+ * it would make a still rotor look as if it coasts.
+ */
+#define SPEED_WIN_MS 50
+
+/* Track the PLL angle while on; at the stop, the mean speed over the last 50..100 ms. */
+static void still_track(struct motor_data *d, bool on)
+{
+	int64_t now = k_uptime_get();
+	struct foc_pos p = {.turns = d->st.turns, .theta = d->st.theta};
+
+	if (on) {
+		if (!d->was_on || d->st.state != d->sp_state) {
+			d->sp_new = d->sp_old = p;
+			d->sp_t_new = d->sp_t_old = now;
+			d->sp_state = d->st.state;
+		} else if (now - d->sp_t_new >= SPEED_WIN_MS) {
+			d->sp_old = d->sp_new;
+			d->sp_t_old = d->sp_t_new;
+			d->sp_new = p;
+			d->sp_t_new = now;
+		}
+		d->sp_last = p;
+		d->sp_t_last = now;
+	} else if (d->was_on) {
+		int64_t span = d->sp_t_last - d->sp_t_old;
+
+		d->off_ms = now;
+		/* On for under a period: no angle history, the filtered speed instead. */
+		d->off_speed = (span > 0) ? fabsf(foc_pos_sub(d->sp_last, d->sp_old)) /
+						    ((float)span * 1e-3f * (float)d->seq.pp)
+					  : fabsf(d->st.omega_f / (float)d->seq.pp);
+	}
+	d->was_on = on;
+	d->ran = d->ran || on;
+}
+#endif
+
 static void motor_thread(void *p1, void *p2, void *p3)
 {
 	const struct device *dev = p1;
@@ -284,14 +335,7 @@ static void motor_thread(void *p1, void *p2, void *p3)
 		unsigned int faults = d->seq.faults;
 
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
-		bool on = is_on(d->st.state);
-
-		if (d->was_on && !on) {
-			d->off_ms = k_uptime_get();
-			d->off_speed = fabsf(d->st.omega_f / (float)d->seq.pp);
-		}
-		d->was_on = on;
-		d->ran = d->ran || on;
+		still_track(d, is_on(d->st.state));
 
 		bool ex_fault = atomic_cas(&d->ex_fault_new, 1, 0);
 		unsigned int ex_faults = (unsigned int)atomic_get(&d->ex_faults);

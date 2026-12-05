@@ -1750,3 +1750,38 @@ free on the IHM16M1 since R39 is not fitted), read as an aux channel in the 1 ms
 - **Decision (user):** circuit B goes ahead as v4 (PLAN.md). A double tap on the housing switches the application and
   replaces the triple twist, whose code is removed in T4.1; the twist and knock work stays recorded above in
   "Experiment: motor housing as a touch button". B1 stays.
+
+#### Demo switch during the startup: sound delayed 3 s
+
+- **Symptom (bench):** switching the motor_demo applications quickly, the sound sometimes starts only after a few
+  seconds, or not cleanly.
+- **Reproduced on native_sim** (`demo pot 950`, `demo app 1` every 0.58–0.9 s): a switch that lands while the
+  sequencer is still in HF_LOCK (or POLARITY, ALIGN, I/f) skips the hold at 0 in `stop_still()`, which only brakes
+  from RUN. The stop then records the speed estimate of that moment as the coast-down speed: −248 rpm in HF_LOCK, the
+  PLL still locking with the rotor at rest. Above `CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM` (10), so
+  `motor_excite_start()` returns −EAGAIN for the full `CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS` (3000 ms):
+  `play_sound()` waited 3006 ms. Switches from RUN waited 0 ms.
+- **Fix (sample only):** `stop_still()` first lets a startup in progress reach RUN (at most HOLD_MS), then holds at 0
+  and stops as before. The motor library stays conservative: a stop from an unobserved speed still counts as coasting.
+- **Result (native_sim, 15 switches 0.58–0.9 s apart, 4 of them in HF_LOCK/POLARITY):** every sound started at once
+  (0 ms retry), 36–100 ms from the switch in HF_LOCK/POLARITY, 36–240 ms from RUN. Not yet checked on the bench.
+
+#### Demo switch hangs on the bench: noisy speed at standstill
+
+- **The startup fix above did not help on the bench** (user). Instrumented build, `demo next` every 300 ms over the
+  shell (same path as the button): most switches took **6.3 s**: the hold at 0 ran into HOLD_MS (3.3 s, no 30 ms run
+  below 8 rpm), then the stop was taken as coasting and the sound refused for another 3 s (60 × −EAGAIN). The
+  first switches after boot were fine; once the rotor rested at another angle, every switch hung.
+- **Cause:** at standstill under HFI the speed estimates oscillate with zero mean. In the noisy case, 200 ms into
+  the hold: `st.speed` (omega_f) up to 39 rpm, `position_speed` up to 83 rpm, but the position change over 50 ms
+  ≤ 4 rpm (quiet case: all three ≤ 3 rpm). The demo's still test and the motor's rotor-still gate both used one
+  speed sample (the gate: |omega_f| at the stop against `EXCITE_STILL_RPM` = 10).
+- **Fix:** the motor (`still_track()` in `motor.c`) keeps the PLL angle (turns + theta) at anchors every 50 ms
+  while on and takes the mean speed over the last 50..100 ms at the stop; restarted on each controller state change
+  (the polarity flip at RUN entry turns the angle by π), |omega_f| only if on for under a thread period. The demo
+  holds until two 50 ms windows in a row have a mean speed (position change) below 8 rpm, so the motor's window
+  sees only still rotor.
+- **Result (bench, 24 V, 40 switches 300 ms apart, noisy and quiet rest angles):** hold 100 ms (150 ms after the
+  speed demo braking from 180–210 rpm), every sound on the first try (0 × −EAGAIN), including stops with
+  `st.speed` at 26 rpm. Switch to switch ≈ 0.9–1.4 s, set by the sound lengths. tests/motor, all samples
+  (native_sim, native_sim/native/64, nucleo_c542rc build) pass.

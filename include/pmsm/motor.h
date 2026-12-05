@@ -240,8 +240,10 @@ typedef float (*motor_excite_fn)(void *user);
  * torque holds against it (FIT1036: 0.3 A at 1 kHz moves the rotor less
  * than 0.1 degree, 1.4 A at 400 Hz leans it by about 2 degrees).
  *
- * The rotor counts as still when the last speed estimate before the stop
- * was below CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM, or
+ * The rotor counts as still when its mean speed before the stop (PLL angle
+ * change over the last 50..100 ms in the last controller state; a single
+ * estimate is too noisy at standstill under HFI) was below
+ * CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM, or
  * CONFIG_PMSM_MOTOR_EXCITE_SETTLE_MS have passed since the stop, or the
  * motor never ran.
  *
