@@ -49,17 +49,25 @@
 /*
  * Zero-friction feedforward: friction torque over speed, mNm -> Nm.
  * nucleo_c542rc: steady-state i_q x K_t in speed mode on the bench
- * (FIT1036 + IHM16M1, 24 V, HFI; docs/LOG.md, demo friction sweep), mean of
- * both directions. Far above the 2.1 mNm standstill bearing friction.
+ * (FIT1036 + IHM16M1, 24 V, HFI; docs/LOG.md, zero friction: measured
+ * friction curve), 3 s means, both directions agree within 0.5 mNm (mean
+ * of both). Far above the 2.1 mNm standstill bearing friction.
  * native_sim: the sample's plant, "sim friction 2" + 20 uNm s/rad viscous.
  */
 #if defined(CONFIG_PMSM_POWER_STAGE_SIM)
 static const float fric_rpm[] = {10.0f, 1000.0f};
 static const float fric_nm[] = {2.0e-3f, 4.1e-3f};
 #else
-static const float fric_rpm[] = {30.0f, 100.0f, 300.0f, 500.0f, 700.0f, 900.0f};
-static const float fric_nm[] = {10.5e-3f, 11.0e-3f, 11.3e-3f, 11.6e-3f, 11.2e-3f, 17.2e-3f};
+static const float fric_rpm[] = {10.0f,  31.0f,  52.0f,  82.0f,  113.0f, 143.0f,
+				 175.0f, 216.0f, 268.0f, 371.0f, 475.0f, 578.0f,
+				 682.0f, 785.0f, 888.0f, 938.0f, 975.0f};
+static const float fric_nm[] = {4.9e-3f,  6.0e-3f,   6.6e-3f,   9.3e-3f,   8.8e-3f,   8.7e-3f,
+				8.9e-3f,  9.5e-3f,   10.6e-3f,  11.85e-3f, 12.95e-3f, 13.9e-3f,
+				14.9e-3f, 15.75e-3f, 16.75e-3f, 15.8e-3f,  17.25e-3f};
 #endif
+
+/* Torque per i_q, Nm/A. */
+#define KT (1.5f * (float)FIT1036_PP * FIT1036_PSI)
 
 static const struct device *const motor = DEVICE_DT_GET(MOTOR_NODE);
 
@@ -80,6 +88,9 @@ static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
 static atomic_t req_next;
 static atomic_t req_app = ATOMIC_INIT(-1);
 static atomic_t pot_override = ATOMIC_INIT(-1); /* permille, -1: none */
+/* "demo kick": extra torque on top of a torque command (a hand), uNm, until kick_end ms. */
+static atomic_t kick_unm;
+static atomic_t kick_end;
 
 /* Running state, read by "demo show" (display only, not locked). */
 static struct demo d;
@@ -263,13 +274,22 @@ int main(void)
 			.pos = st.position,
 			.speed = st.speed,
 			.speed_fast = st.position_speed,
+			.torque = st.i.q * KT,
 			.dt = dt,
 		};
 		struct demo_cmd c =
 			entered ? demo_step(&d, &in) : demo_enter(&d, app, pot, st.position);
 
 		entered = true;
-		send(&c);
+		if (c.kind == DEMO_CMD_TORQUE &&
+		    (int32_t)((uint32_t)k_uptime_get() - (uint32_t)atomic_get(&kick_end)) < 0) {
+			struct demo_cmd ck = c;
+
+			ck.value += (float)atomic_get(&kick_unm) * 1e-6f;
+			send(&ck);
+		} else {
+			send(&c);
+		}
 		if (c.kind != DEMO_CMD_NONE) {
 			last_cmd = c;
 		}
@@ -310,6 +330,25 @@ static int cmd_app(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
+/* demo kick <mNm> <ms>: add a torque for a while, as a hand would (torque modes only). */
+static int cmd_kick(const struct shell *sh, size_t argc, char **argv)
+{
+	long mnm;
+	long ms;
+	int ret = parse(sh, argv[1], -200, 200, &mnm);
+
+	ARG_UNUSED(argc);
+	if (ret == 0) {
+		ret = parse(sh, argv[2], 1, 10000, &ms);
+	}
+	if (ret != 0) {
+		return ret;
+	}
+	atomic_set(&kick_unm, (atomic_val_t)(mnm * 1000));
+	atomic_set(&kick_end, (atomic_val_t)(uint32_t)(k_uptime_get() + ms));
+	return 0;
+}
+
 static int cmd_pot(const struct shell *sh, size_t argc, char **argv)
 {
 	long v;
@@ -345,11 +384,14 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "last command %s %d.%03d", kinds[c.kind], (int)v,
 		    (int)(fabsf(v - (float)(int)v) * 1000.0f));
 	if (d.app == DEMO_FREE) {
-		shell_print(sh, "speed %d rpm, residual friction %d uNm, unexplained %d uNm%s",
-			    (int)(d.w * 9.549f), (int)(d.t_hat * 1e6f), (int)(d.t_un * 1e6f),
-			    (d.hand_s > 0.0f) ? " (hand)" : "");
+		shell_print(sh, "speed %d rpm, %s %d rpm, residual friction %d uNm, J dw/dt %d uNm",
+			    (int)(d.w * 9.549f), d.hold ? "holding" : "free, last held",
+			    (int)(d.w_set * 9.549f), (int)(d.t_hat * 1e6f), (int)(d.t_un * 1e6f));
 	} else if (d.app == DEMO_KNOB) {
-		shell_print(sh, "detent %d", d.detent);
+		shell_print(sh, "detent %d, %s, torque %d uNm, hunting %d uNm, target moved %u",
+			    d.detent, d.knob_hold ? "held (position mode)" : "torque profile",
+			    (int)((d.tq_knob - (d.knob_hold ? d.tq_base : 0.0f)) * 1e6f),
+			    (int)(d.shake * 1e6f), d.shift);
 	}
 	return 0;
 }
@@ -360,6 +402,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		      "<1..5> Select: 1 speed, 2 position, 3 multiturn, 4 knob, 5 zero friction",
 		      cmd_app, 2, 0),
 	SHELL_CMD_ARG(show, NULL, "State of the running application", cmd_show, 1, 0),
+	SHELL_CMD_ARG(kick, NULL, "<mNm> <ms> Add a torque (a hand) in the torque modes", cmd_kick,
+		      3, 0),
 	SHELL_CMD_ARG(pot, NULL, "[<0..1000> | off] Show the pot, or set it (permille)", cmd_pot, 1,
 		      1),
 	SHELL_SUBCMD_SET_END);

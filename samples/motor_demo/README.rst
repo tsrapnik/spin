@@ -19,11 +19,18 @@ green LED blinks the number of the running application every 2.5 s.
 #. **Knob**: four detents 80° apart over 240°, detent 0 where the
    application starts, the others clockwise. A haptic detent in torque
    mode: between the end detents a detent torque that is 0 on a detent,
-   rises stiffly to 50 mNm 8° away, falls to 15 mNm by 20° and stays there
+   rises to 50 mNm 16° away, falls to 15 mNm by 28° and stays there
    up to the midpoint, where it changes sign (no rest between two detents),
    with the friction compensated, so a detent is clearly felt, turning from
    detent to detent is light and it always snaps in; past detent 0 or
-   3 a stiff wall reaching the full current within 10°. Damped on the 1 ms
+   3 the same rise to 50 mNm, then a wall reaching the full current 10°
+   further. Resting on a detent, the rotor is held in position mode as in
+   apps 2 and 3 (quiet; a stiff torque spring on the HFI angle buzzes): a
+   hand torque of 30 mNm or a deflection of 5° hands over to the torque
+   profile, 0.15 s within 4° of a detent takes it back (no friction
+   feedforward that close to a detent). If the hold hunts (the target on
+   an unstable point of the fine slot cogging, every 1.36°), its target
+   moves 0.68° aside, up to four times. Damped on the 1 ms
    speed. The pot is not used.
 #. **Zero friction**: torque mode (``motor_set_torque()``). The motor
    supplies the friction, so the rotor keeps any speed it is given by hand
@@ -69,36 +76,39 @@ Feeding the measured speed back as the speed setpoint does not make the
 rotor free: the cascade holds position within ``speed-mode-lag-degrees``,
 and the speed PI's integrator is itself a position spring, so a hand meets
 up to the full current until the setpoint catches up. The application
-therefore commands torque:
+therefore commands torque.
 
-- friction feedforward from the friction curve measured on the drive
-  (steady-state i_q in speed mode over speed; about 11 mNm from 30 to
-  700 rpm, 17 mNm at 900 rpm on the bench, five times the 2.1 mNm
-  standstill bearing friction), interpolated over the speed;
-- plus the residual friction the curve misses, learnt per 100 rpm of
-  speed (at most 5 mNm) from the unexplained torque J·dw/dt while the
-  rotor coasts, with a 3 s time constant;
-- an unexplained torque above 1 mNm is the hand, not friction: nothing is
-  learnt from it, nor for 0.5 s after it. Friction is a function of the
-  speed, a hand is not: learnt from the speed change alone, a light brake
-  would be compensated and the rotor would speed up again once let go.
-  Now a brake by hand slows the rotor like a real one, and it keeps the
-  lower speed it reached;
+Friction compensation alone ("transparency": the measured friction curve
+as feedforward plus a learnt residual) does not keep the speed either: any
+error of the friction model drives the speed to where model and real
+friction agree, and a finger looks just like friction, so it is learnt and
+the rotor speeds up again once let go. What the demo should do (a hand
+sets the speed, the rotor keeps it) is a speed hold that a hand overrides:
+
+- **free** (a hand on it, or just let go): friction curve feedforward
+  (bench: 5 mNm at 10 rpm, 9 mNm at 100–200 rpm, rising to 17 mNm at
+  900 rpm) plus the residual estimate, nothing else; the hand moves the
+  rotor freely;
+- once J·dw/dt stays steady (within 1 mNm) and below 1.5 mNm for 0.2 s,
+  the hand is gone: the present speed is **held**. Nothing is learnt
+  from that window: a steady finger looks just like friction;
+- holding: feedforward, residual and 1 mNm per 8 rpm back towards the
+  held speed; more than 8 rpm off is a hand: free again. Within 3 rpm the
+  residual the curve misses keeps being learnt (1 s, at most 5 mNm),
+  further off not, so a finger is not learnt as friction;
 - below 10 rpm the torque is 0: a stopped rotor stays stopped and starts
-  freely.
+  freely; below 30 rpm no speed is held.
 
-This is the usual "transparency" scheme of haptic devices and
-exoskeletons: an identified friction model as feedforward, an observer for
-what it misses. The table is in ``src/main.c``; measure it again for
-another motor or supply. Below about 70 rpm the detent torque (8 mNm,
-not compensated by the motor device yet) can still stop the rotor.
-
-A brake below 1 mNm is partly learnt as friction (slowly, like a real
-residual), so the rotor creeps back up a little after it. ``demo show``
-prints the unexplained torque and ``(hand)`` while learning is off: if the
-speed noise on the bench trips the 1 mNm gate while coasting, raise
-``DEMO_FREE_HAND_NM`` in ``src/demos.h``.
-Above max-speed-rpm the drive cuts the torque in the direction of motion.
+So a hard spin keeps spinning, a finger slows it and it keeps the lower
+speed, a push speeds it up again. ``demo show`` prints whether it is
+holding, the held speed, the residual and J·dw/dt; ``demo kick <mNm> <ms>``
+adds a torque as a hand would. The friction curve must be right: an error
+of 1–2 mNm is a speed every coast drifts to. The table is in
+``src/main.c``; measure it again for another motor or supply (app 1,
+``demo pot``, mean i_q over ``demo log 3``). Below about
+70 rpm the detent torque (8 mNm, not compensated by the motor device yet)
+can still stop the rotor. Above max-speed-rpm the drive cuts the torque in
+the direction of motion.
 
 Simulation
 **********

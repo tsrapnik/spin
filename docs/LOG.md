@@ -1352,3 +1352,82 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   learnt). 4 mNm for 0.5 s or 2 mNm for 1 s: stops and stays stopped. A 1 mNm finger (at the gate) for 1 s:
   562 → 213 rpm, then creeps up 11 rpm/s (46 µNm learnt). Pushes, a reverse push and a later brake behave the
   same. Not yet on the bench; open: the HFI speed noise there must stay below the 1 mNm gate while coasting.
+
+
+#### Zero friction as a speed hold with hand override; knob end detents
+
+- Bench (user) after the per-speed residual: zero friction cannot be spun up to a high speed, and after a finger
+  brake it always speeds up again; the knob vibrates a lot on the end detents.
+- Zero friction, cause: with the residual hardly learnt (1 mNm hand gate, probably tripped by the speed noise) the
+  friction curve alone sets the speed: wherever it over- or under-compensates, the rotor drifts to the speed where
+  curve and real friction agree, from above and below. Friction compensation cannot keep a speed: a model error
+  is a speed attractor, and a finger cannot be told from friction.
+- New concept (`free_step()`): a speed hold that a hand overrides. Free: feedforward + residual only. When J·dw/dt
+  (40 ms) stays within 1.5 mNm of itself and below 3 mNm for 0.2 s, the present speed is held and the mean J·dw/dt
+  of that window is added to the residual. Hold: feedforward at the held speed + residual + 1 mNm per 8 rpm;
+  beyond 8 rpm off it is a hand (free); the residual is integrated (1 s) only within 3 rpm. A false hand trigger
+  costs nothing: 0.2 s later it holds the same speed again.
+- Sim (native_sim, finger = extra Coulomb friction, plant friction 1 / 2 / 4 mNm against the table's 2): 1 mNm for
+  0.3 s 570 → 500 rpm, 3 mNm for 0.1 s 570 → 464, 2 mNm for 0.1 s 228 → 165 (friction 4) and 720 → 651 (friction 1),
+  each held to ±1 rpm for 6 s. Hard push to the 1000 rpm limit: held; 4 mNm for 0.1 s: 879 held; push: 999.
+  The first try (1 mNm at 30 rpm off, latch only below 2 mNm) fought a 3 mNm finger back to the old speed and
+  never latched with a 2 mNm model error.
+- Knob, cause (not reproduced in the sim): at an end detent the wall (1.15 Nm/rad) started at the detent itself,
+  against the now 4× stiffer detent spring on the other side. Now beyond an end detent first the detent profile up
+  to its peak (50 mNm at 8°), then a ramp to 0.2 Nm 10° further: the end detents are the middle ones locally.
+  Sim: 15 / 30 / 45 mNm against the wall 1.5 / 3.2 / 5.8°, 100 mNm 11.4°.
+
+#### Zero friction: the friction curve was wrong; knob held in position mode on a detent
+
+- Bench (user): the knob still buzzes sometimes on a detent (never in apps 2 and 3, position mode); zero friction
+  worse: after a 2 s finger brake it does not stay at the new speed, sometimes speeds up, and it does not hold a
+  steady speed.
+- New `demo kick <mNm> <ms>`: adds a torque to the torque command for a while, a hand on the bench from the shell.
+  With it (app 5): the latch during a steady −2 mNm brake took the brake as residual friction (+1.7 mNm), then the
+  rotor ran back up to 360 rpm. A steady finger looks just like friction: the latch no longer learns anything,
+  and latches only below 1.5 mNm (steady within 1 mNm; the bench noise of J·dw/dt is ±0.2 mNm).
+- Then free after a −3 mNm kick at 192 rpm: **J·dw/dt +1.7 mNm**, the rotor ran up to ≈ 275 rpm, twice. The
+  friction table was wrong: friction sweep again (app 1, `demo pot`, mean i_q over `demo log 3`, both
+  directions, agree within 0.5 mNm; sd ≤ 8 mA from 200 to 800 rpm):
+
+  | rpm | 10 | 31 | 52 | 82 | 113 | 143 | 175 | 216 | 268 | 371 | 475 | 578 | 682 | 785 | 888 | 938 | 975 |
+  |-----|----|----|----|----|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|-----|
+  | mNm | 4.9 | 6.0 | 6.6 | 9.3 | 8.8 | 8.7 | 8.9 | 9.5 | 10.6 | 11.85 | 12.95 | 13.9 | 14.9 | 15.75 | 16.75 | 15.8 | 17.25 |
+
+  The old table (10.5 at 30 rpm, 11.0 at 100, 11.3 at 300, 11.6 at 500, 11.2 at 700; LOG.md, demo applications,
+  10 samples with the detent ripple) was 2–5 mNm too high below ≈ 270 rpm and 1.5–4 mNm too low above 400 rpm:
+  every coast drifted to ≈ 275 rpm, from above and below. That was also why the original observer version sped
+  up again after a brake and could not keep a high speed.
+- Bench with the measured table: residual learnt in the hold −0.1..0.3 mNm. Push to 848 rpm: held ±3 rpm. −1 mNm
+  for 2 s: 847 → 150 rpm, held; for 1 s: 849 → 382 held; 0.3 s: 857 → 716 held. Push 10 mNm 150 ms from 382:
+  934. Open: above ≈ 890 rpm the held speed steps down to ≈ 850 within a few seconds (learning faster, 0.3 s, did
+  not help; there is no learning above 900 rpm).
+- Knob: resting on a detent (within 1.5°, below 20 rpm, for 0.3 s) the rotor is now held in position mode at the
+  detent, as in apps 2 and 3. A hand torque 30 mNm from the hold's own torque (the cogging, ≈ 7.6 mNm on the
+  bench, taken 0.2 s after entering), or a deflection of 3°, hands over to the torque profile. New
+  `demo_in.torque` (i_q·K_t). Bench at rest: held, i_q 30–63 mA, position steady. Sim: 15 mNm held at 0.1°,
+  30 / 45 mNm hand over (3.3 / 5.8°) and return into the hold, 60 mNm pushes step one detent each (79.9, 160.0°).
+  Hand feel on the bench not checked yet.
+- Bench (user): the knob still vibrates; read live in that state: on detent 2 in the torque profile (not held), a
+  ≈ 25 Hz limit cycle, position 158.9–162.6°, speed ±100 rpm, i_q ±450 mA. The friction feedforward (6–9 mNm in
+  the direction of motion above 10 rpm) pumps the small oscillation, where the real friction is lower, and the
+  hold could not catch it (entry only below 20 rpm). Now: back into the hold after 0.15 s within 2.5° of a detent
+  at any speed (30 mNm deflect the profile 3.4°, so a pushing hand stays out), and no friction feedforward within
+  2.5° of a detent. Bench at rest after the change: held, i_q −59..−13 mA, speed ±2.5 rad/s, position steady.
+- Bench (user): still shaking sometimes. Read live: the end of a shake in the torque profile at detent 1 (78.5°,
+  −84 rpm), then held for 8 s. The shake reaches past the 2.5° window (earlier −1.1..+2.6°), so the 0.15 s timer
+  kept restarting and the hold never caught it; the shake itself is the stiff profile spring (0.56 Nm/rad, 24 Hz)
+  on the 1 ms speed. The hold now gives the hardness on a detent, so the profile is softer again: peak 50 mNm at
+  0.2 of the spacing (16°, 0.28 Nm/rad, 17 Hz), fall to 15 mNm by 0.35 (28°). Hold entry within 4° (30 mNm deflect
+  the profile 6.6°, a pushing hand stays out), exit beyond 5° (10° in the first 0.2 s, while it settles), no
+  friction feedforward within 4°. Sim: 15 mNm held at 0.0°, 30 / 45 mNm leave it (6.7 / 11.5°) and return into
+  the hold, 60 mNm pushes step one detent. Bench at rest: held, i_q 22–49 mA, position steady.
+- Bench (user): one position still shakes a little. Read live: held in position mode the whole time, the hold
+  itself hunting ±0.06° at ≈ 12 Hz, i_q −80..+60 mA within 10 ms (quiet hold: a 27 mA spread). Apps 2/3 use the
+  same loop; likely the target sits on an unstable point of the 24-per-period slot cogging (1.36° mech), which
+  cannot be compensated sensorlessly (P4.3). Now the knob measures hunting in the hold (mean |torque − 0.1 s
+  low-pass|, `demo show`); above 2 mNm for 0.5 s with no hand load (slow torque within 5 mNm of the hold's own)
+  the target moves +0.68°, then −0.68, +1.36, −1.36° (half a slot period). A first version without the 0.5 s and
+  hand conditions moved the target on every touch and load step (sim). Bench idle: hunting 0.2–0.5 mNm, no move.
+  The shaking state itself was not reproduced after reflashing: its hunting level is still to be checked against
+  the 2 mNm threshold.

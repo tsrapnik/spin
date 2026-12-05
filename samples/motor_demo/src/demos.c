@@ -86,30 +86,47 @@ static float friction(const struct demo *d, float w)
 }
 
 /*
- * Zero friction (torque mode, "transparency" control as in haptics and
- * exoskeletons): the motor supplies the friction torque, so the rotor keeps
- * its speed and the hand alone changes it.
+ * Zero friction (torque mode): the rotor keeps the speed the hand gave it.
+ * Friction compensation alone cannot do that: any error of the friction
+ * model drives the speed to where model and friction agree, and a finger
+ * looks like friction. So the speed is held, and a hand overrides the hold:
  *
- * - Feedforward: the friction curve measured on the drive (steady-state
- *   i_q in speed mode over speed), so it includes everything the motor
- *   loses while turning, not only the bearings.
- * - Plus the residual friction the curve misses, learnt per speed
- *   (DEMO_FREE_BINS bins, linear in between) from the unexplained torque
- *   T_u = J dw/dt: while coasting, d res/dt = -T_u / DEMO_FREE_LEARN_S.
- * - Friction is a function of the speed, a hand is not. Learnt from the
- *   speed change alone, the residual would be a speed controller: a light
- *   brake would be learnt as friction and the rotor would speed up again
- *   once let go. So nothing is learnt while |T_u| is above
- *   DEMO_FREE_HAND_NM (a hand) or for DEMO_FREE_HOLD_S after it, and what is
- *   learnt stays at its speed: a hand that slowed the rotor leaves it at
- *   the lower speed.
+ * - Free (a hand on it, or just let go): the measured friction curve as
+ *   feedforward plus the residual estimate, nothing else: the hand moves the
+ *   rotor freely. Once J dw/dt stays steady and small for
+ *   DEMO_FREE_SETTLE_S, the hand is gone: the present speed is held.
+ *   Nothing is learnt from that: a steady finger looks just like friction.
+ * - Hold: feedforward + residual + a proportional push back towards the
+ *   held speed, DEMO_FREE_HAND_NM at DEMO_FREE_HAND_RPM off. Further off is
+ *   a hand: free again. Close to the held speed the residual is learnt (an
+ *   integral, DEMO_FREE_LEARN_S); not further off, so a light finger is not
+ *   learnt as friction.
  * - Below DEMO_FREE_MIN_RPM the torque is 0: a rotor stopped by hand stays
- *   stopped and starts freely when pushed.
+ *   stopped and starts freely when pushed. Below DEMO_FREE_HOLD_MIN_RPM the
+ *   speed is not held.
  */
+/* Zero friction, free: time J dw/dt has been steady and small (no hand). */
+static void calm_step(struct demo *d, float dt)
+{
+	float t = d->t_un;
+
+	if (d->calm_s == 0.0f) {
+		d->t_min = t;
+		d->t_max = t;
+	}
+	d->t_min = fminf(d->t_min, t);
+	d->t_max = fmaxf(d->t_max, t);
+	if (!(fabsf(t) <= DEMO_FREE_SETTLE_NM) || d->t_max - d->t_min > DEMO_FREE_STEADY_NM) {
+		d->calm_s = 0.0f;
+		return;
+	}
+	d->calm_s += dt;
+}
+
 static struct demo_cmd free_step(struct demo *d, float speed, float dt)
 {
 	float j = d->cfg.inertia;
-	float u = 0.5f * (float)(DEMO_FREE_BINS - 1);
+	float kp = DEMO_FREE_HAND_NM / (DEMO_FREE_HAND_RPM * RPM);
 
 	if (dt > 0.0f && isfinite(speed)) {
 		d->w += fminf(dt / DEMO_FREE_MEAS_TAU_S, 1.0f) * (speed - d->w);
@@ -119,30 +136,36 @@ static struct demo_cmd free_step(struct demo *d, float speed, float dt)
 		d->w_hat += fminf(dt / DEMO_FREE_ACC_TAU_S, 1.0f) * (d->w - d->w_hat);
 	}
 	if (fabsf(d->w) < DEMO_FREE_MIN_RPM * RPM || !(j > 0.0f)) {
-		d->t_hat = 0.0f;
+		d->hold = false;
+		d->calm_s = 0.0f;
 		return torque_cmd(0.0f);
 	}
 
-	/* Bins k and k + 1 around the speed, weight f of k + 1. */
-	float x = clampf(u + d->w / (DEMO_FREE_BIN_RPM * RPM), 0.0f, 2.0f * u);
-	unsigned int k = (unsigned int)fminf(x, 2.0f * u - 1.0f);
-	float f = x - (float)k;
+	float e = d->w_set - d->w;
 
-	if (!(fabsf(d->t_un) <= DEMO_FREE_HAND_NM)) {
-		d->hand_s = DEMO_FREE_HOLD_S;
-	} else if (d->hand_s > 0.0f) {
-		d->hand_s -= dt;
-	} else if (fabsf(d->w) < 0.9f * DEMO_SPEED_MAX_RPM * RPM) {
-		/* Near the top speed the drive cuts the torque: nothing to learn. */
-		float step = d->t_un * fminf(dt / DEMO_FREE_LEARN_S, 1.0f);
-
-		d->res[k] = clampf(d->res[k] - (1.0f - f) * step, -DEMO_FREE_RES_MAX_NM,
-				   DEMO_FREE_RES_MAX_NM);
-		d->res[k + 1U] = clampf(d->res[k + 1U] - f * step, -DEMO_FREE_RES_MAX_NM,
-					DEMO_FREE_RES_MAX_NM);
+	if (d->hold && !(fabsf(e) <= DEMO_FREE_HAND_RPM * RPM)) {
+		d->hold = false;
+		d->calm_s = 0.0f;
 	}
-	d->t_hat = (1.0f - f) * d->res[k] + f * d->res[k + 1U];
-	return torque_cmd(friction(d, d->w) + d->t_hat);
+	if (!d->hold) {
+		calm_step(d, dt);
+		if (d->calm_s >= DEMO_FREE_SETTLE_S &&
+		    fabsf(d->w) >= DEMO_FREE_HOLD_MIN_RPM * RPM) {
+			d->hold = true;
+			d->w_set = d->w;
+			e = 0.0f;
+		}
+	}
+	if (!d->hold) {
+		return torque_cmd(friction(d, d->w) + d->t_hat);
+	}
+	/* Near the top speed the drive cuts the torque: nothing to learn. */
+	if (fabsf(e) <= DEMO_FREE_LEARN_RPM * RPM &&
+	    fabsf(d->w) < 0.9f * DEMO_SPEED_MAX_RPM * RPM) {
+		d->t_hat = clampf(d->t_hat + kp * e * dt / DEMO_FREE_LEARN_S, -DEMO_FREE_RES_MAX_NM,
+				  DEMO_FREE_RES_MAX_NM);
+	}
+	return torque_cmd(friction(d, d->w_set) + d->t_hat + kp * e);
 }
 
 /*
@@ -170,7 +193,12 @@ static float detent_shape(float a)
  * detent torque, beyond them a stiff wall up to the full current. The
  * detent spring (slope at a detent) and the wall are damped with
  * DEMO_KNOB_ZETA on the 1 ms speed; while turning, the friction curve is fed
- * forward so the detents alone are felt.
+ * forward so the detents alone are felt. Resting on a detent, the rotor is
+ * held in position mode instead (the position loop is quiet where a stiff
+ * torque spring on the noisy HFI angle buzzes): a hand torque above
+ * DEMO_KNOB_HOLD_NM, or a deflection beyond DEMO_KNOB_HOLD_OUT_DEG, hands
+ * over to the torque profile; close to a detent again for
+ * DEMO_KNOB_CALM_S, back into the hold.
  */
 static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 {
@@ -186,12 +214,92 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 	}
 
 	float w = d->cfg.cw * d->w_knob;
+	float n_near = clampf(roundf(rel / s), 0.0f, (float)(DEMO_DETENTS - 1));
+	float off = fabsf(rel - n_near * s);
+
+	if (isfinite(in->torque)) {
+		d->tq_knob += fminf(in->dt / DEMO_KNOB_TQ_TAU_S, 1.0f) * (in->torque - d->tq_knob);
+	}
+	if (d->knob_hold) {
+		/*
+		 * Held in position mode (quiet, as apps 2 and 3) until a hand
+		 * pushes: a torque change from what the hold needs alone (the
+		 * cogging, settled after DEMO_KNOB_BASE_S).
+		 */
+		d->knob_calm += in->dt;
+		if (d->knob_calm < DEMO_KNOB_BASE_S) {
+			d->tq_base = d->tq_knob;
+		}
+		/*
+		 * Hunting: the target sits on an unstable point of the slot
+		 * cogging (24 per electrical period, 1.36 deg; not compensated,
+		 * LOG.md P4.3). Move it to the next ones, half a period aside.
+		 * Only if it lasts, and not with a hand on the knob (a slow
+		 * torque change).
+		 */
+		d->tq_lp += fminf(in->dt / DEMO_KNOB_SHAKE_TAU_S, 1.0f) * (d->tq_knob - d->tq_lp);
+		d->shake += fminf(in->dt / DEMO_KNOB_SHAKE_TAU_S, 1.0f) *
+			    (fabsf(d->tq_knob - d->tq_lp) - d->shake);
+		if (d->knob_calm >= DEMO_KNOB_BASE_S && d->shake > DEMO_KNOB_SHAKE_NM &&
+		    fabsf(d->tq_lp - d->tq_base) < DEMO_KNOB_SHAKE_HAND_NM) {
+			d->shake_s += in->dt;
+		} else {
+			d->shake_s = 0.0f;
+		}
+		if (d->shake_s >= DEMO_KNOB_SHAKE_WAIT_S && d->shift < 4U) {
+			static const float step[] = {1.0f, -2.0f, 3.0f, -4.0f};
+
+			d->hold_pos += d->cfg.cw * step[d->shift] * DEMO_KNOB_SHIFT_DEG * DEG;
+			d->shift++;
+			d->knob_calm = 0.0f;
+			d->shake = 0.0f;
+			d->shake_s = 0.0f;
+			return pos_cmd(d->hold_pos, 0.0f);
+		}
+		if (fabsf(d->tq_knob - d->tq_base) <= DEMO_KNOB_HOLD_NM &&
+		    off <= (d->knob_calm < DEMO_KNOB_BASE_S ? 2.0f : 1.0f) *
+				    DEMO_KNOB_HOLD_OUT_DEG * DEG) {
+			return (struct demo_cmd){.kind = DEMO_CMD_NONE};
+		}
+		d->knob_hold = false;
+		d->knob_calm = 0.0f;
+	}
+	/*
+	 * Back into the hold once within DEMO_KNOB_HOLD_IN_DEG of a detent for
+	 * DEMO_KNOB_CALM_S, at any speed: it also ends an oscillation about the
+	 * detent (a hand pushing 30 mNm is further out).
+	 */
+	if (off <= DEMO_KNOB_HOLD_IN_DEG * DEG) {
+		d->knob_calm += in->dt;
+	} else {
+		d->knob_calm = 0.0f;
+	}
+	if (d->knob_calm >= DEMO_KNOB_CALM_S) {
+		d->knob_hold = true;
+		d->knob_calm = 0.0f;
+		d->detent = (int)n_near;
+		d->hold_pos = d->base + d->cfg.cw * n_near * s;
+		d->tq_lp = d->tq_knob;
+		d->shake = 0.0f;
+		d->shake_s = 0.0f;
+		d->shift = 0U;
+		return pos_cmd(d->hold_pos, 0.0f);
+	}
 
 	if (rel < 0.0f || rel > end) {
 		float over = (rel < 0.0f) ? rel : rel - end;
 
-		k = DEMO_KNOB_WALL_NM / (DEMO_KNOB_WALL_DEG * DEG);
-		t = -clampf(k * over, -DEMO_KNOB_WALL_NM, DEMO_KNOB_WALL_NM);
+		/* As a detent up to its peak, then a ramp to the wall torque. */
+		float a = fabsf(over) / s;
+
+		if (a < DEMO_KNOB_PEAK) {
+			k = DEMO_KNOB_NM * 0.5f * PI / (DEMO_KNOB_PEAK * s);
+			t = DEMO_KNOB_NM * detent_shape(a);
+		} else {
+			k = (DEMO_KNOB_WALL_NM - DEMO_KNOB_NM) / (DEMO_KNOB_WALL_DEG * DEG);
+			t = fminf(DEMO_KNOB_NM + k * (a - DEMO_KNOB_PEAK) * s, DEMO_KNOB_WALL_NM);
+		}
+		t = -copysignf(t, over);
 		d->detent = (rel < 0.0f) ? 0 : DEMO_DETENTS - 1;
 	} else {
 		float n = roundf(rel / s);
@@ -200,7 +308,8 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 		k = DEMO_KNOB_NM * 0.5f * PI / (DEMO_KNOB_PEAK * s);
 		t = -copysignf(DEMO_KNOB_NM * detent_shape(fabsf(x)), x);
 		d->detent = (int)n;
-		if (fabsf(d->w) >= DEMO_FREE_MIN_RPM * RPM) {
+		/* Not close to a detent: there it would feed an oscillation. */
+		if (fabsf(d->w) >= DEMO_FREE_MIN_RPM * RPM && off > DEMO_KNOB_HOLD_IN_DEG * DEG) {
 			t += d->cfg.cw * friction(d, d->w);
 		}
 	}
@@ -254,17 +363,25 @@ struct demo_cmd demo_enter(struct demo *d, enum demo_app app, float pot, float p
 		d->detent = 0;
 		d->w_knob = 0.0f;
 		d->w = 0.0f;
-		c = torque_cmd(0.0f);
+		d->tq_knob = 0.0f;
+		d->tq_base = 0.0f;
+		d->knob_hold = true;
+		d->knob_calm = 0.0f;
+		d->hold_pos = pos;
+		d->tq_lp = 0.0f;
+		d->shake = 0.0f;
+		d->shake_s = 0.0f;
+		d->shift = 0U;
+		c = pos_cmd(pos, 0.0f);
 		break;
 	case DEMO_FREE:
 		d->w = 0.0f;
 		d->w_hat = 0.0f;
 		d->t_hat = 0.0f;
 		d->t_un = 0.0f;
-		d->hand_s = 0.0f;
-		for (unsigned int k = 0; k < DEMO_FREE_BINS; k++) {
-			d->res[k] = 0.0f;
-		}
+		d->w_set = 0.0f;
+		d->calm_s = 0.0f;
+		d->hold = false;
 		c = torque_cmd(0.0f);
 		break;
 	case DEMO_SPEED:
