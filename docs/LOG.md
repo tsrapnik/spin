@@ -1793,3 +1793,27 @@ free on the IHM16M1 since R39 is not fitted), read as an aux channel in the 1 ms
   `CONFIG_DEMO_SOUND_MA=1400` in the demo's nucleo_c542rc.conf (4.7× the 300 mA default, ≈ +13 dB). Estimate, not
   measured: above ≈ 1.5 kHz, 1.4 A needs about the full phase voltage at 24 V (ωL·I ≈ 11 V at 2 kHz), so the top
   notes have no headroom left; more than max-current would mostly raise the low notes.
+
+#### Demo knob: always torque mode, dead band and hysteresis
+
+- Review of the knob against its bench history (LOG.md, v3, "Knob detents harder…" to "…knob held in position mode on
+  a detent"): every fix added state (position-mode hold, hand detection on i_q, re-entry timer, hunting detector,
+  target shifts) around three causes. (1) The detent was picked by rounding: at the midpoint the angle noise flipped
+  the torque between ±15 mNm; the 2° hysteresis constant was defined but unused. (2) At rest the spring and the ζ 0.7
+  damping acted on the noisy HFI angle and 1 ms speed: 5 rad/s speed noise alone is ≈ 18 mNm of damping torque.
+  (3) The position-mode hold that replaced it hunts on the slot cogging (1.36°).
+- Now (`knob_step()`): torque mode only, the hold and its state are gone (`demo_in.torque` too). The present detent
+  is latched and changes only `DEMO_KNOB_HYST_DEG` (3°) past the midpoint. Within `DEMO_KNOB_DEAD_DEG` (2°) of it no
+  detent torque, the profile starts at the band edge (continuous). Damping ζ 0.7 on the drive's 10 ms speed in the
+  band, blended to the 1 ms speed over `DEMO_KNOB_DAMP_FADE_DEG` (3°) past it. Above `DEMO_KNOB_RUN_RPM` (600) no
+  torque along the motion, only braking (a guard; with ζ 0.7 the damping already brakes above ≈ 20 rad/s).
+- Tried first: ζ 0.3 with the damping clamped to 8 mNm and none in the band. Rest quiet, but a 60 mNm 200 ms push
+  into the end wall bounced back through two detents, and a steady 45 mNm load overshot the 50 mNm peak and ran
+  to the wall. Then ζ 0.7 faded in from the band edge, none inside: with no Coulomb friction ("sim friction 0") a
+  ±3.2° limit cycle across the band (12 rpm, ±7 mNm); the smooth-speed damping inside the band ends it.
+- Sim (native_sim, "sim friction 2", `demo log`): at rest i_q 8–11 mA p-p, torque ±0.4 mNm (old hold: 256 mA p-p);
+  friction 0: drifts < 1° within the band, ±1 mNm, 9–13 mA. Steady 15 / 30 / 45 mNm: 5.1 / 8.6 / 13.4°, back into the
+  band. `demo kick ±60 200`: exactly one detent per push both ways, into either wall and back to the end detent;
+  ±150 mNm 100 ms: through all detents, stops on the end detent; 100 mNm steady: 21° into the wall, back to detent 3.
+  Every rest within 2° of a detent. Host check of `knob_step()`: ±2.5° noise on the midpoint, 20 000 steps, no
+  detent change and a constant torque; NaN position → 0 Nm. Not yet on the bench.

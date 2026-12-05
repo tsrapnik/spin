@@ -18,8 +18,6 @@
 /* Multiturn: pot thresholds with hysteresis. */
 #define POT_UP         0.55f
 #define POT_DOWN       0.45f
-/* Knob: a detent changes this far past the midpoint, rad. */
-#define KNOB_HYST      (2.0f * DEG)
 static float clampf(float x, float lo, float hi)
 {
 	return fminf(fmaxf(x, lo), hi);
@@ -189,109 +187,57 @@ static float detent_shape(float a)
 }
 
 /*
- * Knob (torque mode, a haptic detent): between the end detents a periodic
- * detent torque, beyond them a stiff wall up to the full current. The
- * detent spring (slope at a detent) and the wall are damped with
- * DEMO_KNOB_ZETA on the 1 ms speed; while turning, the friction curve is fed
- * forward so the detents alone are felt. Resting on a detent, the rotor is
- * held in position mode instead (the position loop is quiet where a stiff
- * torque spring on the noisy HFI angle buzzes): a hand torque above
- * DEMO_KNOB_HOLD_NM, or a deflection beyond DEMO_KNOB_HOLD_OUT_DEG, hands
- * over to the torque profile; close to a detent again for
- * DEMO_KNOB_CALM_S, back into the hold.
+ * Knob (torque mode, a haptic detent). The rotor is attracted to the
+ * present detent #detent, which changes only DEMO_KNOB_HYST_DEG past the
+ * midpoint, so angle noise there cannot flip the torque. Around it a
+ * periodic detent torque (0 within DEMO_KNOB_DEAD_DEG of the detent, so
+ * the noisy HFI angle drives nothing at rest: cogging and friction hold the
+ * rotor there), beyond the end detents a stiff wall up to the full current.
+ * The detent spring (slope at a detent) and the wall are damped with
+ * DEMO_KNOB_ZETA, in the dead band on the smooth 10 ms speed, from
+ * DEMO_KNOB_DAMP_FADE_DEG past it on the 1 ms speed; while
+ * turning, the friction curve is fed forward so the detents alone are felt.
+ * Above DEMO_KNOB_RUN_RPM no torque pushes along the motion.
  */
 static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 {
-	float j = d->cfg.inertia;
-	float s = DEMO_DETENT_DEG * DEG;
-	float end = (float)(DEMO_DETENTS - 1) * s;
+	const float s = DEMO_DETENT_DEG * DEG;
+	const float h = DEMO_KNOB_HYST_DEG / DEMO_DETENT_DEG;
+	const float dead = DEMO_KNOB_DEAD_DEG / DEMO_DETENT_DEG;
+	const int last = DEMO_DETENTS - 1;
 	float rel = d->cfg.cw * (in->pos - d->base);
+	float x;
+	float a;
 	float t;
 	float k;
 
 	if (isfinite(in->speed_fast)) {
 		d->w_knob += fminf(in->dt / DEMO_KNOB_TAU_S, 1.0f) * (in->speed_fast - d->w_knob);
 	}
+	if (isfinite(in->speed)) {
+		d->w += fminf(in->dt / DEMO_FREE_MEAS_TAU_S, 1.0f) * (in->speed - d->w);
+	}
+	if (!isfinite(rel)) {
+		return torque_cmd(0.0f);
+	}
 
 	float w = d->cfg.cw * d->w_knob;
-	float n_near = clampf(roundf(rel / s), 0.0f, (float)(DEMO_DETENTS - 1));
-	float off = fabsf(rel - n_near * s);
 
-	if (isfinite(in->torque)) {
-		d->tq_knob += fminf(in->dt / DEMO_KNOB_TQ_TAU_S, 1.0f) * (in->torque - d->tq_knob);
+	/* Next detent only past the midpoint plus the hysteresis. */
+	x = rel / s - (float)d->detent;
+	while (x > 0.5f + h && d->detent < last) {
+		d->detent++;
+		x -= 1.0f;
 	}
-	if (d->knob_hold) {
-		/*
-		 * Held in position mode (quiet, as apps 2 and 3) until a hand
-		 * pushes: a torque change from what the hold needs alone (the
-		 * cogging, settled after DEMO_KNOB_BASE_S).
-		 */
-		d->knob_calm += in->dt;
-		if (d->knob_calm < DEMO_KNOB_BASE_S) {
-			d->tq_base = d->tq_knob;
-		}
-		/*
-		 * Hunting: the target sits on an unstable point of the slot
-		 * cogging (24 per electrical period, 1.36 deg; not compensated,
-		 * LOG.md P4.3). Move it to the next ones, half a period aside.
-		 * Only if it lasts, and not with a hand on the knob (a slow
-		 * torque change).
-		 */
-		d->tq_lp += fminf(in->dt / DEMO_KNOB_SHAKE_TAU_S, 1.0f) * (d->tq_knob - d->tq_lp);
-		d->shake += fminf(in->dt / DEMO_KNOB_SHAKE_TAU_S, 1.0f) *
-			    (fabsf(d->tq_knob - d->tq_lp) - d->shake);
-		if (d->knob_calm >= DEMO_KNOB_BASE_S && d->shake > DEMO_KNOB_SHAKE_NM &&
-		    fabsf(d->tq_lp - d->tq_base) < DEMO_KNOB_SHAKE_HAND_NM) {
-			d->shake_s += in->dt;
-		} else {
-			d->shake_s = 0.0f;
-		}
-		if (d->shake_s >= DEMO_KNOB_SHAKE_WAIT_S && d->shift < 4U) {
-			static const float step[] = {1.0f, -2.0f, 3.0f, -4.0f};
-
-			d->hold_pos += d->cfg.cw * step[d->shift] * DEMO_KNOB_SHIFT_DEG * DEG;
-			d->shift++;
-			d->knob_calm = 0.0f;
-			d->shake = 0.0f;
-			d->shake_s = 0.0f;
-			return pos_cmd(d->hold_pos, 0.0f);
-		}
-		if (fabsf(d->tq_knob - d->tq_base) <= DEMO_KNOB_HOLD_NM &&
-		    off <= (d->knob_calm < DEMO_KNOB_BASE_S ? 2.0f : 1.0f) *
-				    DEMO_KNOB_HOLD_OUT_DEG * DEG) {
-			return (struct demo_cmd){.kind = DEMO_CMD_NONE};
-		}
-		d->knob_hold = false;
-		d->knob_calm = 0.0f;
+	while (x < -0.5f - h && d->detent > 0) {
+		d->detent--;
+		x += 1.0f;
 	}
-	/*
-	 * Back into the hold once within DEMO_KNOB_HOLD_IN_DEG of a detent for
-	 * DEMO_KNOB_CALM_S, at any speed: it also ends an oscillation about the
-	 * detent (a hand pushing 30 mNm is further out).
-	 */
-	if (off <= DEMO_KNOB_HOLD_IN_DEG * DEG) {
-		d->knob_calm += in->dt;
-	} else {
-		d->knob_calm = 0.0f;
-	}
-	if (d->knob_calm >= DEMO_KNOB_CALM_S) {
-		d->knob_hold = true;
-		d->knob_calm = 0.0f;
-		d->detent = (int)n_near;
-		d->hold_pos = d->base + d->cfg.cw * n_near * s;
-		d->tq_lp = d->tq_knob;
-		d->shake = 0.0f;
-		d->shake_s = 0.0f;
-		d->shift = 0U;
-		return pos_cmd(d->hold_pos, 0.0f);
-	}
+	/* Distance from the edge of the dead band, fraction of the spacing. */
+	a = fmaxf(fabsf(x) - dead, 0.0f);
 
-	if (rel < 0.0f || rel > end) {
-		float over = (rel < 0.0f) ? rel : rel - end;
-
-		/* As a detent up to its peak, then a ramp to the wall torque. */
-		float a = fabsf(over) / s;
-
+	if ((d->detent == 0 && x < 0.0f) || (d->detent == last && x > 0.0f)) {
+		/* Beyond an end detent: as a detent up to its peak, then a ramp to the wall. */
 		if (a < DEMO_KNOB_PEAK) {
 			k = DEMO_KNOB_NM * 0.5f * PI / (DEMO_KNOB_PEAK * s);
 			t = DEMO_KNOB_NM * detent_shape(a);
@@ -299,24 +245,27 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 			k = (DEMO_KNOB_WALL_NM - DEMO_KNOB_NM) / (DEMO_KNOB_WALL_DEG * DEG);
 			t = fminf(DEMO_KNOB_NM + k * (a - DEMO_KNOB_PEAK) * s, DEMO_KNOB_WALL_NM);
 		}
-		t = -copysignf(t, over);
-		d->detent = (rel < 0.0f) ? 0 : DEMO_DETENTS - 1;
+		t = -copysignf(t, x);
 	} else {
-		float n = roundf(rel / s);
-		float x = rel / s - n;
-
 		k = DEMO_KNOB_NM * 0.5f * PI / (DEMO_KNOB_PEAK * s);
-		t = -copysignf(DEMO_KNOB_NM * detent_shape(fabsf(x)), x);
-		d->detent = (int)n;
+		t = -copysignf(DEMO_KNOB_NM * detent_shape(a), x);
 		/* Not close to a detent: there it would feed an oscillation. */
-		if (fabsf(d->w) >= DEMO_FREE_MIN_RPM * RPM && off > DEMO_KNOB_HOLD_IN_DEG * DEG) {
+		if (fabsf(d->w) >= DEMO_FREE_MIN_RPM * RPM &&
+		    fabsf(x) > DEMO_KNOB_FF_OFF_DEG / DEMO_DETENT_DEG) {
 			t += d->cfg.cw * friction(d, d->w);
 		}
 	}
-	/* Damping ratio zeta for the spring k on the rotor inertia. */
-	t -= 2.0f * DEMO_KNOB_ZETA * sqrtf(k * j) * w;
-	if (isfinite(in->speed)) {
-		d->w += fminf(in->dt / DEMO_FREE_MEAS_TAU_S, 1.0f) * (in->speed - d->w);
+	/*
+	 * Damping ratio zeta for the spring k on the rotor inertia: on the
+	 * smooth 10 ms speed in the dead band, blended to the 1 ms speed past it.
+	 */
+	float r = fminf(a * (DEMO_DETENT_DEG / DEMO_KNOB_DAMP_FADE_DEG), 1.0f);
+	float wd = r * w + (1.0f - r) * d->cfg.cw * d->w;
+
+	t -= 2.0f * DEMO_KNOB_ZETA * sqrtf(k * d->cfg.inertia) * wd;
+	/* Never drive a runaway: above DEMO_KNOB_RUN_RPM only braking torque. */
+	if (fabsf(w) > DEMO_KNOB_RUN_RPM * RPM && t * w > 0.0f) {
+		t = 0.0f;
 	}
 	return torque_cmd(d->cfg.cw * t);
 }
@@ -363,16 +312,7 @@ struct demo_cmd demo_enter(struct demo *d, enum demo_app app, float pot, float p
 		d->detent = 0;
 		d->w_knob = 0.0f;
 		d->w = 0.0f;
-		d->tq_knob = 0.0f;
-		d->tq_base = 0.0f;
-		d->knob_hold = true;
-		d->knob_calm = 0.0f;
-		d->hold_pos = pos;
-		d->tq_lp = 0.0f;
-		d->shake = 0.0f;
-		d->shake_s = 0.0f;
-		d->shift = 0U;
-		c = pos_cmd(pos, 0.0f);
+		c = torque_cmd(0.0f);
 		break;
 	case DEMO_FREE:
 		d->w = 0.0f;

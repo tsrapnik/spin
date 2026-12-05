@@ -89,9 +89,6 @@ static const float fric_nm[] = {4.9e-3f,  6.0e-3f,   6.6e-3f,   9.3e-3f,   8.8e-
 				14.9e-3f, 15.75e-3f, 16.75e-3f, 15.8e-3f,  17.25e-3f};
 #endif
 
-/* Torque per i_q, Nm/A. */
-#define KT (1.5f * (float)FIT1036_PP * FIT1036_PSI)
-
 static const struct device *const motor = DEVICE_DT_GET(MOTOR_NODE);
 
 #if DT_NODE_HAS_STATUS_OKAY(DT_ALIAS(sw0))
@@ -577,7 +574,6 @@ int main(void)
 			.pos = st.position,
 			.speed = st.speed,
 			.speed_fast = st.position_speed,
-			.torque = st.i.q * KT,
 			.dt = dt,
 		};
 		struct demo_cmd c =
@@ -691,10 +687,15 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 			    (int)(d.w * 9.549f), d.hold ? "holding" : "free, last held",
 			    (int)(d.w_set * 9.549f), (int)(d.t_hat * 1e6f), (int)(d.t_un * 1e6f));
 	} else if (d.app == DEMO_KNOB) {
-		shell_print(sh, "detent %d, %s, torque %d uNm, hunting %d uNm, target moved %u",
-			    d.detent, d.knob_hold ? "held (position mode)" : "torque profile",
-			    (int)((d.tq_knob - (d.knob_hold ? d.tq_base : 0.0f)) * 1e6f),
-			    (int)(d.shake * 1e6f), d.shift);
+		struct motor_status st;
+
+		(void)motor_get_status(motor, &st);
+
+		float off = d.cfg.cw * (st.position - d.base) * (360.0f / 6.28318531f) -
+			    (float)d.detent * DEMO_DETENT_DEG;
+
+		shell_print(sh, "detent %d, %d.%d deg off it", d.detent, (int)off,
+			    (int)(fabsf(off - (float)(int)off) * 10.0f));
 	}
 	return 0;
 }

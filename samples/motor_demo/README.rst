@@ -23,20 +23,17 @@ green LED blinks the number of the running application every 2.5 s.
    the upper half makes the present position the far one.
 #. **Knob**: four detents 80° apart over 240°, detent 0 where the
    application starts, the others clockwise. A haptic detent in torque
-   mode: between the end detents a detent torque that is 0 on a detent,
-   rises to 50 mNm 16° away, falls to 15 mNm by 28° and stays there
-   up to the midpoint, where it changes sign (no rest between two detents),
-   with the friction compensated, so a detent is clearly felt, turning from
-   detent to detent is light and it always snaps in; past detent 0 or
-   3 the same rise to 50 mNm, then a wall reaching the full current 10°
-   further. Resting on a detent, the rotor is held in position mode as in
-   apps 2 and 3 (quiet; a stiff torque spring on the HFI angle buzzes): a
-   hand torque of 30 mNm or a deflection of 5° hands over to the torque
-   profile, 0.15 s within 4° of a detent takes it back (no friction
-   feedforward that close to a detent). If the hold hunts (the target on
-   an unstable point of the fine slot cogging, every 1.36°), its target
-   moves 0.68° aside, up to four times. Damped on the 1 ms
-   speed. The pot is not used.
+   mode, always: around the present detent a detent torque that is 0 within
+   2° of it (the HFI angle noise drives nothing at rest; cogging and
+   friction hold the rotor), rises to 50 mNm 16° further, falls to 15 mNm
+   by 28° and stays there up to the midpoint, with the friction compensated
+   beyond 4°, so a detent is clearly felt, turning from detent to detent is
+   light and it always snaps in. The present detent changes only 3° past
+   the midpoint (angle noise there cannot flip the torque). Past detent 0
+   or 3 the same rise to 50 mNm, then a wall reaching the full current 10°
+   further. Damped with ζ 0.7: in the 2° band on the drive's smooth speed,
+   from 3° past it on the 1 ms speed. Above 600 rpm the knob only brakes,
+   never drives. The pot is not used.
 #. **Zero friction**: torque mode (``motor_set_torque()``). The motor
    supplies the friction, so the rotor keeps any speed it is given by hand
    and stops when stopped by hand. The pot is not used. See below.

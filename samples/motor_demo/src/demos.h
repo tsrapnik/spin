@@ -57,29 +57,20 @@ struct demo_cmd {
 struct demo {
 	struct demo_cfg cfg;
 	enum demo_app app;
-	float base;         /**< Reference position of the application, rad. */
-	float last;         /**< Last commanded value (speed or position). */
-	int detent;         /**< DEMO_KNOB: present detent. */
-	float w_knob;       /**< DEMO_KNOB: filtered fast speed, rad/s. */
-	float tq_knob;      /**< DEMO_KNOB: filtered measured torque, Nm. */
-	float tq_base;      /**< DEMO_KNOB: torque the hold needs alone, Nm. */
-	float knob_calm;    /**< DEMO_KNOB: time still on a detent, or held, s. */
-	bool knob_hold;     /**< DEMO_KNOB: held on #detent in position mode. */
-	float hold_pos;     /**< DEMO_KNOB: target of the hold, rad. */
-	float tq_lp;        /**< DEMO_KNOB: slow low-pass of the torque in the hold, Nm. */
-	float shake;        /**< DEMO_KNOB: mean deviation from it (hunting), Nm. */
-	float shake_s;      /**< DEMO_KNOB: time hunting so far, s. */
-	unsigned int shift; /**< DEMO_KNOB: hold target moves so far. */
-	bool upper;         /**< DEMO_MULTITURN: at the far position. */
-	float w;            /**< DEMO_FREE: measured speed, rad/s. */
-	float w_hat;        /**< DEMO_FREE: low-passed w, for the acceleration, rad/s. */
-	float t_hat;        /**< DEMO_FREE: residual friction estimate, Nm. */
-	float t_un;         /**< DEMO_FREE: J dw/dt, Nm. */
-	float w_set;        /**< DEMO_FREE: held speed, rad/s. */
-	float calm_s;       /**< DEMO_FREE: free, time without a hand so far, s. */
-	float t_min;        /**< DEMO_FREE: ... its lowest J dw/dt, Nm. */
-	float t_max;        /**< DEMO_FREE: ... its highest J dw/dt, Nm. */
-	bool hold;          /**< DEMO_FREE: holding w_set (else free, the hand moves it). */
+	float base;   /**< Reference position of the application, rad. */
+	float last;   /**< Last commanded value (speed or position). */
+	int detent;   /**< DEMO_KNOB: present detent (with hysteresis). */
+	float w_knob; /**< DEMO_KNOB: filtered fast speed, rad/s. */
+	bool upper;   /**< DEMO_MULTITURN: at the far position. */
+	float w;      /**< DEMO_FREE, DEMO_KNOB: measured speed (10 ms), rad/s. */
+	float w_hat;  /**< DEMO_FREE: low-passed w, for the acceleration, rad/s. */
+	float t_hat;  /**< DEMO_FREE: residual friction estimate, Nm. */
+	float t_un;   /**< DEMO_FREE: J dw/dt, Nm. */
+	float w_set;  /**< DEMO_FREE: held speed, rad/s. */
+	float calm_s; /**< DEMO_FREE: free, time without a hand so far, s. */
+	float t_min;  /**< DEMO_FREE: ... its lowest J dw/dt, Nm. */
+	float t_max;  /**< DEMO_FREE: ... its highest J dw/dt, Nm. */
+	bool hold;    /**< DEMO_FREE: holding w_set (else free, the hand moves it). */
 };
 
 /** \brief Step period of demo_step(), s. */
@@ -93,15 +84,17 @@ struct demo {
 #define DEMO_DETENT_DEG         80.0f
 /**
  * Knob: peak detent torque, Nm. Between the end detents the rotor sees only
- * this profile (plus friction compensation and damping): 0 on a detent,
- * rising to this peak DEMO_KNOB_PEAK of the spacing away, falling
- * to DEMO_KNOB_MID_NM by DEMO_KNOB_FALL and flat from there to the midpoint,
- * where it changes sign: no point between two detents is at rest.
+ * this profile (plus friction compensation and damping): 0 within
+ * DEMO_KNOB_DEAD_DEG of a detent, from there rising to this peak
+ * DEMO_KNOB_PEAK of the spacing further out, falling
+ * to DEMO_KNOB_MID_NM by DEMO_KNOB_FALL and flat from there to
+ * DEMO_KNOB_HYST_DEG past the midpoint, where it changes sign: no point
+ * between two detents is at rest.
  */
 #define DEMO_KNOB_NM            0.05f
-/** Knob: where the detent torque peaks, fraction of the spacing (0.25: a sine). */
+/** Knob: where the detent torque peaks, fraction of the spacing past the dead band. */
 #define DEMO_KNOB_PEAK          0.2f
-/** Knob: where the fall from the peak ends, fraction of the spacing (PEAK..0.5). */
+/** Knob: where the fall from the peak ends, fraction of the spacing past the dead band. */
 #define DEMO_KNOB_FALL          0.35f
 /**
  * Knob: torque from DEMO_KNOB_FALL to the midpoint, Nm. Above the cogging
@@ -115,34 +108,31 @@ struct demo {
 #define DEMO_KNOB_WALL_NM       0.2f
 /** Knob: ... over this distance past the peak, deg. */
 #define DEMO_KNOB_WALL_DEG      10.0f
-/** Knob: damping ratio of the detent spring and of the wall. */
-#define DEMO_KNOB_ZETA          0.7f
-/** Knob: a hand torque above this leaves the hold on a detent, Nm ... */
-#define DEMO_KNOB_HOLD_NM       0.03f
-/** Knob: ... counted from the hold torque this long after entering the hold, s. */
-#define DEMO_KNOB_BASE_S        0.2f
-/** Knob: a deflection beyond this also leaves the hold (twice this while settling), deg. */
-#define DEMO_KNOB_HOLD_OUT_DEG  5.0f
 /**
- * Knob: back into the hold within this of a detent (30 mNm deflect the
- * torque profile 6.6 deg, so a pushing hand stays out; an oscillation about
- * the detent stays in), and no friction feedforward there, deg ...
+ * Knob: no detent torque within this of a detent, and damping there only on
+ * the smooth 10 ms speed, deg. Above the noise of the HFI angle at rest, so
+ * the angle drives nothing there; the cogging (8 mNm) and the friction hold
+ * the rotor within ~4 deg of the detent.
  */
-#define DEMO_KNOB_HOLD_IN_DEG   4.0f
-/** Knob: ... for this long, s. */
-#define DEMO_KNOB_CALM_S        0.15f
-/** Knob: hunting of the hold: mean |torque - its low-pass| above this, Nm ... */
-#define DEMO_KNOB_SHAKE_NM      0.002f
-/** Knob: ... both low-passes, s ... */
-#define DEMO_KNOB_SHAKE_TAU_S   0.1f
-/** Knob: ... for this long after the hold settled, s ... */
-#define DEMO_KNOB_SHAKE_WAIT_S  0.5f
-/** Knob: ... with the slow torque within this of the hold's own (no hand), Nm ... */
-#define DEMO_KNOB_SHAKE_HAND_NM 0.005f
-/** Knob: ... moves the hold target by this (half the slot cogging period), deg. */
-#define DEMO_KNOB_SHIFT_DEG     0.68f
-/** Knob: low-pass of the measured torque for the hold, s. */
-#define DEMO_KNOB_TQ_TAU_S      0.005f
+#define DEMO_KNOB_DEAD_DEG      2.0f
+/** Knob: the present detent changes this far past the midpoint, deg. */
+#define DEMO_KNOB_HYST_DEG      3.0f
+/** Knob: damping ratio of the detent spring and of the wall ... */
+#define DEMO_KNOB_ZETA          0.7f
+/**
+ * Knob: ... on the 1 ms speed only this far past the dead band, blended from
+ * the 10 ms speed at its edge (the noisy 1 ms speed would kick a rotor resting
+ * there), deg.
+ */
+#define DEMO_KNOB_DAMP_FADE_DEG 3.0f
+/** Knob: no friction feedforward within this of a detent (it would pump an oscillation), deg. */
+#define DEMO_KNOB_FF_OFF_DEG    4.0f
+/**
+ * Knob: above this no torque along the motion, only braking (a wrong angle
+ * cannot run the rotor away). Above a snap from the midpoint (~380 rpm with
+ * the rotor alone), rpm.
+ */
+#define DEMO_KNOB_RUN_RPM       600.0f
 /** Knob: low-pass of the 1 ms speed used for damping, s. */
 #define DEMO_KNOB_TAU_S         0.003f
 /** Zero friction: low-pass of the measured speed, s. */
@@ -195,7 +185,6 @@ struct demo_in {
 	float pos;        /**< Rotor position, rad. */
 	float speed;      /**< Rotor speed, rad/s (the drive's averaged estimate). */
 	float speed_fast; /**< Rotor speed over the last 1 ms, rad/s (noisy, no lag). */
-	float torque;     /**< Measured torque (i_q K_t), Nm, sign of positive speed. */
 	float dt;         /**< Time since the previous step, s. */
 };
 

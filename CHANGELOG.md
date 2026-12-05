@@ -52,6 +52,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `samples/motor_demo` knob: always in torque mode (no position-mode hold and its hand and hunting detection); no
+  detent torque within 2° of a detent, the present detent changes 3° past the midpoint, damping on the smooth speed
+  near a detent, only braking above 600 rpm. At rest i_q noise 256 → 8 mA p-p (native_sim).
 - HFI: the injection schedule uses min(|ω̂|, |ê|/ψ) and comes back at once (only the fade towards the
   back-EMF is rate-limited), so a rotor stopped abruptly from speed keeps its angle.
 - FIT1036 inertia measured: 2.4e-5 kg·m² (was the estimate 6e-6); `samples/motor_basic` on nucleo_c542rc:
