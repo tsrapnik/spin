@@ -90,7 +90,7 @@ returns zero voltage in the same cycle and latches FAULT; the PWM goes off, and 
 **Amplitude-invariant** Clarke: a balanced set of peak amplitude *Î* maps to a vector of length *Î*, so dq
 values read directly as phase peak values.
 
-$$
+```math
 \begin{bmatrix} x_\alpha \\ x_\beta \end{bmatrix}
 = \frac{2}{3}\begin{bmatrix} 1 & -\tfrac12 & -\tfrac12 \\ 0 & \tfrac{\sqrt3}{2} & -\tfrac{\sqrt3}{2} \end{bmatrix}
 \begin{bmatrix} x_a \\ x_b \\ x_c \end{bmatrix}
@@ -98,15 +98,15 @@ $$
 \begin{bmatrix} x_d \\ x_q \end{bmatrix}
 = \begin{bmatrix} \cos\theta & \sin\theta \\ -\sin\theta & \cos\theta \end{bmatrix}
 \begin{bmatrix} x_\alpha \\ x_\beta \end{bmatrix}
-$$
+```
 
 The price is a factor 3/2 in power and torque (power-invariant scaling would hide it in ψ and the currents):
 
-$$
+```math
 P = v_a i_a + v_b i_b + v_c i_c = \tfrac32\,(v_d i_d + v_q i_q)
 \quad\Rightarrow\quad
 T_e = \frac{P_{em}}{\omega_m} = \tfrac32\, p\, \psi\, i_q = K_t\, i_q
-$$
+```
 
 *K_t* is per ampere of **peak** phase current. Units are SI, angles electrical (θ = p·θ_m), duties 0..1.
 
@@ -116,19 +116,19 @@ PMSM in the rotor frame with **flux linkages as states**, used by the simulation
 behind the simulated power stage. The controller treats the fundamental as round, L_d = L_q = L; only the HF
 injection uses the incremental L_d and L_q.
 
-$$
+```math
 \begin{aligned}
 \dot\lambda_d &= v_d - R\,i_d + \omega\,\lambda_q \\
 \dot\lambda_q &= v_q - R\,i_q - \omega\,\lambda_d \\
 J\,\dot\omega_m &= T_e + T_{det}(\theta) - B\,\omega_m - T_c\,\mathrm{sgn}(\omega_m) - T_{load}, \qquad \omega = p\,\omega_m
 \end{aligned}
-$$
+```
 
-$$
+```math
 \lambda_d = \psi + \frac{L_{d0}}{c}\left(1 - e^{-c\,i_d}\right) - \tfrac12 k\, i_q^2, \qquad
 \lambda_q = (L_{q0} - k\, i_d)\, i_q, \qquad
 T_e = \tfrac32\,p\,(\lambda_d\, i_q - \lambda_q\, i_d)
-$$
+```
 
 (plus the 5th/7th PM flux harmonics, see [include/pmsm/plant.h](../include/pmsm/plant.h)). With L_d0 = L_q0 = L and
 c = k = 0 this is the round surface PMSM, *L di_d/dt = v_d − R i_d + ωL i_q*, *T_e = 3/2 p ψ i_q*.
@@ -184,10 +184,10 @@ lags by asin(α/ω_n²) under an electrical acceleration α.
 
 Luenberger observer on the αβ current model, with a back-EMF model that rotates at the PLL speed:
 
-$$
+```math
 L\,\dot i = v - R\,i - e, \qquad \dot e = \omega\,\mathbf{J}\,e, \qquad
 \mathbf J = \begin{bmatrix}0&-1\\1&0\end{bmatrix}, \qquad e = \omega\psi\,(-\sin\theta,\ \cos\theta)
-$$
+```
 
 ![Luenberger observer](img/observer.svg)
 
@@ -199,11 +199,11 @@ needs no steady correction (a plain integrator would leave ê lagging).
 Discretised exactly over one PWM period (v constant in the stationary frame, as the inverter applies it;
 e taken at mid-period). Each step predicts and then corrects with the prediction error r:
 
-$$
+```math
 \hat i^- = a\,\hat i + b\,(v - R_{\hat\omega T_s/2}\,\hat e), \quad a = e^{-RT_s/L},\ b = \tfrac{1-a}{R}
 \qquad
 r = i - \hat i^-, \quad \hat i = \hat i^- + g_i\,r, \quad \hat e = R_{\hat\omega T_s}\,\hat e - g_e\,r
-$$
+```
 
 v is the voltage applied during the period that ended at the sample, from a duty history (one period of
 delay, see Timing). At constant speed the rotating model leaves no angle lag: the sim tracks the plant angle
@@ -213,10 +213,10 @@ at i_d = 0); errors in L and in the assumed delay act across it and show up as a
 
 The PLL rotates ê into the estimated rotor frame and normalises:
 
-$$
+```math
 \varepsilon = \frac{-\hat e_d\,\mathrm{sign}(\hat\omega)}{\max(|\hat e|, e_{min})} \approx \sin(\theta-\hat\theta)
 \;\xrightarrow{\text{PI}}\; \hat\omega \;\xrightarrow{\int}\; \hat\theta
-$$
+```
 
 ![Back-EMF PLL](img/pll.svg)
 
@@ -273,9 +273,9 @@ A square wave ±V_h is added to the voltage along the estimated d axis d̂, afte
 shrinks by V_h), with the sign alternating every PWM period: f_h = f_PWM/2 = 10 kHz. Sampling stays as in v1, one
 sample per period at the counter peak. Each sample pair gives:
 
-$$
+```math
 i_f = \tfrac12\,(i_k + i_{k-1}), \qquad \Delta i_k = s\,(i_k - i_{k-1})
-$$
+```
 
 with s the sign of the injection applied between the two samples (kept in an injection history, like the duty
 history, so the pairing matches the write-to-apply delay). The fundamental current i_f goes to the current PIs and
@@ -289,21 +289,24 @@ Over one period the injection dominates (ωL·i, R·i and the EMF change little 
 the inverse incremental inductance times the volt-seconds. In the rotor frame Γ = diag(1/L_d, 1/L_q); with the
 rotor d axis at θ̃ = θ − θ̂ from the injection axis and u = ±V_h along it, the response in the injection frame is
 
-$$
+```math
 \begin{bmatrix}\Delta i_{\hat d}\\ \Delta i_{\hat q}\end{bmatrix}
 = V_h T_s\,\mathbf R(\tilde\theta)\,\Gamma\,\mathbf R(-\tilde\theta)\begin{bmatrix}1\\0\end{bmatrix}
-= V_h T_s\, S \begin{bmatrix}1 + k_s\cos 2\tilde\theta \\ k_s \sin 2\tilde\theta\end{bmatrix},
-\qquad S = \tfrac12\Big(\tfrac{1}{L_d} + \tfrac{1}{L_q}\Big),\;
+= V_h T_s\, S \begin{bmatrix}1 + k_s\cos 2\tilde\theta \\ k_s \sin 2\tilde\theta\end{bmatrix}
+```
+
+```math
+S = \tfrac12\Big(\tfrac{1}{L_d} + \tfrac{1}{L_q}\Big), \qquad
 k_s = \frac{1/L_d - 1/L_q}{1/L_d + 1/L_q} = \frac{L_q - L_d}{L_q + L_d}
-$$
+```
 
 (after s·Δi the sign of u drops out). The cross term vanishes on the low-L axis; the ratio removes V_h, T_s, S and
 so the bus voltage:
 
-$$
+```math
 \varepsilon = \frac{1 + k_s}{2 k_s}\,\frac{\Delta i_{\hat q}}{\Delta i_{\hat d}}
 = \frac{1 + k_s}{2}\,\frac{\sin 2\tilde\theta}{1 + k_s\cos 2\tilde\theta} \approx \tilde\theta
-$$
+```
 
 scaled to slope 1 at lock, like the back-EMF error, and limited to ±1 (k_s from the devicetree inductances). Δi is
 demodulated in the axis that was injected in that period, not in the current PLL angle: in a frame turned by δ the
@@ -350,10 +353,10 @@ per turn, and while stopped the rotor coasts.
 
 **Loop**, every 1 ms in the motor thread:
 
-$$
+```math
 \omega^* = \omega_{prof} + \mathrm{sign}(e)\,\min\!\left(K|e|,\ \sqrt{2a|e|},\ \omega_{lim}\right), \qquad
 i_q^* = \mathrm{PI}(\omega^* - \mathrm{LP}[\Delta\hat\theta/(p\,T)]) + \frac{J\,a_{prof}}{K_t} + i_{det}(\hat\theta)
-$$
+```
 
 e is the reference minus the estimate, K = 2π·`position-bandwidth-hz`. Near the target the controller is a
 proportional gain; further out the square root brakes in time to stop at the acceleration limit a, and ω_lim caps
