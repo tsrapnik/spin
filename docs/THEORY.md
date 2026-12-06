@@ -422,7 +422,11 @@ separate current loop in the per-cycle callback (`excite_step()` in [subsys/moto
 used only while the drive is in STOP; the startup, speed and position control are not touched.
 
 - The axis is fixed: the last estimated d axis (with `"hfi"` and a stop from a hold, the real d axis, so a d current
-  makes no torque), else electrical angle 0.
+  makes no torque), else electrical angle 0. `motor_excite_start_at()` turns it by an offset: at π/2 (the q axis)
+  the current is all torque and shakes rotor and housing, much louder than the radial pull on d. The sounds in
+  the samples play at 30° el (`SOUND_AXIS_DEG_DEFAULT`): q is loudest but the housing's resonances colour
+  it. Off d the shaking pulls the rotor towards the nearest d axis (strongest at low notes), so re-estimate the axis
+  (hold, stop) before each sound.
 - An application callback returns the d-current reference for every PWM cycle (in the interrupt, so it must be
   short). An alternating current makes the windings and the rotor vibrate; the pitch is the current's frequency.
 - The loop has its own gains (`excite-bandwidth-hz`, default 1 kHz, pole cancellation as the main current loop):

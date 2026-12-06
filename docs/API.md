@@ -67,6 +67,7 @@ Speeds are mechanical rad/s, positions mechanical rad, torques Nm; the sign is t
 | `motor_set_observer_loop(dev, hz)` | Speed loop on the observer instead of the filtered angle difference | hfi only |
 | `motor_align_detent(dev, sweep, speed, &corr)` | Place the per-turn detent feedforward after power-up (sweeps the rotor) | hfi only; blocks ≈ 2·sweep/speed + 1 s |
 | `motor_excite_start(dev, fn, user)` / `motor_excite_stop(dev)` | Drive a d current from a per-cycle callback with the motor stopped (sounds) | `CONFIG_PMSM_MOTOR_EXCITE`; `fn` runs in the interrupt |
+| `motor_excite_start_at(dev, fn, user, offset)` | The same on an axis `offset` rad el from the estimated d axis (π/2: q, louder) | `CONFIG_PMSM_MOTOR_EXCITE` |
 | `motor_cycle_period(dev)` | PWM period, s (the excitation's sample period) | |
 | `motor_trace_start(dev, div)` / `motor_trace_read(dev, &s, &n)` | Per-cycle trace buffer | `CONFIG_PMSM_MOTOR_TRACE` |
 

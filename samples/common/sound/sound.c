@@ -7,7 +7,8 @@
  * library only drives the current; everything audible is made here.
  *
  *   sound list
- *   sound play <name> [mA]
+ *   sound play <name> [mA] [deg]
+ *   sound axis [deg]
  *   sound stop
  *
  * Each note has a short attack and release: no clicks, and no net kick to
@@ -235,10 +236,31 @@ static const struct tune *find_tune(const char *name)
 	return NULL;
 }
 
+/* Axis of sound_play(), rad electrical from the estimated d axis. */
+static float axis = (float)SOUND_AXIS_DEG_DEFAULT * (3.14159265f / 180.0f);
+
+void sound_axis_set(float offset)
+{
+	axis = isfinite(offset) ? offset : 0.0f;
+}
+
+float sound_axis_get(void)
+{
+	return axis;
+}
+
 int sound_play(const struct device *motor, const char *name, float amp)
+{
+	return sound_play_at(motor, name, amp, axis);
+}
+
+int sound_play_at(const struct device *motor, const char *name, float amp, float offset)
 {
 	const struct tune *t = find_tune(name);
 
+	if (!isfinite(offset)) {
+		return -EINVAL;
+	}
 	if (t == NULL) {
 		return -ENOENT;
 	}
@@ -257,7 +279,7 @@ int sound_play(const struct device *motor, const char *name, float amp)
 		.k_decay = expf(-ts / DECAY_S),
 	};
 
-	int ret = motor_excite_start(motor, synth_step, &syn);
+	int ret = motor_excite_start_at(motor, synth_step, &syn, offset);
 
 	if (ret != 0) {
 		atomic_set(&playing, 0);
@@ -303,9 +325,25 @@ static int cmd_list(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+#define DEG_PER_RAD (180.0f / 3.14159265f)
+
+/* Electrical degrees, -360..360. */
+static int parse_deg(const struct shell *sh, const char *arg, long *deg)
+{
+	char *end;
+
+	*deg = strtol(arg, &end, 10);
+	if (*end != '\0' || *deg < -360 || *deg > 360) {
+		shell_error(sh, "axis: -360..360 deg el from the d axis");
+		return -EINVAL;
+	}
+	return 0;
+}
+
 static int cmd_play(const struct shell *sh, size_t argc, char **argv)
 {
 	long ma = (long)(SOUND_AMP_DEFAULT * 1000.0f + 0.5f);
+	float offset = sound_axis_get();
 
 	if (argc > 2) {
 		char *end;
@@ -317,7 +355,16 @@ static int cmd_play(const struct shell *sh, size_t argc, char **argv)
 		}
 	}
 
-	int ret = sound_play(shell_motor, argv[1], (float)ma * 1e-3f);
+	if (argc > 3) {
+		long deg;
+
+		if (parse_deg(sh, argv[3], &deg) != 0) {
+			return -EINVAL;
+		}
+		offset = (float)deg / DEG_PER_RAD;
+	}
+
+	int ret = sound_play_at(shell_motor, argv[1], (float)ma * 1e-3f, offset);
 
 	switch (ret) {
 	case 0:
@@ -344,6 +391,21 @@ static int cmd_play(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
+static int cmd_axis(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc > 1) {
+		long deg;
+
+		if (parse_deg(sh, argv[1], &deg) != 0) {
+			return -EINVAL;
+		}
+		sound_axis_set((float)deg / DEG_PER_RAD);
+	}
+	shell_print(sh, "sound axis %ld deg el from the d axis",
+		    lroundf(sound_axis_get() * DEG_PER_RAD));
+	return 0;
+}
+
 static int cmd_stop(const struct shell *sh, size_t argc, char **argv)
 {
 	ARG_UNUSED(sh);
@@ -365,8 +427,12 @@ SHELL_DYNAMIC_CMD_CREATE(dsub_tune_name, tune_name_get);
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_sound, SHELL_CMD(list, NULL, "List the sounds", cmd_list),
 			       SHELL_CMD_ARG(play, &dsub_tune_name,
-					     "Play a sound, motor stopped: play <name> [mA]",
-					     cmd_play, 2, 1),
+					     "Play a sound, motor stopped: play <name> [mA] [deg]",
+					     cmd_play, 2, 2),
+			       SHELL_CMD_ARG(axis, NULL,
+					     "Show or set the sound axis, deg el from the d axis: "
+					     "axis [deg]",
+					     cmd_axis, 1, 1),
 			       SHELL_CMD(stop, NULL, "Stop the sound", cmd_stop),
 			       SHELL_SUBCMD_SET_END);
 

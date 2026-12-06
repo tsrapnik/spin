@@ -99,7 +99,10 @@ struct motor_status {
 	 * else 0; cleared by motor_excite_start().
 	 */
 	unsigned int excite_faults;
-	/** Electrical angle of the excitation axis, rad (see motor_excite_start()). */
+	/**
+	 * Electrical angle of the excitation axis, rad: the estimated d axis plus
+	 * the offset (see motor_excite_start_at()).
+	 */
 	float excite_axis;
 };
 
@@ -325,6 +328,20 @@ typedef float (*motor_excite_fn)(void *user);
  * \retval -ENOTSUP Built without CONFIG_PMSM_MOTOR_EXCITE.
  */
 int motor_excite_start(const struct device *dev, motor_excite_fn fn, void *user);
+
+/**
+ * \brief motor_excite_start() on an axis turned by \p offset from the estimated d axis.
+ *
+ * \p offset is in electrical radians, positive in the direction of rotation
+ * (q leads d by pi/2). At pi/2 the current is all torque: the rotor and
+ * housing shake (loud); at 0 it only changes the radial pull (a quiet hum).
+ * Everything else is as for motor_excite_start(), which is this with
+ * \p offset 0.
+ *
+ * \retval -EINVAL \p fn is NULL or \p offset is not finite.
+ * \return Otherwise as motor_excite_start().
+ */
+int motor_excite_start_at(const struct device *dev, motor_excite_fn fn, void *user, float offset);
 
 /**
  * \brief End the excitation; returns once the outputs are off.

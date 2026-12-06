@@ -2072,3 +2072,20 @@ detent; flick = 60 mNm for 150 ms to the next detent):
   likely limit for the stiffness at rest.
 - Chosen: **58 mNm, peak 0.232, dead band 0.5°**: the original stiffness, a stronger click (16 % more to leave a
   detent), less play (rests 1.4–1.5° off after a flick, was ≈ 3°). A 60 mNm, 150 ms flick no longer crosses.
+
+## Follow-up: sound axis (2026-12-06)
+
+- `motor_excite_start_at(dev, fn, user, offset)`: excitation axis = frozen d estimate + `foc_wrap_pi(offset)`, wrapped;
+  non-finite offset → −EINVAL. `motor_excite_start()` = offset 0. `samples/common/sound`: `sound_play_at()`,
+  `sound_axis_set()`/`_get()`, shell `sound play <name> [mA] [deg]`, `sound axis [deg]`.
+- Tests (tests/motor, test_excite.c): `test_axis_offset` (axis − base = offset mod 2π for ±π/2, π, 3π, −7; NaN/Inf
+  refused); `test_q_axis_offset_after_hold` (hfi configs: after a hold at 1 rad el, offset π/2 at 0.3 A 400 Hz gives
+  q peak ≈ 0.3 A, d < 15 % of it). 94/94 pass on native_sim and native_sim/native/64 (ASan/UBSan).
+- Bench (motor_basic, FIT1036, 24 V): `motor start 0`, `motor stop` (d axis from the HFI hold), then `sound play
+  chime 300 <deg>` at 0, 30, 60, 90, 120, 150° el (180° = same axis as 0°). User first picked 90° (q axis).
+- Second round with the five motor_demo sounds (speed, position, multiturn, knob, freewheel, 300 mA) per angle: 90°
+  boosts some frequencies and sounds strange. In the first pass the rotor moved after angle 2 (30°): off d the
+  alternating current pulls the rotor towards the nearest d axis (mean torque ∝ i²/f², large for the 150 Hz start
+  of "speed"), the frozen axis went stale and the later angles were off. Repeated with a hold + stop before every
+  angle: user picked **30°**, now `SOUND_AXIS_DEG_DEFAULT`. motor_demo holds and stops before every sound, so its
+  axis is fresh. Open: d axis unknown after reset (FEATURES.md, "Equal loudness for every sound").

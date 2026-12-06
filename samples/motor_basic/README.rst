@@ -68,6 +68,8 @@ live here.
    uart:~$ sound list
    uart:~$ sound play coin          # 300 mA by default
    uart:~$ sound play powerup 500   # amplitude in mA, clamped to max-current
+   uart:~$ sound play coin 300 0    # axis in deg el from the d axis (default 30)
+   uart:~$ sound axis 45            # axis for every later sound
    uart:~$ sound stop
 
 ``sound play`` refuses while the motor runs, and for a few seconds after a

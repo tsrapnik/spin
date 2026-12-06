@@ -185,7 +185,12 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   assignment of admittance / flux linkage to rotor position; assignee not checked)
 
 ## Sounds
-- **Equal loudness for every sound.** Observed: after a reset the first `samples/motor_demo` sound is very loud;
+- **Equal loudness for every sound.** Partly done (2026-12-06, LOG.md, "Follow-up: sound axis"):
+  `motor_excite_start_at()`, `sound_play_at()`, shell `sound play <name> [mA] [deg]` / `sound axis [deg]`; sounds
+  default to 30° el (picked by ear from 0…150°; 90° is loudest but boosts some frequencies). Open: after a reset the
+  d axis is unknown (axis = 0 + 30°, an
+  arbitrary angle), so the first motor_demo sound after a reset or fault can still be quieter or louder; the brief
+  run (start, hold, stop) below would fix it. Observed: after a reset the first `samples/motor_demo` sound is very loud;
   after switching applications most sounds are quieter, now and then one is loud again. Likely cause: the excitation
   axis, not a mechanical position. `motor_excite_start()` drives a d current on the last estimated d axis (after a
   hold that is the true d axis: no torque, only the radial pull changes, a quiet hum). At boot that axis is

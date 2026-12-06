@@ -222,6 +222,37 @@ ZTEST(motor_excite, test_nan_source)
 	zassert_true(status().excite);
 }
 
+/* motor_excite_start_at(): the axis is the d estimate plus the offset, wrapped. */
+ZTEST(motor_excite, test_axis_offset)
+{
+	struct src s = src_make(0.3f, 500.0f, false);
+
+	zassert_ok(motor_excite_start(motor, src_fn, &s));
+
+	float base = status().excite_axis;
+
+	zassert_ok(motor_excite_stop(motor));
+
+	static const float offs[] = {PI_F / 2.0f, -PI_F / 2.0f, PI_F, 3.0f * PI_F, -7.0f};
+
+	for (size_t k = 0; k < ARRAY_SIZE(offs); k++) {
+		zassert_ok(motor_excite_start_at(motor, src_fn, &s, offs[k]));
+
+		float diff = status().excite_axis - base - offs[k];
+
+		/* A whole number of turns apart. */
+		diff -= 2.0f * PI_F * roundf(diff / (2.0f * PI_F));
+		zassert_within(diff, 0.0f, 1e-4f, "offset %f: axis %f, base %f", (double)offs[k],
+			       (double)status().excite_axis, (double)base);
+		zassert_true(fabsf(status().excite_axis) <= PI_F + 1e-6f);
+		zassert_ok(motor_excite_stop(motor));
+	}
+
+	zassert_equal(motor_excite_start_at(motor, src_fn, &s, NAN), -EINVAL);
+	zassert_equal(motor_excite_start_at(motor, src_fn, &s, INFINITY), -EINVAL);
+	zassert_false(status().excite);
+}
+
 ZTEST(motor_excite, test_gating)
 {
 	struct src s = src_make(0.3f, 500.0f, false);
@@ -318,6 +349,44 @@ ZTEST(motor_excite, test_d_axis_after_hold)
 	}
 	zassert_within(d_pk, 0.5, 0.06, "d peak %f A", d_pk);
 	zassert_true(q_pk < 0.1 * d_pk, "q peak %f A (d %f A)", q_pk, d_pk);
+}
+
+/* After a hold, offset pi/2 puts the current on the real q axis. */
+ZTEST(motor_excite, test_q_axis_offset_after_hold)
+{
+	k_spinlock_key_t key;
+	struct plant *pl = power_stage_sim_lock(ps, &key);
+
+	pl->theta_e = 1.0;
+	pl->t_fric = 0.005;
+	power_stage_sim_unlock(ps, key);
+
+	zassert_ok(motor_start(motor, 0.0f));
+	zassert_true(wait_state(FOC_STATE_RUN, 500));
+	k_msleep(200);
+	zassert_ok(motor_stop(motor));
+	zassert_true(wait_state(FOC_STATE_STOP, 2));
+	k_msleep(2);
+
+	/* 400 Hz with an attack: the rotor only shakes. */
+	struct src s = src_make(0.3f, 400.0f, false);
+
+	s.ramp = 200U;
+	zassert_ok(motor_excite_start_at(motor, src_fn, &s, PI_F / 2.0f));
+	k_msleep(15);
+
+	double d_pk = 0.0;
+	double q_pk = 0.0;
+
+	for (int k = 0; k < 100; k++) {
+		struct plant p = plant_get();
+
+		d_pk = fmax(d_pk, fabs(p.id));
+		q_pk = fmax(q_pk, fabs(p.iq));
+		k_sleep(K_TICKS(1));
+	}
+	zassert_within(q_pk, 0.3, 0.06, "q peak %f A", q_pk);
+	zassert_true(d_pk < 0.15 * q_pk, "d peak %f A (q %f A)", d_pk, q_pk);
 }
 #endif
 

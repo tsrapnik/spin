@@ -657,13 +657,18 @@ static bool rotor_still(const struct motor_data *d)
 
 int motor_excite_start(const struct device *dev, motor_excite_fn fn, void *user)
 {
+	return motor_excite_start_at(dev, fn, user, 0.0f);
+}
+
+int motor_excite_start_at(const struct device *dev, motor_excite_fn fn, void *user, float offset)
+{
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 	const struct motor_config *cfg = dev->config;
 	struct motor_data *d = dev->data;
 	struct foc_status st;
 	int ret;
 
-	if (fn == NULL) {
+	if (fn == NULL || !isfinite(offset)) {
 		return -EINVAL;
 	}
 
@@ -684,7 +689,7 @@ int motor_excite_start(const struct device *dev, motor_excite_fn fn, void *user)
 			d->ex_fn = fn;
 			d->ex_user = user;
 			/* Frozen PLL angle in STOP: the last d-axis estimate (0 at boot). */
-			d->ex_theta = foc_wrap_pi(st.theta);
+			d->ex_theta = foc_wrap_pi(st.theta + foc_wrap_pi(offset));
 			foc_current_reset(&d->ex_cur);
 			atomic_set(&d->ex_faults, 0);
 			atomic_set(&d->ex_fault_new, 0);
@@ -699,6 +704,7 @@ int motor_excite_start(const struct device *dev, motor_excite_fn fn, void *user)
 	ARG_UNUSED(dev);
 	ARG_UNUSED(fn);
 	ARG_UNUSED(user);
+	ARG_UNUSED(offset);
 	return -ENOTSUP;
 #endif
 }
