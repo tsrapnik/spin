@@ -25,7 +25,8 @@ All notable changes to this project are documented here. The format follows
   the estimated d axis (`motor_excite_start()` is offset 0). `samples/common/sound`: `sound_play_at()`,
   `sound_axis_set()`/`sound_axis_get()`, shell `sound play <name> [mA] [deg]` and `sound axis [deg]`; sounds now
   play 30° el off the d axis (`SOUND_AXIS_DEG_DEFAULT`, chosen by ear on the FIT1036): louder than on d, more even
-  than on q.
+  than on q. `samples/motor_demo` runs the motor briefly (start, hold, stop) at power-up and on a restart after a
+  fault, so the first sound plays on a known axis too.
 - `samples/motor_demo`: each application has its own sound, played through the stopped motor on every switch
   (hold, stop, sound, restart); `doc/motor_demo.pdf`, a printable one-page guide (`scripts/gen_demo_pdf.py`).
   The synth is shared in `samples/common/sound`.

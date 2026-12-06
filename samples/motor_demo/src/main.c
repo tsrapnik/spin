@@ -375,6 +375,17 @@ static void start_motor(void)
 	}
 }
 
+/*
+ * After a reset or a fault the d axis is unknown (electrical 0 at boot), so the
+ * sound axis (SOUND_AXIS_DEG_DEFAULT from d) would be an arbitrary angle and
+ * the loudness random. A brief run (start, hold, stop) leaves the real d axis.
+ */
+static void find_d_axis(void)
+{
+	start_motor();
+	stop_still();
+}
+
 #if defined(CONFIG_PMSM_POWER_STAGE_SIM)
 /*
  * The gesture against scripted rotor motions (1 ms steps, rad mechanical):
@@ -506,6 +517,7 @@ int main(void)
 #endif
 	printk("motor demo ready: button, triple twist or 'demo next' cycles, app 1: %s\n",
 	       demo_name(app));
+	find_d_axis();
 	play_sound(app);
 	start_motor();
 
@@ -549,6 +561,7 @@ int main(void)
 			if (next || want >= 0) {
 				(void)motor_stop(motor);
 				k_msleep(10);
+				find_d_axis();
 				play_sound(app);
 				start_motor();
 				fault_shown = false;

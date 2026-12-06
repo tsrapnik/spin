@@ -42,8 +42,10 @@ Each application has its own sound. On a switch the motor holds at 0 and
 stops, plays the new application's sound through the motor itself
 (``samples/common/sound``, ``CONFIG_DEMO_SOUND_MA``), then starts again: a
 new HF lock, so the positions count from there. Speed revs up, position
-locks on, multiturn winds up, the knob clicks, zero friction glides. The
-same at power-up and on a restart after a fault. ``doc/motor_demo.pdf`` is a
+locks on, multiturn winds up, the knob clicks, zero friction glides. At
+power-up and on a restart after a fault the motor first runs briefly
+(start, hold, stop) so the sound plays on a known axis (30 deg el off the
+rotor's d axis), then the same. ``doc/motor_demo.pdf`` is a
 one-page A4 sheet to print and put next to the demo: per application its
 sound as a picture and a pitch curve, what to do, how it works, and a
 storyboard of the motion (``scripts/gen_demo_pdf.py`` makes it from the

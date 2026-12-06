@@ -2089,3 +2089,7 @@ detent; flick = 60 mNm for 150 ms to the next detent):
   of "speed"), the frozen axis went stale and the later angles were off. Repeated with a hold + stop before every
   angle: user picked **30°**, now `SOUND_AXIS_DEG_DEFAULT`. motor_demo holds and stops before every sound, so its
   axis is fresh. Open: d axis unknown after reset (FEATURES.md, "Equal loudness for every sound").
+- motor_demo: `find_d_axis()` (start, `stop_still()`) before the sound at power-up and on a restart after a fault;
+  at boot the axis was electrical 0 + 30°, an arbitrary angle from the rotor's d axis. Bench boot log: motor start
+  (offset calibration) at 9 ms, sound at 181 ms (brief run ≈ 170 ms, as estimated), restart at 795 ms; no
+  "not played". Before that all twelve tunes played once at 30° / 300 mA in motor_basic, each after a hold + stop.

@@ -185,29 +185,10 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   assignment of admittance / flux linkage to rotor position; assignee not checked)
 
 ## Sounds
-- **Equal loudness for every sound.** Partly done (2026-12-06, LOG.md, "Follow-up: sound axis"):
-  `motor_excite_start_at()`, `sound_play_at()`, shell `sound play <name> [mA] [deg]` / `sound axis [deg]`; sounds
-  default to 30° el (picked by ear from 0…150°; 90° is loudest but boosts some frequencies). Open: after a reset the
-  d axis is unknown (axis = 0 + 30°, an
-  arbitrary angle), so the first motor_demo sound after a reset or fault can still be quieter or louder; the brief
-  run (start, hold, stop) below would fix it. Observed: after a reset the first `samples/motor_demo` sound is very loud;
-  after switching applications most sounds are quieter, now and then one is loud again. Likely cause: the excitation
-  axis, not a mechanical position. `motor_excite_start()` drives a d current on the last estimated d axis (after a
-  hold that is the true d axis: no torque, only the radial pull changes, a quiet hum). At boot that axis is
-  electrical 0, an arbitrary angle from the rotor's d axis: the current makes torque that shakes rotor and housing
-  (loud). A loud sound after a switch would mean the d estimate was off at the stop. So the loud axis is the q axis
-  (± 90° el from d, 22 per turn on the FIT1036), and the rotor does not need to move: turn the excitation axis to
-  the rotor instead.
-  - Sim check made while scoping this (tests/motor hfi config, 0.3 A 200 Hz square after a hold, then reverted):
-    rotor speed peak 0.030 rad/s with the current on d, 2.37 rad/s on q (78×); the rotor moves 0.17°.
-  - Proposal: `motor_excite_start_at(dev, fn, user, offset)` (offset from the estimated d axis); sounds at π/2
-    (`sound_play_at()`, shell `sound play <name> [mA] [deg]` to compare by ear); motor_demo runs the motor briefly
-    (start, hold, stop: about 170 ms) after a reset or a fault so the d axis is known. Test: shaking on q ≫ on d, the
-    rotor stays.
-  - Shaken off q, the mean torque (∝ i²/f²) pulls the rotor towards the nearest d axis (q is an unstable
-    balance); the detent torque holds it at sound levels.
-  - Confirm by ear first: in motor_basic, `motor start`, `motor stop`, then compare sounds with the axis at 0° and
-    90° el (needs the shell argument above, or a temporary offset in `motor_excite_start()`).
+- **Equal loudness for every sound.** Done (2026-12-06, LOG.md, "Follow-up: sound axis"): sounds play 30° el off the
+  estimated d axis (`motor_excite_start_at()`, `SOUND_AXIS_DEG_DEFAULT`, picked by ear), and motor_demo runs the motor
+  briefly (start, hold, stop, ≈ 170 ms) at power-up and after a fault so that axis is known. Left: a bench check
+  that the first sound after a reset is as loud as the ones after a switch.
 
 ## Hardware
 - Single-shunt / 2-shunt topologies (mind patents)
