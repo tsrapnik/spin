@@ -75,7 +75,7 @@ extern "C" {
 #define PLANT_FRIC_W_EPS 0.5
 
 /** \brief Number of detent-torque harmonics, see #plant_params.detent. */
-#define PLANT_DETENT_MAX 3U
+#define PLANT_DETENT_MAX 6U
 
 /**
  * \brief One harmonic of the detent torque: t sin(n theta_e + phase), Nm.
@@ -84,9 +84,15 @@ extern "C" {
  * and returns energy and does no net work. n = 0 or t = 0: unused.
  */
 struct plant_detent {
-	unsigned int n; /**< Periods per electrical period. */
+	unsigned int n; /**< Periods per electrical period (per turn with per_turn). */
 	float t;        /**< Amplitude, Nm. */
 	float phase;    /**< Phase, rad. */
+	/**
+	 * Nonzero: n periods per mechanical turn of theta_m (from plant_init(),
+	 * where theta_m = 0): the part of the cogging that is not periodic in
+	 * the electrical angle (24 slots against 22 poles, eccentricity).
+	 */
+	unsigned char per_turn;
 };
 
 /** \brief Plant and inverter parameters. */
@@ -134,6 +140,7 @@ struct plant {
 	double pp;
 	struct {
 		double n, t, phase;
+		unsigned char per_turn;
 	} det[PLANT_DETENT_MAX];
 	unsigned int duty_delay;
 	unsigned int substeps;
@@ -211,7 +218,11 @@ void plant_coast(struct plant *p);
 /** \brief Electromagnetic torque at the current instant, Nm. */
 double plant_torque(const struct plant *p);
 
-/** \brief Detent torque at the electrical angle \p theta_e, Nm. */
+/**
+ * \brief Detent torque at the electrical angle \p theta_e, Nm; the
+ *        per-turn terms at the mechanical angle that goes with it (theta_m
+ *        moved by the difference to the state's theta_e).
+ */
 double plant_detent(const struct plant *p, double theta_e);
 
 /**

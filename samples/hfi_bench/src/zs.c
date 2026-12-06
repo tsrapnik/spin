@@ -27,6 +27,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/util.h>
 #include <pmsm/foc.h>
 #include <pmsm/motors/fit1036.h>
 #include <pmsm/power_stage.h>
@@ -94,7 +95,9 @@ static struct foc_cycle cyc; /* ISR only (while active). */
 static bool pwm_on;
 static atomic_t active;
 
-static K_MUTEX_DEFINE(lock); /* seq and the API. */
+/* Mechanical-order detent (zs mech), in the frame it was identified in. */
+static struct foc_harm mech_h[FOC_HARM_MAX]; /* first FOC_SEQ_MECH_MAX used */
+static K_MUTEX_DEFINE(lock);                 /* seq and the API. */
 /* Torque test (zs inertia): the thread sends i_q = tq_ma instead of the sequencer's. */
 static atomic_t tq_on;
 static atomic_t tq_ma;
@@ -226,6 +229,8 @@ int zs_start(float rpm)
 	k_mutex_lock(&lock, K_FOREVER);
 	foc_cycle_init(&cyc, &cc);
 	foc_seq_init(&seq, &seq_cfg);
+	/* A new frame: the terms are in the old one until "zs mech align". */
+	foc_seq_set_detent_mech(&seq, mech_h);
 	cmd_publish(&seq.cmd);
 	st = (struct foc_status){.state = FOC_STATE_STOP};
 	st_b[0] = st;
@@ -291,6 +296,8 @@ enum foc_state zs_get(struct zs_status *out)
 			.pos = (seq.origin_set != 0U) ? seq.pos : 0.0f,
 			.pos_ref = (seq.origin_set != 0U) ? seq.pos_ref : 0.0f,
 			.pos_mode = seq.mode == FOC_SEQ_POSITION,
+			.iq_ref = seq.cmd.i_ref.q,
+			.i_det = seq.i_det,
 		};
 	}
 	k_mutex_unlock(&lock);
@@ -965,25 +972,50 @@ static void print_harm(const struct shell *sh, const char *what, const struct fo
 	}
 }
 
+#define DETENT_RUNS_MAX 8
+
 /*
- * zs detent <rpm> [refine] [orders ...] | off | show: identify the detent
+ * zs detent <rpm> [refine] [avg <n>] [orders ...] | off | show: identify the detent
  * feedforward at constant slow speed (P4.3, P4.4) with the sequencer's fit:
  * each direction two electrical periods after 0.3 s of run-in, the commanded
  * i_q (feedforward included) against the PLL angle once per step, the mean
  * of both directions (friction drops out). Default orders 2 4 24. Without
  * "refine" it starts from no feedforward; with it the current one stays on
  * and half the difference is taken (one pass misses what the loop lets
- * through). Applied at once, kept for later starts. Without identification
- * trials (docs/PLAN.md, IP).
+ * through). "avg n": n identifications (each from no feedforward), their
+ * mean and scatter. Applied at once, kept for later starts. Without
+ * identification trials (docs/PLAN.md, IP).
  */
 static int cmd_detent(const struct shell *sh, size_t argc, char **argv)
 {
 	unsigned int orders[FOC_HARM_MAX] = {2U, 4U, 24U};
 	struct foc_harm r[2][FOC_HARM_MAX];
 	struct foc_harm h[FOC_HARM_MAX];
+	/* avg: per run and order the mean of both directions, for the mean and its scatter. */
+	static struct foc_harm run_h[DETENT_RUNS_MAX][FOC_HARM_MAX];
 	bool refine = false;
+	int runs = 1;
 
 	if (strcmp(argv[1], "show") == 0) {
+		print_harm(sh, "detent", seq_cfg.detent);
+		return 0;
+	}
+	if (strcmp(argv[1], "set") == 0) {
+		/* set <n a b (uA)>...: e.g. FIT1036_DETENT_FF_UA, to compare. */
+		if ((argc - 2U) % 3U != 0U || (argc - 2U) / 3U > 5U) {
+			shell_error(sh, "set <n a b (uA)>..., up to 5 (shell arguments)");
+			return -EINVAL;
+		}
+		memset(seq_cfg.detent, 0, sizeof(seq_cfg.detent));
+		for (size_t k = 0; 2U + 3U * k < argc; k++) {
+			seq_cfg.detent[k] = (struct foc_harm){
+				.n = (unsigned int)strtoul(argv[2U + 3U * k], NULL, 10),
+				.a = 1e-6f * strtof(argv[3U + 3U * k], NULL),
+				.b = 1e-6f * strtof(argv[4U + 3U * k], NULL)};
+		}
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_set_detent(&seq, seq_cfg.detent);
+		k_mutex_unlock(&lock);
 		print_harm(sh, "detent", seq_cfg.detent);
 		return 0;
 	}
@@ -1003,14 +1035,22 @@ static int cmd_detent(const struct shell *sh, size_t argc, char **argv)
 		refine = true;
 		a++;
 	}
+	if (argc > a + 1U && strcmp(argv[a], "avg") == 0) {
+		runs = (int)strtol(argv[a + 1U], NULL, 10);
+		a += 2U;
+	}
 	if (argc > a) {
 		memset(orders, 0, sizeof(orders));
 		for (unsigned int k = 0; a < argc && k < FOC_HARM_MAX; k++, a++) {
 			orders[k] = (unsigned int)strtoul(argv[a], NULL, 10);
 		}
 	}
-	if (!running() || !(rpm >= 0.5f && rpm <= 60.0f)) {
-		shell_error(sh, "running ('zs start'), 0.5 <= rpm <= 60");
+	if (!running() || !(rpm >= 0.5f && rpm <= 60.0f) || runs < 1 || runs > DETENT_RUNS_MAX ||
+	    (refine && runs > 1)) {
+		shell_error(
+			sh,
+			"running ('zs start'), 0.5 <= rpm <= 60, 1 <= avg <= %d, not with refine",
+			DETENT_RUNS_MAX);
 		return -EINVAL;
 	}
 	if (!refine) {
@@ -1022,24 +1062,57 @@ static int cmd_detent(const struct shell *sh, size_t argc, char **argv)
 
 	int ms = (int)(2.0f * 60000.0f / (rpm * (float)FIT1036_PP));
 
-	for (int d = 0; d < 2; d++) {
-		unsigned int cnt = 0U;
+	for (int run = 0; run < runs; run++) {
+		for (int d = 0; d < 2; d++) {
+			unsigned int cnt = 0U;
 
-		(void)zs_set_speed(d == 0 ? rpm : -rpm);
-		k_msleep(300);
-		k_mutex_lock(&lock, K_FOREVER);
-		foc_seq_fit_start(&seq, orders);
-		k_mutex_unlock(&lock);
-		k_msleep(ms);
-		k_mutex_lock(&lock, K_FOREVER);
-		foc_seq_fit_stop(&seq, r[d], &cnt);
-		k_mutex_unlock(&lock);
-		if (!running() || cnt == 0U) {
-			shell_error(sh, "drive stopped (%u samples)", cnt);
-			return -EIO;
+			(void)zs_set_speed(d == 0 ? rpm : -rpm);
+			k_msleep(300);
+			k_mutex_lock(&lock, K_FOREVER);
+			foc_seq_fit_start(&seq, orders);
+			k_mutex_unlock(&lock);
+			k_msleep(ms);
+			k_mutex_lock(&lock, K_FOREVER);
+			foc_seq_fit_stop(&seq, r[d], &cnt);
+			k_mutex_unlock(&lock);
+			if (!running() || cnt == 0U) {
+				shell_error(sh, "drive stopped (%u samples)", cnt);
+				return -EIO;
+			}
+		}
+		for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+			run_h[run][k] = (struct foc_harm){.n = r[0][k].n,
+							  .a = 0.5f * (r[0][k].a + r[1][k].a),
+							  .b = 0.5f * (r[0][k].b + r[1][k].b)};
 		}
 	}
 	(void)zs_set_speed(0.0f);
+	if (runs > 1) {
+		/* The mean over the runs as both "directions" below; scatter per order. */
+		for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+			float ma = 0.0f, mb = 0.0f, v = 0.0f;
+
+			for (int run = 0; run < runs; run++) {
+				ma += run_h[run][k].a / (float)runs;
+				mb += run_h[run][k].b / (float)runs;
+			}
+			for (int run = 0; run < runs; run++) {
+				float da = run_h[run][k].a - ma, db = run_h[run][k].b - mb;
+
+				v += (da * da + db * db) / (float)(runs - 1);
+			}
+			r[0][k] = (struct foc_harm){.n = run_h[0][k].n, .a = ma, .b = mb};
+			r[1][k] = r[0][k];
+			if (r[0][k].n != 0U) {
+				shell_print(sh,
+					    "avg n %2u: %d runs, scatter of one run %.4f A, of the "
+					    "mean "
+					    "%.4f A",
+					    r[0][k].n, runs, (double)sqrtf(v),
+					    (double)sqrtf(v / (float)runs));
+			}
+		}
+	}
 	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
 		struct foc_harm m = {.n = r[0][k].n,
 				     .a = 0.5f * (r[0][k].a + r[1][k].a),
@@ -1287,6 +1360,440 @@ static int cmd_hfimap(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+#define COG_PER_MAX 96U
+#define COG_N_MAX   (4U * COG_PER_MAX)
+#define COG_ORD_MAX 48U
+
+/* Staircase of zs cogmap: encoder angle (el), commanded i_q, its feedforward part. */
+struct cog_pt {
+	float th, iq, idet;
+};
+static struct cog_pt cog[2][COG_N_MAX];
+static unsigned int cog_n;
+/* Spectrum of the last cogmap (mean of both directions), orders 1..COG_ORD_MAX. */
+static struct foc_harm cog_spec[COG_ORD_MAX + 1U];
+
+/* Fourier coefficient of order n of x over the angles th (whole periods, near uniform). */
+static struct foc_harm dft(const struct cog_pt *p, unsigned int n, unsigned int ord, bool resid)
+{
+	float sa = 0.0f, sb = 0.0f;
+
+	for (unsigned int k = 0; k < n; k++) {
+		float x = resid ? p[k].iq - p[k].idet : p[k].iq;
+		float th = (float)ord * p[k].th;
+
+		sa += x * cosf(th);
+		sb += x * sinf(th);
+	}
+	return (struct foc_harm){.n = ord, .a = 2.0f * sa / (float)n, .b = 2.0f * sb / (float)n};
+}
+
+/* Average the commanded i_q, its feedforward and the encoder angle over ms. */
+static int cog_measure(struct cog_pt *pt, unsigned int ms)
+{
+	float s = 0.0f, c = 0.0f, iq = 0.0f, idet = 0.0f;
+	unsigned int n = 0U;
+
+	for (int64_t t0 = k_uptime_get(); k_uptime_get() - t0 < (int64_t)ms;) {
+		struct zs_status zs;
+		float th;
+
+		k_msleep(2);
+		if (bench_rotor_theta_fast(&th) != 0) {
+			return -EIO;
+		}
+		(void)zs_get(&zs);
+		s += sinf(th);
+		c += cosf(th);
+		iq += zs.iq_ref;
+		idet += zs.i_det;
+		n++;
+	}
+	if (n == 0U || !running()) {
+		return -EIO;
+	}
+	*pt = (struct cog_pt){.th = atan2f(s, c), .iq = iq / (float)n, .idet = idet / (float)n};
+	return 0;
+}
+
+/*
+ * zs cogmap <points per period> [periods] [settle ms] | apply [orders] | show:
+ * static detent map (P4.4). Position mode, a staircase over whole electrical
+ * periods up, then down (each point approached from one side, then from the
+ * other: the mean of both drops the static friction). At each point after
+ * the settle time 200 ms of the commanded i_q (= the detent plus friction,
+ * with or without feedforward) and of its feedback part (i_q minus the
+ * feedforward: what the feedforward misses), against the encoder's
+ * electrical angle. Spectrum per order: the map (identification) and the
+ * residual (the measure). "apply": the largest orders of the map (default
+ * 8) become the detent feedforward.
+ */
+static int cmd_cogmap(const struct shell *sh, size_t argc, char **argv)
+{
+	if (strcmp(argv[1], "apply") == 0 || strcmp(argv[1], "show") == 0) {
+		bool apply = argv[1][0] == 'a';
+		struct foc_harm h[FOC_HARM_MAX] = {0};
+		unsigned int want = FOC_HARM_MAX;
+
+		if (cog_n == 0U) {
+			shell_error(sh, "no map ('zs cogmap <points>' first)");
+			return -EINVAL;
+		}
+		if (apply && argc > 2) {
+			want = MIN((unsigned int)strtoul(argv[2], NULL, 10), FOC_HARM_MAX);
+		}
+		for (unsigned int m = 0; m < want; m++) {
+			float best = 0.0f;
+
+			for (unsigned int o = 1; o <= COG_ORD_MAX; o++) {
+				float amp = cog_spec[o].a * cog_spec[o].a +
+					    cog_spec[o].b * cog_spec[o].b;
+				bool used = false;
+
+				for (unsigned int j = 0; j < m; j++) {
+					used |= h[j].n == o;
+				}
+				if (!used && amp > best) {
+					best = amp;
+					h[m] = cog_spec[o];
+				}
+			}
+		}
+		print_harm(sh, apply ? "apply" : "map", h);
+		if (apply) {
+			memcpy(seq_cfg.detent, h, sizeof(h));
+			k_mutex_lock(&lock, K_FOREVER);
+			foc_seq_set_detent(&seq, h);
+			k_mutex_unlock(&lock);
+		}
+		return 0;
+	}
+
+	unsigned int per = (unsigned int)strtoul(argv[1], NULL, 10);
+	unsigned int periods = (argc > 2) ? (unsigned int)strtoul(argv[2], NULL, 10) : 1U;
+	unsigned int settle = (argc > 3) ? (unsigned int)strtoul(argv[3], NULL, 10) : 150U;
+	struct zs_status zs;
+	int ret = 0;
+
+	if (!running() || per < 8U || per > COG_PER_MAX || periods < 1U ||
+	    per * periods > COG_N_MAX || settle > 2000U) {
+		shell_error(sh, "running ('zs start'), 8 <= points <= %u, points x periods <= %u",
+			    COG_PER_MAX, COG_N_MAX);
+		return -EINVAL;
+	}
+
+	unsigned int n = per * periods;
+	float step = 360.0f / ((float)FIT1036_PP * (float)per); /* deg mech */
+	/* Speed of the steps: 2 rpm = 12 deg/s, a step lands in ~30 ms. */
+	const float rpm = 2.0f;
+
+	(void)zs_get(&zs);
+
+	float p0 = zs.pos * RAD2DEG;
+	/* Run-in below the first point so it is approached from below too. */
+	(void)zs_set_position(p0 - 2.0f * step, rpm);
+	k_msleep(500);
+	for (int d = 0; d < 2 && ret == 0; d++) {
+		for (unsigned int k = 0; k < n && ret == 0; k++) {
+			unsigned int i = (d == 0) ? k : n - 1U - k;
+
+			(void)zs_set_position(p0 + (float)i * step, rpm);
+			k_msleep((int32_t)(1000.0f * step / (rpm * 6.0f)) + (int32_t)settle);
+			ret = cog_measure(&cog[d][i], 200U);
+		}
+		/* Turn: past the end, so the way down approaches each point from above. */
+		if (d == 0 && ret == 0) {
+			(void)zs_set_position(p0 + ((float)n + 1.0f) * step, rpm);
+			k_msleep(500);
+		}
+	}
+	(void)zs_set_position(p0, rpm);
+	if (ret != 0) {
+		shell_error(sh, "stopped (%d)", ret);
+		return ret;
+	}
+	cog_n = n;
+
+	float fr = 0.0f;
+
+	for (unsigned int k = 0; k < n; k++) {
+		fr += 0.5f * (cog[0][k].iq - cog[1][k].iq) / (float)n;
+	}
+	shell_print(sh,
+		    "zs cogmap: %u points, %.3f deg mech apart; static friction %.4f A "
+		    "(%.2f mNm)",
+		    n, (double)step, (double)fr,
+		    (double)(1e3f * 1.5f * (float)FIT1036_PP * FIT1036_PSI * fr));
+
+	float tot_m = 0.0f, tot_r = 0.0f;
+
+	for (unsigned int o = 1; o <= COG_ORD_MAX; o++) {
+		struct foc_harm u = dft(cog[0], n, o, false), w = dft(cog[1], n, o, false);
+		struct foc_harm ru = dft(cog[0], n, o, true), rw = dft(cog[1], n, o, true);
+		struct foc_harm m = {.n = o, .a = 0.5f * (u.a + w.a), .b = 0.5f * (u.b + w.b)};
+		float am = sqrtf(m.a * m.a + m.b * m.b);
+		float ar =
+			0.5f * sqrtf((ru.a + rw.a) * (ru.a + rw.a) + (ru.b + rw.b) * (ru.b + rw.b));
+
+		cog_spec[o] = m;
+		tot_m += am * am;
+		tot_r += ar * ar;
+		if (am > 0.002f || ar > 0.002f) {
+			shell_print(sh, "n %2u: map %.4f A (a %+.4f b %+.4f), residual %.4f A", o,
+				    (double)am, (double)m.a, (double)m.b, (double)ar);
+		}
+	}
+	/* Orders above the sampling (n >= points / 2) alias: not listed. */
+	shell_print(sh, "rms over orders 1..%u: map %.2f mNm, residual %.2f mNm", COG_ORD_MAX,
+		    (double)(1e3f * 1.5f * (float)FIT1036_PP * FIT1036_PSI * sqrtf(0.5f * tot_m)),
+		    (double)(1e3f * 1.5f * (float)FIT1036_PP * FIT1036_PSI * sqrtf(0.5f * tot_r)));
+	return 0;
+}
+
+/* Orders per turn of zs ripple's mechanical fit (zs scan changes them). */
+static unsigned int ripple_om[FOC_HARM_MAX] = {22U, 23U, 24U, 25U, 26U, 46U, 48U, 72U};
+
+/*
+ * zs ripple <rpm> <s>: speed mode both ways, every ~2 ms the feedback part
+ * of the commanded i_q (i_q minus the detent feedforward: what the
+ * feedforward misses, plus friction) fitted against the encoder's electrical
+ * angle, orders 2 4 6 8 12 24; mean of both directions in mNm. "apply [g]":
+ * add g times the residual to the detent feedforward (a refining pass where
+ * the loop follows the detent).
+ */
+static int cmd_ripple(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+
+	static const unsigned int o[FOC_HARM_MAX] = {2U, 4U, 6U, 8U, 12U, 24U};
+	/* Per turn: 22, 44, 66 = n 2, 4, 6 el; 24k: the slot lines; 26: a sideband. */
+	unsigned int *om = ripple_om;
+	static struct foc_harm_fit f[2], fmech[2];
+	struct foc_harm h[2][FOC_HARM_MAX], hm[2][FOC_HARM_MAX];
+	float rpm = fabsf(strtof(argv[1], NULL));
+	float secs = strtof(argv[2], NULL);
+	int ret = 0;
+
+	if (!running() || !(rpm >= 0.2f && rpm <= 60.0f) || !(secs > 0.0f && secs <= 120.0f)) {
+		shell_error(sh, "running ('zs start'), 0.2 <= rpm <= 60, 0 < s <= 120");
+		return -EINVAL;
+	}
+	for (int d = 0; d < 2 && ret == 0; d++) {
+		struct mech_track mt;
+
+		foc_harm_fit_init(&f[d], o);
+		foc_harm_fit_init(&fmech[d], om);
+		(void)zs_set_speed(d == 0 ? rpm : -rpm);
+		k_msleep(500);
+		ret = track_init(&mt);
+
+		int64_t t0 = k_uptime_get();
+
+		while (ret == 0 && k_uptime_get() - t0 < (int64_t)(secs * 1000.0f)) {
+			struct zs_status zs;
+			float th;
+
+			k_msleep(2);
+			ret = bench_rotor_theta_fast(&th);
+			(void)zs_get(&zs);
+			if (ret == 0) {
+				foc_harm_fit_add(&f[d], th, zs.iq_ref - zs.i_det);
+				ret = track(&mt);
+				foc_harm_fit_add(&fmech[d], mt.last, zs.iq_ref - zs.i_det);
+			}
+			if (!running()) {
+				ret = -EIO;
+			}
+		}
+		foc_harm_fit_get(&f[d], h[d]);
+		foc_harm_fit_get(&fmech[d], hm[d]);
+	}
+	(void)zs_set_speed(0.0f);
+	for (unsigned int k = 0; k < FOC_HARM_MAX && ret == 0 && rpm * secs >= 60.0f; k++) {
+		float a = 0.5f * (hm[0][k].a + hm[1][k].a), b = 0.5f * (hm[0][k].b + hm[1][k].b);
+
+		shell_print(sh, "per turn n %2u: %.2f mNm", om[k],
+			    (double)(1e3f * 1.5f * (float)FIT1036_PP * FIT1036_PSI *
+				     sqrtf(a * a + b * b)));
+	}
+
+	float tot = 0.0f;
+
+	for (unsigned int k = 0; k < FOC_HARM_MAX && ret == 0; k++) {
+		if (o[k] == 0U) {
+			continue;
+		}
+
+		float a = 0.5f * (h[0][k].a + h[1][k].a), b = 0.5f * (h[0][k].b + h[1][k].b);
+		float amp = 1e3f * 1.5f * (float)FIT1036_PP * FIT1036_PSI * sqrtf(a * a + b * b);
+
+		tot += amp * amp;
+		shell_print(sh, "ripple n %2u: %.2f mNm (fwd %.4f rev %.4f A)", o[k], (double)amp,
+			    (double)sqrtf(h[0][k].a * h[0][k].a + h[0][k].b * h[0][k].b),
+			    (double)sqrtf(h[1][k].a * h[1][k].a + h[1][k].b * h[1][k].b));
+	}
+	shell_print(sh, "zs ripple %.1f rpm: rss %.2f mNm (%d)", (double)rpm, (double)sqrtf(tot),
+		    ret);
+	if (ret == 0 && argc > 3 && strcmp(argv[3], "apply") == 0) {
+		/*
+		 * The residual is what the feedforward misses: add it (gain g,
+		 * default 1) per order, new orders into free slots.
+		 */
+		float g = (argc > 4) ? strtof(argv[4], NULL) : 1.0f;
+
+		for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+			struct foc_harm *t = NULL;
+
+			for (unsigned int j = 0; j < FOC_HARM_MAX && o[k] != 0U; j++) {
+				if (seq_cfg.detent[j].n == o[k]) {
+					t = &seq_cfg.detent[j];
+				}
+			}
+			for (unsigned int j = 0; j < FOC_HARM_MAX && o[k] != 0U && t == NULL; j++) {
+				if (seq_cfg.detent[j].n == 0U) {
+					t = &seq_cfg.detent[j];
+					*t = (struct foc_harm){.n = o[k]};
+				}
+			}
+			if (t != NULL) {
+				t->a += g * 0.5f * (h[0][k].a + h[1][k].a);
+				t->b += g * 0.5f * (h[0][k].b + h[1][k].b);
+			}
+		}
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_set_detent(&seq, seq_cfg.detent);
+		k_mutex_unlock(&lock);
+		print_harm(sh, "detent", seq_cfg.detent);
+	}
+	return ret;
+}
+
+/*
+ * zs mech <rpm> <turns> [refine] [orders per turn ...] | off | show: identify
+ * the detent in orders per mechanical turn (default 24) at constant speed,
+ * each direction over whole turns, mean of both; applied at once. With
+ * "refine" the present terms stay on and the fit replaces them (the fit
+ * records the whole i_q, feedforward included).
+ */
+static int cmd_mech(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned int o[FOC_HARM_MAX] = {24U};
+	struct foc_harm r[2][FOC_HARM_MAX];
+	bool refine = false;
+
+	if (strcmp(argv[1], "align") == 0) {
+		/* align [deg] [rpm]: place the terms after a new start (sweep both ways). */
+		float deg = (argc > 2) ? strtof(argv[2], NULL) : 90.0f;
+		float rpm = (argc > 3) ? strtof(argv[3], NULL) : 3.0f;
+		struct zs_status zs;
+		float corr = 0.0f;
+		int k;
+
+		if (!running() || !(deg > 0.0f && deg <= 360.0f) || !(rpm > 0.0f && rpm <= 30.0f)) {
+			shell_error(sh, "running, 0 < deg <= 360, 0 < rpm <= 30");
+			return -EINVAL;
+		}
+		(void)zs_get(&zs);
+
+		float p0 = zs.pos * RAD2DEG;
+		int ms = (int)(1000.0f * deg / (rpm * 6.0f));
+
+		(void)zs_set_position(p0 - 3.0f, rpm);
+		k_msleep(600);
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_mech_align_start(&seq, mech_h);
+		k_mutex_unlock(&lock);
+		(void)zs_set_speed(rpm);
+		k_msleep(ms);
+		(void)zs_set_speed(-rpm);
+		k_msleep(ms + 300);
+		k_mutex_lock(&lock, K_FOREVER);
+		k = foc_seq_mech_align_stop(&seq, &corr);
+		k_mutex_unlock(&lock);
+		(void)zs_set_position(p0, rpm);
+		shell_print(sh, "zs mech align: k %d, correlation %.2f", k, (double)corr);
+		return (k >= 0) ? 0 : -EIO;
+	}
+	if (strcmp(argv[1], "show") == 0 || strcmp(argv[1], "off") == 0) {
+		if (strcmp(argv[1], "off") == 0) {
+			memset(mech_h, 0, sizeof(mech_h));
+			k_mutex_lock(&lock, K_FOREVER);
+			foc_seq_set_detent_mech(&seq, mech_h);
+			k_mutex_unlock(&lock);
+		}
+		print_harm(sh, "mech", mech_h);
+		return 0;
+	}
+
+	float rpm = fabsf(strtof(argv[1], NULL));
+	float turns = (argc > 2) ? strtof(argv[2], NULL) : 1.0f;
+	size_t a = 3U;
+
+	if (argc > a && strcmp(argv[a], "refine") == 0) {
+		refine = true;
+		a++;
+	}
+	if (argc > a) {
+		memset(o, 0, sizeof(o));
+		for (unsigned int k = 0; a < argc && k < FOC_SEQ_MECH_MAX; k++, a++) {
+			o[k] = (unsigned int)strtoul(argv[a], NULL, 10);
+		}
+	}
+	if (!running() || !(rpm >= 0.5f && rpm <= 60.0f) || !(turns > 0.0f && turns <= 5.0f)) {
+		shell_error(sh, "running ('zs start'), 0.5 <= rpm <= 60, 0 < turns <= 5");
+		return -EINVAL;
+	}
+	if (!refine) {
+		struct foc_harm z[FOC_HARM_MAX] = {0};
+
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_set_detent_mech(&seq, z);
+		k_mutex_unlock(&lock);
+	}
+
+	int ms = (int)(turns * 60000.0f / rpm);
+
+	for (int d = 0; d < 2; d++) {
+		unsigned int cnt = 0U;
+
+		(void)zs_set_speed(d == 0 ? rpm : -rpm);
+		k_msleep(300);
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_fit_start_mech(&seq, o);
+		k_mutex_unlock(&lock);
+		k_msleep(ms);
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_fit_stop_mech(&seq, r[d], &cnt);
+		k_mutex_unlock(&lock);
+		if (!running() || cnt == 0U) {
+			shell_error(sh, "drive stopped");
+			return -EIO;
+		}
+	}
+	(void)zs_set_speed(0.0f);
+	for (unsigned int k = 0; k < FOC_SEQ_MECH_MAX; k++) {
+		mech_h[k] = (struct foc_harm){.n = r[0][k].n,
+					      .a = 0.5f * (r[0][k].a + r[1][k].a),
+					      .b = 0.5f * (r[0][k].b + r[1][k].b)};
+	}
+	print_harm(sh, "mech", mech_h);
+	k_mutex_lock(&lock, K_FOREVER);
+	foc_seq_set_detent_mech(&seq, mech_h);
+	k_mutex_unlock(&lock);
+	return 0;
+}
+
+/* zs scan <rpm> <s> <orders per turn (up to 8)>: zs ripple with these per-turn orders. */
+static int cmd_scan(const struct shell *sh, size_t argc, char **argv)
+{
+	char *rv[3] = {argv[0], argv[1], argv[2]};
+
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		ripple_om[k] = (k + 3U < argc) ? (unsigned int)strtoul(argv[k + 3U], NULL, 10) : 0U;
+	}
+	return cmd_ripple(sh, 3, rv);
+}
+
 /*
  * zs cross [mdeg/A]: HF angle correction for cross-saturation (the HF axis
  * leads by k i_q), for the next start.
@@ -1337,14 +1844,24 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 	SHELL_CMD_ARG(slow, NULL, "Low speed, lag spread: slow <rpm> <s>", cmd_slow, 3, 0),
 	SHELL_CMD_ARG(inertia, NULL, "Torque step, J from w^2 vs angle: inertia <mA> <deg>",
 		      cmd_inertia, 3, 0),
+	SHELL_CMD_ARG(scan, NULL, "Residual i_q per turn: scan <rpm> <s> <orders per turn...>",
+		      cmd_scan, 4, 7),
+	SHELL_CMD_ARG(mech, NULL,
+		      "Detent per mech turn: mech <rpm> <turns> [refine] [orders] | align [deg] [rpm] | off | show",
+		      cmd_mech, 2, 10),
+	SHELL_CMD_ARG(cogmap, NULL,
+		      "Static detent map: cogmap <points/period> [periods] [settle ms] | apply [n] | show",
+		      cmd_cogmap, 2, 2),
+	SHELL_CMD_ARG(ripple, NULL, "Residual detent in i_q vs encoder: ripple <rpm> <s> [apply [gain]]",
+		      cmd_ripple, 3, 2),
 	SHELL_CMD_ARG(errmap, NULL, "Estimate error and i_q vs encoder: errmap <rpm> <s>",
 		      cmd_errmap, 3, 0),
 	SHELL_CMD_ARG(hfimap, NULL, "HF angle correction: hfimap apply [orders] | set <off mdeg> [<n> <a> <b> (mdeg)]... | off | show",
 		      cmd_hfimap, 2, 13),
 	SHELL_CMD_ARG(cross, NULL, "HF cross-saturation correction: cross [mdeg/A]", cmd_cross, 1, 1),
 	SHELL_CMD_ARG(detent, NULL,
-		"Detent feedforward: detent <rpm> [refine] [orders] (identify, apply) | off | show",
-		      cmd_detent, 2, 9),
+		"Detent feedforward: detent <rpm> [refine] [avg <n>] [orders] (identify, apply) | set <n a b (uA)>... | off | show",
+		      cmd_detent, 2, 16),
 	SHELL_CMD_ARG(gains, NULL,
 		      "Loop gains for the next start: gains [speed Hz [pos Hz [J nano-kg-m^2]]]",
 		      cmd_gains, 1, 3),

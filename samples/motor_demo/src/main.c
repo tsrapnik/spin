@@ -47,6 +47,13 @@
 #define LED_CYCLE_MS 2500
 /* RUN seen this many periods before the position is valid (origin set). */
 #define RUN_SETTLE   2
+/*
+ * Per-turn detent feedforward: placed once after power-up (kept across
+ * restarts), sweeping ALIGN_DEG each way at ALIGN_RPM (about 4 s, sim and
+ * bench: docs/LOG.md P4.4).
+ */
+#define ALIGN_DEG    90.0f
+#define ALIGN_RPM    10.0f
 
 /*
  * Switching: hold at 0 until the mean speed (position change over
@@ -479,6 +486,7 @@ int main(void)
 	bool entered = false;
 	bool fault_shown = false;
 	int run_n = 0;
+	bool aligned = false;
 
 	pot = pot_read();
 	int64_t t_prev = k_uptime_ticks();
@@ -566,6 +574,23 @@ int main(void)
 									: 0;
 		if (run_n < RUN_SETTLE) {
 			entered = false;
+			continue;
+		}
+
+		if (!aligned) {
+			float corr = 0.0f;
+			int k = motor_align_detent(motor, ALIGN_DEG * (6.28318530718f / 360.0f),
+						   ALIGN_RPM * (6.28318530718f / 60.0f), &corr);
+
+			/* Only once: without the property, or on failure, the demos run without. */
+			aligned = true;
+			if (k >= 0) {
+				printk("per-turn detent placed (k %d, correlation %d %%)\n", k,
+				       (int)(100.0f * corr));
+			} else if (k != -ENODATA) {
+				printk("per-turn detent not placed (%d)\n", k);
+			}
+			t_prev = k_uptime_ticks();
 			continue;
 		}
 

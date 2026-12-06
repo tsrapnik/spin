@@ -35,12 +35,13 @@
 /*
  * Bench-measured corrections of this FIT1036 + IHM16M1 unit for a pmsm,motor
  * node with FIT1036_DT_HFI (docs/LOG.md, P4.4): HF angle map and detent
- * feedforward. Another unit needs its own (samples/hfi_bench).
+ * feedforward (electrical and per turn). Another unit needs its own (samples/hfi_bench).
  */
 #define FIT1036_DT_CORRECTIONS                                                                     \
 	hfi-angle-offset-millidegrees = <FIT1036_HFI_OFFSET_MILLIDEGREES>;                         \
 	hfi-angle-harmonics = <FIT1036_HFI_MAP_MDEG>;                                                    \
-	detent-feedforward = <FIT1036_DETENT_FF_UA>
+	detent-feedforward = <FIT1036_DETENT_FF_UA>;                                               \
+	detent-feedforward-mech = <FIT1036_DETENT_FF_MECH_UA>
 
 /* IHM16M1 current sensing: 12-bit ADC LSB and the measured noise (Z1.2, Z2.2). */
 #define IHM16M1_DT_SENSE_NOISE                                                                     \

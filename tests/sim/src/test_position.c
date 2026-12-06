@@ -11,6 +11,7 @@
  */
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <zephyr/ztest.h>
 #include <pmsm/motors/fit1036.h>
@@ -32,7 +33,12 @@ struct pos_case {
 	float rs_scale; /* controller Rs / plant (0: 1) */
 	float ls_scale; /* controller Ls / plant (0: 1) */
 	float wfb_hz;   /* speed-feedback low-pass (0: the 70 Hz bench default, < 0: off) */
+	bool mech;      /* add the bench's per-turn slot cogging (LOG.md, P4.4) */
 };
+
+/* Per-turn cogging of the bench FIT1036 (LOG.md, P4.4): 24 and 25 per turn. */
+#define MECH24_NM 2.4e-3f
+#define MECH25_NM 1.4e-3f
 
 struct pos_sim {
 	struct drive d;
@@ -47,6 +53,12 @@ static void init_case(struct pos_sim *ps, const struct pos_case *pc)
 	struct foc_seq_cfg sc = hfi_seq_cfg();
 
 	prm.j *= (pc->j_scale > 0.0f) ? pc->j_scale : 1.0f;
+	if (pc->mech) {
+		prm.detent[3] = (struct plant_detent){
+			.n = 24U, .t = MECH24_NM, .phase = 0.7f, .per_turn = 1U};
+		prm.detent[4] = (struct plant_detent){
+			.n = 25U, .t = MECH25_NM, .phase = -1.2f, .per_turn = 1U};
+	}
 	cc.rs *= (pc->rs_scale > 0.0f) ? pc->rs_scale : 1.0f;
 	cc.ls *= (pc->ls_scale > 0.0f) ? pc->ls_scale : 1.0f;
 	sc.i_max = 0.8f;
@@ -585,6 +597,97 @@ ZTEST(sim_position, test_detent_feedforward_slot_cogging)
 	printf("with n 24: lag spread 1 rpm %.2f -> %.2f, 5 rpm %.2f -> %.2f deg mech\n", a1 / DEG,
 	       b1 / DEG, a5 / DEG, b5 / DEG);
 	zassert_true(b1 < a1 && b5 < a5, "no gain from n 24");
+}
+
+/* Identify the per-turn detent over one turn each way at rpm (sequencer fit). */
+static void identify_mech(struct pos_sim *ps, double rpm, const unsigned int *orders,
+			  struct foc_harm *h)
+{
+	struct foc_harm r[2][FOC_HARM_MAX];
+
+	for (int d = 0; d < 2; d++) {
+		unsigned int n = 0U;
+
+		foc_seq_set_speed(&ps->d.s, (float)((d == 0 ? 1.0 : -1.0) * rpm * RPM));
+		run_for(ps, 0.3);
+		foc_seq_fit_start_mech(&ps->d.s, orders);
+		run_for(ps, 60.0 / rpm);
+		foc_seq_fit_stop_mech(&ps->d.s, r[d], &n);
+		zassert_true(n > 0U);
+	}
+	foc_seq_set_speed(&ps->d.s, 0.0f);
+	run_for(ps, 0.2);
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		h[k] = (struct foc_harm){.n = r[0][k].n,
+					 .a = 0.5f * (r[0][k].a + r[1][k].a),
+					 .b = 0.5f * (r[0][k].b + r[1][k].b)};
+	}
+}
+
+/*
+ * Per-turn detent (LOG.md, P4.4): the plant gets the bench's 24- and
+ * 25-per-turn lines. Identified against the sequencer's mechanical frame
+ * (one pass plus a refining one), applied; then the frame is knocked off by
+ * three electrical periods (as a new power-up) and foc_seq_mech_align_*()
+ * must find it again from a short sweep.
+ */
+ZTEST(sim_position, test_detent_mech)
+{
+	const double kt = 1.5 * FIT1036_PP * (double)FIT1036_PSI;
+	const unsigned int oe[FOC_HARM_MAX] = {2U, 4U, 24U};
+	const unsigned int om[FOC_HARM_MAX] = {24U, 25U};
+	struct pos_sim ps;
+	struct foc_harm he[FOC_HARM_MAX], hm[FOC_HARM_MAX];
+
+	init_case(&ps, &(struct pos_case){.mech = true});
+	identify_detent(&ps, 2.0, oe, he);
+	foc_seq_set_detent(&ps.d.s, he);
+
+	double l0 = lag_spread(&ps, 2.0, 3.0);
+
+	identify_mech(&ps, 6.0, om, hm);
+	foc_seq_set_detent_mech(&ps.d.s, hm);
+	identify_mech(&ps, 6.0, om, hm);
+	foc_seq_set_detent_mech(&ps.d.s, hm);
+
+	double a24 = hypot((double)hm[0].a, (double)hm[0].b);
+	double a25 = hypot((double)hm[1].a, (double)hm[1].b);
+
+	printf("per turn fit: n 24 %.4f A (plant %.4f), n 25 %.4f A (plant %.4f)\n", a24,
+	       (double)MECH24_NM / kt, a25, (double)MECH25_NM / kt);
+	zassert_within(a24, (double)MECH24_NM / kt, 0.3 * (double)MECH24_NM / kt, "n 24");
+	zassert_within(a25, (double)MECH25_NM / kt, 0.3 * (double)MECH25_NM / kt, "n 25");
+
+	double l1 = lag_spread(&ps, 2.0, 3.0);
+
+	/* A new frame: off by 3 electrical periods. */
+	float off0 = ps.d.s.mech_off;
+
+	ps.d.s.mech_off = foc_wrap_pi(ps.d.s.mech_off - 3.0f * FOC_2PI_F / (float)FIT1036_PP);
+
+	double l2 = lag_spread(&ps, 2.0, 3.0);
+	float corr = 0.0f;
+
+	foc_seq_set_speed(&ps.d.s, 0.0f);
+	run_for(&ps, 0.2);
+	foc_seq_mech_align_start(&ps.d.s, hm);
+	/* As motor_demo at power-up: 90 deg each way at 10 rpm. */
+	foc_seq_set_speed(&ps.d.s, (float)(10.0 * RPM));
+	run_for(&ps, 90.0 / 60.0);
+	foc_seq_set_speed(&ps.d.s, (float)(-10.0 * RPM));
+	run_for(&ps, 90.0 / 60.0);
+
+	int k = foc_seq_mech_align_stop(&ps.d.s, &corr);
+
+	double l3 = lag_spread(&ps, 2.0, 3.0);
+
+	printf("per turn: lag spread 2 rpm %.2f -> %.2f deg mech; frame off %.2f; aligned (k %d, "
+	       "correlation %.2f) %.2f\n",
+	       l0 / DEG, l1 / DEG, l2 / DEG, k, (double)corr, l3 / DEG);
+	zassert_true(l1 < l0, "no gain");
+	zassert_equal(k, 3, "k %d", k);
+	zassert_within((double)foc_wrap_pi(ps.d.s.mech_off - off0), 0.0, 1e-4, "frame");
+	zassert_true(l3 < l0, "not back");
 }
 
 /* The feedforward fades per order with speed: nothing of n 24 at 300 rpm. */

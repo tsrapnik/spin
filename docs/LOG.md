@@ -1912,3 +1912,49 @@ into the device.
   after running slowly the learnt residual (+≈ 1 mNm from the low-speed error) happened to cover the dip.
   With the new table, fresh (residual 0): 40 mNm kick to 876 rpm, then held at ≈ 815 rpm (residual
   −0.1 mNm); 15 mNm kick held at 320 rpm (residual +0.25 mNm).
+
+#### P4.4 cogging at low speed: whole-turn refinement and per-turn terms (2026-12-06)
+
+Goal: the cogging still felt in the knob demo. All numbers at 4.5 V injection with the HF map, measured on
+`samples/hfi_bench` against the encoder; "residual" is the i_q the loop needs at 1 rpm beyond the feedforward,
+fitted against the encoder angle over whole turns both ways (`zs ripple 1 62`), in mNm.
+
+- **Averaging identifications is useless**: `zs detent … avg 4` scatters by ≈ 0.1 mA per coefficient. Correction to
+  "Repeatability between identifications ≈ ±10 mA on n 2" above: those were identifications in different
+  configurations (injection level, map), not repeats.
+- **Static map fails**: `zs cogmap` (position steps, i_q at rest) gives 6 mNm residual, worse than none of the
+  dynamic fit: at rest the 2.7 mNm static friction (stick-slip) is in every point.
+- **Whole-turn refinement** (`zs ripple 1 62 apply`, adds the residual to the electrical feedforward): 8.0 mNm rss
+  without feedforward, 1.0 after the 5 rpm identification + refine, **0.1–0.2 after two whole-turn passes**. Over a
+  quarter turn the refinement over-fitted (0.2 → 3.9 mNm elsewhere): 22 per turn (= n 2 el) and the 24-per-turn
+  slot line are not orthogonal over a short window, so the slot line leaked into n 2. The refined values agree
+  within 0.7 mA over three sessions: n 2 (−27.2, −32.9), n 4 (15.4, 8.6), n 8 (−0.8, 1.7), n 12 (1.6, −1.5) mA,
+  now `FIT1036_DETENT_FF_UA`. The previous header values left 1.42 mNm (n 2 0.88, n 4 1.09).
+- **Per-turn lines** (`zs scan`, fit against the encoder's mechanical angle): 24/turn 2.4 mNm, 48 2.0–2.3, 72
+  2.1–2.5, 96 1.1–1.8, 25 1.4, 23 0.6, 46 and 26 0.2–0.3; 120 and 144 negligible. The slot line and its
+  harmonics per turn, plus the 23 / 25 sidebands of the magnet spread. Not periodic in the electrical angle, so
+  the electrical feedforward cannot reach them (the "no 24-per-period line" above was right; the Z1.1 encoder line
+  was 24 per turn).
+- **Per-turn feedforward** (`foc_seq_set_detent_mech()`, orders up to 256 per turn, `zs mech <rpm> <turns>
+  [refine] <orders>`: fit at 3 rpm, refine at 1 rpm, one turn each way): two sessions within 0.2 mA. Residual per
+  line after it: **0.01–0.18 mNm** (from 0.6–2.5); whole residual 0.08–0.23 mNm rss. `zs slow` lag spread 1 / 5 rpm:
+  0.41 / **0.70**° mech (was 0.41 / 1.36): at 1 rpm the estimate floor (0.42) is all that is left.
+- **Frame.** Sensorless, the mechanical angle is known only up to a whole electrical period: θ_m = pos + mech_off
+  with θ_m·pp ≡ θ_e. It is carried across stop/start (the rotor moves < ½ period while stopped); after
+  `foc_seq_init()` (power-up) it is off by k·2π/pp, k unknown. Without placing, the terms at a wrong k doubled
+  the 24/turn line (4.9 mNm, bench), so the terms now stay off until placed (`mech_placed`).
+- **Alignment** (`foc_seq_mech_align_start/stop()`): a sweep both ways at constant speed; per step the i_q beyond
+  the electrical feedforward is correlated (means removed, both low-passed by the same 10 ms filter) with the
+  stored terms shifted by each of the pp candidates; the best wins. Sim (24 + 25 per turn in the plant, knocked by
+  k = 3): 45° each way is ambiguous (k 9: within ±45° a 25 looks like a 24 one candidate over), 90° picks k 3 at
+  3–20 rpm (r 0.46–0.51 against 0.41 next). Bench (hfi_bench, restart after moving 100 / 230°): k 3 at 3 rpm
+  (r 0.38), k 10 at 10 rpm (r 0.54); per-turn lines back to ≤ 0.18 mNm both times. motor_basic: three power-ups
+  after moves of 70 / 150 / 260° picked k 3 / 8 / 5, an immediate second alignment k 0 each time (r 0.39–0.48),
+  and after stop/start k 0 (frame carried).
+- **CPU**: the first version evaluated the terms for every candidate (11 × 8 sin/cos per 1 ms step); with the ISR at
+  81 % the shell thread starved and the bench hung in `zs mech align` (no fault: every halt in `foc_sincos`). Now one
+  sin/cos per order and a table rotation per candidate (8 sin/cos + 88 MAC). The sim has no CPU budget: a bench-only
+  failure.
+- **Device**: DT `detent-feedforward-mech` (µA triplets, `FIT1036_DETENT_FF_MECH_UA` in `FIT1036_DT_CORRECTIONS`),
+  `motor_align_detent()` and `motor align [deg] [rpm]`. motor_demo places the terms once after power-up (90° each
+  way at 10 rpm, ≈ 4.5 s, then back to the start); bench boot: "per-turn detent placed (k 6, correlation 46 %)".

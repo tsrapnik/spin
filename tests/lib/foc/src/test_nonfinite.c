@@ -1315,6 +1315,35 @@ ZTEST(foc_nonfinite, test_harm)
 				zassert_true(isfinite(r[m].a) && isfinite(r[m].b), "fit x %e k %d",
 					     (double)x, k);
 			}
+
+			/* Per-turn terms: set, fit and align with bad terms, angles and speeds. */
+			foc_seq_init(&s, &pc);
+			foc_seq_set_detent_mech(&s, h);
+			seq_pos_drive(&s, (struct foc_status){.theta = th, .omega_f = 30.0f},
+				      "detent_mech", (double)x);
+			zassert_true(isfinite(s.i_det) && isfinite(s.i_det_m) &&
+					     isfinite(s.mech_off),
+				     "mech x %e k %d", (double)x, k);
+			foc_seq_fit_start_mech(&s, n);
+			seq_pos_drive(&s, (struct foc_status){.theta = th, .omega_f = x},
+				      "fit_mech", (double)x);
+			foc_seq_fit_stop_mech(&s, r, &cnt);
+			for (unsigned int m = 0; m < FOC_HARM_MAX; m++) {
+				zassert_true(isfinite(r[m].a) && isfinite(r[m].b),
+					     "fit_mech x %e k %d", (double)x, k);
+			}
+
+			float corr = 0.0f;
+
+			foc_seq_mech_align_start(&s, h);
+			seq_pos_drive(&s, (struct foc_status){.theta = th, .omega_f = x}, "align",
+				      (double)x);
+			int best = foc_seq_mech_align_stop(&s, &corr);
+
+			zassert_true(best >= -1 && best < (int)FOC_SEQ_ALIGN_MAX,
+				     "align x %e k %d: %d", (double)x, k, best);
+			zassert_true(isfinite(corr) && isfinite(s.mech_off) && isfinite(s.i_det),
+				     "align x %e k %d", (double)x, k);
 		}
 	}
 }

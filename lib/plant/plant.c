@@ -60,6 +60,7 @@ int plant_init(struct plant *p, const struct plant_params *prm)
 		p->det[i].n = (double)prm->detent[i].n;
 		p->det[i].t = (double)prm->detent[i].t;
 		p->det[i].phase = (double)prm->detent[i].phase;
+		p->det[i].per_turn = prm->detent[i].per_turn;
 	}
 	for (unsigned int i = 0; i <= PLANT_DUTY_DELAY_MAX; i++) {
 		p->hist[i] = ZERO_DUTY;
@@ -142,9 +143,13 @@ double plant_detent(const struct plant *p, double theta_e)
 {
 	double t = 0.0;
 
+	double th_m = p->theta_m + remainder(theta_e - p->theta_e, 2.0 * PLANT_PI) / p->pp;
+
 	for (unsigned int i = 0; i < PLANT_DETENT_MAX; i++) {
 		if (p->det[i].n > 0.0 && p->det[i].t != 0.0) {
-			t += p->det[i].t * sin(p->det[i].n * theta_e + p->det[i].phase);
+			double th = (p->det[i].per_turn != 0U) ? th_m : theta_e;
+
+			t += p->det[i].t * sin(p->det[i].n * th + p->det[i].phase);
 		}
 	}
 	return t;

@@ -212,6 +212,8 @@ struct zs_status {
 	float pos;            /**< Estimated position, rad mech, 0 where RUN began. */
 	float pos_ref;        /**< Position reference, rad mech. */
 	bool pos_mode;        /**< Following zs_set_position(). */
+	float iq_ref;         /**< Commanded i_q of the last step, A. */
+	float i_det;          /**< Detent feedforward in it, A. */
 };
 
 /** \brief Result of zs_pol(). */

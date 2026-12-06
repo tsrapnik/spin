@@ -305,6 +305,18 @@ properties:
       Applied in speed, position and torque mode, each order faded out with
       speed.
 
+  detent-feedforward-mech:
+    type: array
+    description: |
+      Detent feedforward in orders per mechanical turn (the slot and
+      magnet spread a turn repeats, e.g. 24 and 25 on the FIT1036): up to
+      8 triplets <order a b>, a cos(order theta_m) + b sin(order theta_m)
+      in microamps, added to detent-feedforward. theta_m is a mechanical
+      angle tied to the electrical one (theta_m pole-pairs = theta_e), so
+      after power-up it is off by a whole number of electrical periods:
+      it is applied only after motor_align_detent() has placed it (the
+      "motor align" shell command; samples/hfi_bench "zs mech").
+
   hfi-fade-ms:
     type: int
     default: 20

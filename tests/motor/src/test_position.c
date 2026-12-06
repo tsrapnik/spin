@@ -245,10 +245,42 @@ ZTEST(motor_position, test_torque_mode)
 	zassert_equal(motor_set_torque(motor, 0.0f), -EAGAIN);
 }
 
+/* Per-turn detent alignment: refusals, then a sweep that ends back where it began. */
+ZTEST(motor_position, test_align_detent)
+{
+	float corr = -1.0f;
+
+	zassert_equal(motor_align_detent(motor, 0.5f, 1.0f, NULL), -EAGAIN, "not started");
+	double off = start_hold();
+
+	zassert_equal(motor_align_detent(motor, 0.0f, 1.0f, NULL), -EINVAL);
+	zassert_equal(motor_align_detent(motor, 7.0f, 1.0f, NULL), -EINVAL);
+	zassert_equal(motor_align_detent(motor, 0.5f, NAN, NULL), -EINVAL);
+	zassert_equal(motor_align_detent(motor, 0.5f, 4.0f, NULL), -EINVAL);
+
+	/* The sim plant has no per-turn detent: any k, but the plumbing end to end. */
+	int k = motor_align_detent(motor, (float)(30.0 * DEG), 1.0f, &corr);
+
+	zassert_true(k >= 0 && k < 11, "k %d", k);
+	zassert_true(corr >= -1.0f && corr <= 1.0f, "corr %f", (double)corr);
+
+	struct motor_status st = status();
+
+	zassert_true(st.position_mode);
+	zassert_within((double)st.position, 0.0, 1.0 * DEG, "%f", (double)st.position);
+	zassert_within(plant_get().theta_m - off, 0.0, 1.0 * DEG);
+
+	zassert_ok(run("motor align 20 10"), "%s", out);
+	zassert_not_null(strstr(out, "placed, k "), "%s", out);
+	zassert_not_ok(run("motor align 400"));
+	zassert_not_null(strstr(out, "align failed"), "%s", out);
+}
+
 #else /* align/I-f */
 
 ZTEST(motor_position, test_not_supported)
 {
+	zassert_equal(motor_align_detent(motor, 0.5f, 1.0f, NULL), -ENOTSUP);
 	zassert_equal(motor_set_position(motor, 1.0f, 0.0f), -ENOTSUP);
 	zassert_equal(motor_set_torque(motor, 0.0f), -ENOTSUP);
 	zassert_equal(motor_set_speed_filter(motor, 70.0f), -ENOTSUP);

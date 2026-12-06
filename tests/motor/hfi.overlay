@@ -26,4 +26,5 @@
 	hfi-angle-harmonics = <6 0 100 12 (-50) 0>;
 	hfi-cross-saturation-millidegrees-per-amp = <100>;
 	detent-feedforward = <2 0 (-1000) 4 500 0>;
+	detent-feedforward-mech = <24 0 500 25 300 0>;
 };

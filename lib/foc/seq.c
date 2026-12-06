@@ -47,6 +47,7 @@ void foc_seq_init(struct foc_seq *s, const struct foc_seq_cfg *cfg)
 	s->mode = FOC_SEQ_SPEED;
 	s->w_move = s->w_max;
 	foc_seq_set_detent(s, cfg->detent);
+	foc_seq_set_detent_mech(s, cfg->detent_m);
 	foc_seq_set_speed_filter(s, cfg->bw_wfb_hz);
 }
 
@@ -103,22 +104,193 @@ void foc_seq_fit_stop(struct foc_seq *s, struct foc_harm *h, unsigned int *count
 	}
 }
 
-/*
- * Detent feedforward at the electrical angle \p theta, rad, with the
- * electrical speed \p w_e, rad/s: each order fades from full weight at
- * FOC_SEQ_DETENT_FULL_RAD of phase per step to none at
- * FOC_SEQ_DETENT_ZERO_RAD, so the 1 kHz step never aliases it.
- */
-static float detent_eval(const struct foc_seq *s, float theta, float w_e)
+void foc_seq_set_detent_mech(struct foc_seq *s, const struct foc_harm *h)
 {
-	float adv = fabsf(w_e) * s->ts;
+	for (unsigned int k = 0; k < FOC_SEQ_MECH_MAX; k++) {
+		bool ok = h[k].n > 0U && h[k].n <= FOC_SEQ_MECH_ORDER_MAX && isfinite(h[k].a) &&
+			  isfinite(h[k].b);
+
+		s->detent_m[k] =
+			ok ? (struct foc_harm){.n = h[k].n,
+					       .a = foc_clampf(h[k].a, -s->i_max, s->i_max),
+					       .b = foc_clampf(h[k].b, -s->i_max, s->i_max)}
+			   : (struct foc_harm){0};
+	}
+	/* Set in a frame: taken to be in it; before the first RUN: to be placed. */
+	s->mech_placed = s->mech_ok;
+}
+
+void foc_seq_fit_start_mech(struct foc_seq *s, const unsigned int *n)
+{
+	unsigned int o[FOC_HARM_MAX];
+
+	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
+		o[k] = (n[k] <= FOC_SEQ_MECH_ORDER_MAX) ? n[k] : 0U;
+	}
+	foc_harm_fit_init(&s->fit_m, o);
+	s->fit_m_on = 1U;
+}
+
+void foc_seq_fit_stop_mech(struct foc_seq *s, struct foc_harm *h, unsigned int *count)
+{
+	s->fit_m_on = 0U;
+	foc_harm_fit_get(&s->fit_m, h);
+	if (count != NULL) {
+		*count = s->fit_m.count;
+	}
+}
+
+/* The candidates in use: one per electrical period of a turn. */
+static unsigned int align_n(const struct foc_seq *s)
+{
+	return (unsigned int)foc_clampf(s->pp, 1.0f, (float)FOC_SEQ_ALIGN_MAX);
+}
+
+void foc_seq_mech_align_start(struct foc_seq *s, const struct foc_harm *h)
+{
+	unsigned char placed = s->mech_placed;
+
+	foc_seq_set_detent_mech(s, h);
+	s->mech_placed = placed;
+	for (unsigned int k = 0; k < FOC_SEQ_MECH_MAX; k++) {
+		s->align_h[k] = s->detent_m[k];
+		s->detent_m[k] = (struct foc_harm){0};
+	}
+	unsigned int nc = align_n(s);
+
+	for (unsigned int k = 0; k < FOC_SEQ_ALIGN_MAX; k++) {
+		s->align_rot[k] = foc_sincos(foc_wrap_pi(FOC_2PI_F * (float)(k % nc) / (float)nc));
+		s->align_c[k] = 0.0f;
+		s->align_p[k] = 0.0f;
+		s->align_ps[k] = 0.0f;
+		s->align_pf[k] = 0.0f;
+	}
+	s->align_xf = 0.0f;
+	s->align_x = 0.0f;
+	s->align_xs = 0.0f;
+	s->align_n = 0.0f;
+	s->align_wait = 0.0f;
+	s->align_on = 1U;
+}
+
+/* Correlate x at the mechanical angle th with the terms placed at each candidate. */
+static void align_add(struct foc_seq *s, float th, float x)
+{
+	unsigned int nc = align_n(s);
+
+	float g = (s->ts > 0.0f) ? fminf(s->ts / FOC_SEQ_ALIGN_TAU_S, 1.0f) : 1.0f;
+	/* The first 4 time constants only settle the filters. */
+	bool use = s->align_on >= 2U;
+
+	if (!isfinite(th) || !isfinite(x)) {
+		return;
+	}
+	s->align_xf += g * (x - s->align_xf);
+	x = s->align_xf;
+
+	/*
+	 * Each order once at th; candidate c shifts its phase by n 2 pi c / nc,
+	 * a rotation from the table: a cos(u + d) + b sin(u + d) = A cos d + B sin d.
+	 */
+	float ca[FOC_SEQ_MECH_MAX], cb[FOC_SEQ_MECH_MAX];
+	unsigned int cn[FOC_SEQ_MECH_MAX];
+
+	for (unsigned int k = 0; k < FOC_SEQ_MECH_MAX; k++) {
+		const struct foc_harm *h = &s->align_h[k];
+		struct foc_sincos sc =
+			(h->n != 0U) ? foc_sincos(foc_wrap_pi((float)h->n * foc_wrap_pi(th)))
+				     : (struct foc_sincos){0};
+
+		ca[k] = h->a * sc.cos + h->b * sc.sin;
+		cb[k] = h->b * sc.cos - h->a * sc.sin;
+		cn[k] = h->n % nc;
+	}
+	for (unsigned int c = 0; c < nc; c++) {
+		float p = 0.0f;
+
+		for (unsigned int k = 0; k < FOC_SEQ_MECH_MAX; k++) {
+			const struct foc_sincos r = s->align_rot[(cn[k] * c) % nc];
+
+			p += ca[k] * r.cos + cb[k] * r.sin;
+		}
+		s->align_pf[c] += g * (p - s->align_pf[c]);
+		p = s->align_pf[c];
+		if (use) {
+			s->align_c[c] += x * p;
+			s->align_p[c] += p * p;
+			s->align_ps[c] += p;
+		}
+	}
+	if (use) {
+		s->align_x += x * x;
+		s->align_xs += x;
+		s->align_n += 1.0f;
+	} else if (++s->align_wait * s->ts >= 4.0f * FOC_SEQ_ALIGN_TAU_S) {
+		s->align_on = 2U;
+	}
+}
+
+int foc_seq_mech_align_stop(struct foc_seq *s, float *corr)
+{
+	unsigned int nc = align_n(s);
+	int best = -1;
+	float r1 = -2.0f, r2 = -2.0f;
+
+	if (s->align_on == 0U) {
+		return -1;
+	}
+	s->align_on = 0U;
+	/*
+	 * Correlation without the means: a short sweep holds few periods, the
+	 * friction (a step at the reversal) must not pass for a term.
+	 */
+	float n = fmaxf(s->align_n, 1.0f);
+	float vx = s->align_x - s->align_xs * s->align_xs / n;
+
+	for (unsigned int c = 0; c < nc; c++) {
+		float vp = s->align_p[c] - s->align_ps[c] * s->align_ps[c] / n;
+		float cv = s->align_c[c] - s->align_xs * s->align_ps[c] / n;
+		float den = sqrtf(fmaxf(vp * vx, 0.0f));
+		float r = (den > 0.0f) ? cv / den : -2.0f;
+
+		if (r > r1) {
+			r2 = r1;
+			r1 = r;
+			best = (int)c;
+		} else if (r > r2) {
+			r2 = r;
+		}
+	}
+	if (r1 <= -2.0f) {
+		best = -1;
+	}
+	if (best >= 0) {
+		/* theta_m(old frame) = theta_m(new frame) + d: the terms sit at +d. */
+		s->mech_off = foc_wrap_pi(s->mech_off + FOC_2PI_F * (float)best / (float)nc);
+		s->mech_last = foc_wrap_pi(s->pos + s->mech_off);
+		s->mech_placed = 1U;
+	}
+	for (unsigned int k = 0; k < FOC_SEQ_MECH_MAX; k++) {
+		s->detent_m[k] = s->align_h[k];
+	}
+	if (corr != NULL) {
+		corr[0] = (best >= 0) ? r1 : 0.0f;
+	}
+	return best;
+}
+
+/* Sum of the faded orders of h at the angle theta with the speed w (same frame). */
+static float harm_faded(const struct foc_harm *tab, unsigned int count, float theta, float w,
+			float ts)
+{
+	float adv = fabsf(w) * ts;
 	float x = 0.0f;
 
 	if (!isfinite(theta) || !(adv <= FLT_MAX)) {
 		return 0.0f;
 	}
-	for (unsigned int k = 0; k < FOC_HARM_MAX; k++) {
-		const struct foc_harm *h = &s->detent[k];
+	for (unsigned int k = 0; k < count; k++) {
+		const struct foc_harm *h = &tab[k];
 
 		if (h->n == 0U) {
 			continue;
@@ -134,7 +306,40 @@ static float detent_eval(const struct foc_seq *s, float theta, float w_e)
 			x += g * (h->a * sc.cos + h->b * sc.sin);
 		}
 	}
-	return foc_sanitizef(x, s->i_max);
+	return x;
+}
+
+/*
+ * Detent feedforward at the electrical angle \p theta, rad, with the
+ * electrical speed \p w_e, rad/s, plus the mechanical orders at the
+ * mechanical angle: each order fades from full weight at
+ * FOC_SEQ_DETENT_FULL_RAD of phase per step to none at
+ * FOC_SEQ_DETENT_ZERO_RAD, so the 1 kHz step never aliases it.
+ */
+static float detent_eval(struct foc_seq *s, float theta, float w_e)
+{
+	float pp = fmaxf(s->pp, 1.0f);
+	float x = harm_faded(s->detent, FOC_HARM_MAX, theta, w_e, s->ts);
+
+	float xm = 0.0f;
+
+	if (s->mech_ok != 0U && s->mech_placed != 0U) {
+		float w_m = w_e / pp;
+		float th_m = foc_wrap_pi(s->pos + s->mech_off) + 0.5f * w_m * s->ts;
+
+		xm = foc_sanitizef(harm_faded(s->detent_m, FOC_SEQ_MECH_MAX, th_m, w_m, s->ts),
+				   s->i_max);
+	}
+	/* The mechanical part on its own: the fits subtract the electrical rest. */
+	s->i_det_m = xm;
+	return foc_sanitizef(x + xm, s->i_max);
+}
+
+/* Keep the mechanical frame: the angle at this RUN step and its electrical angle. */
+static void mech_track(struct foc_seq *s, struct foc_pos fb)
+{
+	s->mech_last = foc_wrap_pi(s->pos + s->mech_off);
+	s->th_last = fb.theta;
 }
 
 /*
@@ -254,6 +459,7 @@ static void run_current(struct foc_seq *s, struct foc_pos fb, float *iq)
 
 	/* Detent feedforward as in the position loop: the torque is the one asked for. */
 	s->i_det = detent_eval(s, fb.theta + pp * s->w_meas * 0.5f * s->ts, pp * s->w_meas);
+	mech_track(s, fb);
 	s->speed.integ = i;
 	*iq = foc_clampf(i + s->i_det, -s->i_max, s->i_max);
 }
@@ -281,6 +487,20 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 		s->fb_prev = fb;
 		s->w_fb = 0.0f;
 		s->origin_set = 1U;
+		/*
+		 * Mechanical frame, tied to the electrical angle (theta_m pp =
+		 * theta_e): new after init, off by whole electrical periods
+		 * (foc_seq_mech_align_start()); on a restart carried over from
+		 * the last RUN step (the rotor moved less than half an
+		 * electrical period while stopped).
+		 */
+		s->mech_off = (s->mech_ok != 0U)
+				      ? foc_wrap_pi(s->mech_last +
+						    foc_wrap_pi(fb.theta - s->th_last) / pp)
+				      : foc_wrap_pi(fb.theta) / pp;
+		s->pos = 0.0f;
+		s->mech_ok = 1U;
+		mech_track(s, fb);
 	}
 
 	float ts = s->ts;
@@ -343,6 +563,19 @@ static void run_position(struct foc_seq *s, const struct foc_status *st)
 		/* What the rotor needs at this angle: all of i_q but the acceleration part. */
 		foc_harm_fit_add(&s->fit, foc_wrap_pi(th_ff), c->i_ref.q - s->i_ff);
 	}
+	if (s->fit_m_on != 0U || s->align_on != 0U) {
+		/* What the rotor needs beyond the electrical-order feedforward. */
+		float th_m = foc_wrap_pi(s->pos + s->mech_off + 0.5f * s->w_fb * ts);
+		float x = c->i_ref.q - s->i_ff - (s->i_det - s->i_det_m);
+
+		if (s->fit_m_on != 0U) {
+			foc_harm_fit_add(&s->fit_m, th_m, x);
+		}
+		if (s->align_on != 0U) {
+			align_add(s, th_m, x);
+		}
+	}
+	mech_track(s, fb);
 	s->pos_ref = foc_sanitizef(foc_pos_sub(s->ref, s->origin) / pp, FLT_MAX);
 }
 

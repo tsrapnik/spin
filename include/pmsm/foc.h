@@ -1279,6 +1279,18 @@ FOC_INLINE void foc_cycle_trip(struct foc_cycle *c, unsigned int bits)
 	c->ext |= bits;
 }
 
+/** \brief Orders of the mechanical-order detent feedforward. */
+#define FOC_SEQ_MECH_MAX       8U
+/** \brief Highest order per turn of the mechanical-order detent feedforward. */
+#define FOC_SEQ_MECH_ORDER_MAX 256U
+/**
+ * \brief Low-pass of the alignment's signal and candidates, s (the same
+ *        filter on both keeps their phase; it takes out the HF noise).
+ */
+#define FOC_SEQ_ALIGN_TAU_S    0.01f
+/** \brief Most pole pairs foc_seq_mech_align_start() can tell apart. */
+#define FOC_SEQ_ALIGN_MAX      32U
+
 /**
  * \brief Startup and speed sequencer, run in the motor thread.
  *
@@ -1370,6 +1382,12 @@ struct foc_seq_cfg {
 	 * 80 rpm).
 	 */
 	struct foc_harm detent[FOC_HARM_MAX];
+	/**
+	 * Detent feedforward in orders per mechanical turn (slot and pole
+	 * spread of the stator and magnets), in A, see
+	 * foc_seq_set_detent_mech(); n = 0: none.
+	 */
+	struct foc_harm detent_m[FOC_SEQ_MECH_MAX];
 	/** \} */
 };
 
@@ -1385,9 +1403,8 @@ enum foc_seq_mode {
 #define FOC_SEQ_DETENT_FULL_RAD (FOC_2PI_F / 16.0f)
 /** \brief Detent order off from this phase advance per step, rad (8 steps a period). */
 #define FOC_SEQ_DETENT_ZERO_RAD (FOC_2PI_F / 8.0f)
-
 /** \brief Largest |target| of foc_seq_set_position(), rad mechanical (~16000 turns). */
-#define FOC_SEQ_POS_MAX 1.0e5f
+#define FOC_SEQ_POS_MAX         1.0e5f
 
 /**
  * \brief Smallest polarity contrast |ratio - 1| accepted; below it the
@@ -1435,8 +1452,32 @@ struct foc_seq {
 	struct foc_harm detent[FOC_HARM_MAX]; /**< Detent feedforward, see foc_seq_cfg. */
 	float i_det;                          /**< Detent feedforward of the last step, A. */
 	struct foc_harm_fit fit; /**< Detent identification, see foc_seq_fit_start(). */
-	unsigned char fit_on;    /**< The fit collects samples. */
-	float w_cmd;             /**< Speed setpoint to the speed PI at the last step, rad/s. */
+	/** Detent feedforward in orders per mechanical turn, see foc_seq_set_detent_mech(). */
+	struct foc_harm detent_m[FOC_SEQ_MECH_MAX];
+	struct foc_harm_fit fit_m; /**< Its identification, see foc_seq_fit_start_mech(). */
+	unsigned char fit_m_on;    /**< fit_m collects samples. */
+	unsigned char mech_ok;     /**< The mechanical frame is set (a RUN has begun). */
+	unsigned char mech_placed; /**< detent_m is in this frame: applied. */
+	float mech_off;            /**< Mechanical angle at pos = 0, rad (the frame). */
+	float mech_last;           /**< Mechanical angle at the last RUN step, rad. */
+	float th_last;             /**< Electrical angle at the last RUN step, rad. */
+	float i_det_m;             /**< Mechanical-order part of i_det, A. */
+	/** Frame alignment (foc_seq_mech_align_start()): the terms to place. */
+	struct foc_harm align_h[FOC_SEQ_MECH_MAX];
+	float align_c[FOC_SEQ_ALIGN_MAX];  /**< Per candidate: sum of x p_k. */
+	float align_p[FOC_SEQ_ALIGN_MAX];  /**< Per candidate: sum of p_k^2. */
+	float align_ps[FOC_SEQ_ALIGN_MAX]; /**< Per candidate: sum of p_k. */
+	float align_x;                     /**< Sum of x^2. */
+	float align_xs;                    /**< Sum of x. */
+	float align_n;                     /**< Number of samples. */
+	float align_xf;                    /**< x low-passed. */
+	float align_wait;                  /**< Steps the filters have settled. */
+	float align_pf[FOC_SEQ_ALIGN_MAX]; /**< Per candidate: p_k low-passed. */
+	/** Rotation by j of the candidates' steps, 2 pi j / count (set at the start). */
+	struct foc_sincos align_rot[FOC_SEQ_ALIGN_MAX];
+	unsigned char align_on; /**< Alignment: 1 filters settle, 2 collects. */
+	unsigned char fit_on;   /**< The fit collects samples. */
+	float w_cmd;            /**< Speed setpoint to the speed PI at the last step, rad/s. */
 };
 
 /**
@@ -1504,6 +1545,62 @@ void foc_seq_fit_start(struct foc_seq *s, const unsigned int *n);
  *        samples); \p count, if not NULL, gets the number of samples.
  */
 void foc_seq_fit_stop(struct foc_seq *s, struct foc_harm *h, unsigned int *count);
+
+/**
+ * \brief Replace the detent feedforward in orders per mechanical turn:
+ *        i_q += h(theta_m) at the mechanical angle theta_m (the part of
+ *        the detent that is not periodic in the electrical angle, e.g. 24
+ *        per turn on the FIT1036, LOG.md P4.4).
+ *
+ * theta_m is the sequencer's own frame: the position since the first RUN
+ * after foc_seq_init(), carried across stops and restarts on the
+ * assumption that the rotor moves less than half an electrical period
+ * while stopped (it rests in a detent; the electrical angle at the restart
+ * tells where in the period it is). A new foc_seq_init() starts a new
+ * frame: identify again (foc_seq_fit_start_mech()) or place the terms
+ * (foc_seq_mech_align_start()). The terms are applied only in the frame
+ * they belong to: set while a frame exists (after the first RUN) they are
+ * taken to be in it; set before (foc_seq_cfg.detent_m, or after
+ * foc_seq_init()) they wait for foc_seq_mech_align_stop(). Up to
+ * #FOC_SEQ_MECH_MAX orders up to #FOC_SEQ_MECH_ORDER_MAX per turn, clamped
+ * and dropped as foc_seq_set_detent(); faded with speed the same way.
+ */
+void foc_seq_set_detent_mech(struct foc_seq *s, const struct foc_harm *h);
+
+/**
+ * \brief Start identifying the mechanical-order detent: as
+ *        foc_seq_fit_start(), against the mechanical angle, orders
+ *        \p n[0..FOC_HARM_MAX) per turn. Run over whole turns.
+ */
+void foc_seq_fit_start_mech(struct foc_seq *s, const unsigned int *n);
+
+/** \brief Stop it and return the fit (see foc_seq_fit_stop()). */
+void foc_seq_fit_stop_mech(struct foc_seq *s, struct foc_harm *h, unsigned int *count);
+
+/**
+ * \brief Start placing the mechanical-order terms \p h (identified in an
+ *        earlier frame, e.g. stored per unit) in the present frame.
+ *
+ * The frame is tied to the electrical angle (theta_m pole_pairs = theta_e),
+ * so after a new foc_seq_init() it is off by a whole number k of electrical
+ * periods. Until foc_seq_mech_align_stop() the mechanical-order feedforward
+ * is off and every RUN step of the position loop correlates what the
+ * rotor needs beyond the electrical-order feedforward with \p h placed at
+ * each k. Turn the rotor at constant slow speed over several slot
+ * periods, both directions: 90 deg each way at 3 rpm on the FIT1036 (45
+ * deg cannot tell the 24 per turn from the 25 one, LOG.md P4.4).
+ */
+void foc_seq_mech_align_start(struct foc_seq *s, const struct foc_harm *h);
+
+/**
+ * \brief Pick the best k, shift the frame by it and switch the terms on.
+ *
+ * \param corr If not NULL: normalised correlation of the best k (1: the
+ *        residual is all the terms; below ~0.5 the choice is doubtful).
+ * \return k (0..pole_pairs-1), the terms then applied; or -1 without
+ *         samples (nothing changes, the terms back as they were).
+ */
+int foc_seq_mech_align_stop(struct foc_seq *s, float *corr);
 
 /**
  * \brief Set the speed-feedback low-pass of the position loop (see

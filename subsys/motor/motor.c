@@ -516,6 +516,58 @@ int motor_set_gains(const struct device *dev, float speed_hz, float position_hz)
 	return 0;
 }
 
+int motor_align_detent(const struct device *dev, float sweep, float speed, float *corr)
+{
+	const struct motor_config *cfg = dev->config;
+	struct motor_data *d = dev->data;
+	struct foc_harm h[FOC_SEQ_MECH_MAX];
+	bool any = false;
+	float p0;
+	int ret = 0;
+
+	if (!(sweep > 0.0f && sweep <= FOC_2PI_F && speed > 0.0f && speed <= 3.2f)) {
+		return -EINVAL;
+	}
+	for (unsigned int k = 0; k < FOC_SEQ_MECH_MAX; k++) {
+		h[k] = cfg->seq.detent_m[k];
+		any = any || h[k].n != 0U;
+	}
+	k_mutex_lock(&d->lock, K_FOREVER);
+	if (!foc_seq_has_position(&d->seq)) {
+		ret = -ENOTSUP;
+	} else if (!any) {
+		ret = -ENODATA;
+	} else if (d->seq.run == 0U || d->seq.state != FOC_STATE_RUN) {
+		ret = -EAGAIN;
+	}
+	p0 = d->seq.pos;
+	k_mutex_unlock(&d->lock);
+	if (ret != 0) {
+		return ret;
+	}
+
+	/* Start a little behind, so the sweep begins at constant speed. */
+	int t_ms = (int)(1000.0f * sweep / speed);
+	float back = 3.0f * (FOC_PI_F / 180.0f);
+
+	(void)motor_set_position(dev, p0 - back, speed);
+	k_msleep((int)(1000.0f * back / speed) + 300);
+	k_mutex_lock(&d->lock, K_FOREVER);
+	foc_seq_mech_align_start(&d->seq, h);
+	k_mutex_unlock(&d->lock);
+	(void)motor_set_speed(dev, speed);
+	k_msleep(t_ms);
+	(void)motor_set_speed(dev, -speed);
+	k_msleep(t_ms + 300);
+	k_mutex_lock(&d->lock, K_FOREVER);
+	ret = foc_seq_mech_align_stop(&d->seq, corr);
+	k_mutex_unlock(&d->lock);
+	/* Back to the start (from back + 0.3 s of the sweep behind it). */
+	(void)motor_set_position(dev, p0, speed);
+	k_msleep((int)(1000.0f * back / speed) + 600);
+	return (ret >= 0) ? ret : -EIO;
+}
+
 int motor_get_status(const struct device *dev, struct motor_status *st)
 {
 	struct motor_data *d = dev->data;
@@ -771,6 +823,15 @@ static int motor_init(const struct device *dev)
 	 HARM_AT(n, detent_feedforward, 15, 16, 17, 1e-6f),                                        \
 	 HARM_AT(n, detent_feedforward, 18, 19, 20, 1e-6f),                                        \
 	 HARM_AT(n, detent_feedforward, 21, 22, 23, 1e-6f)}
+#define DETENT_FF_MECH(n)                                                                          \
+	{HARM_AT(n, detent_feedforward_mech, 0, 1, 2, 1e-6f),                                      \
+	 HARM_AT(n, detent_feedforward_mech, 3, 4, 5, 1e-6f),                                      \
+	 HARM_AT(n, detent_feedforward_mech, 6, 7, 8, 1e-6f),                                      \
+	 HARM_AT(n, detent_feedforward_mech, 9, 10, 11, 1e-6f),                                    \
+	 HARM_AT(n, detent_feedforward_mech, 12, 13, 14, 1e-6f),                                   \
+	 HARM_AT(n, detent_feedforward_mech, 15, 16, 17, 1e-6f),                                   \
+	 HARM_AT(n, detent_feedforward_mech, 18, 19, 20, 1e-6f),                                   \
+	 HARM_AT(n, detent_feedforward_mech, 21, 22, 23, 1e-6f)}
 
 #define RPM_ELEC(n, prop) (DT_INST_PROP(n, prop) * DT_INST_PROP(n, pole_pairs) * RPM)
 
@@ -825,6 +886,10 @@ static int motor_init(const struct device *dev)
 	BUILD_ASSERT(DT_INST_PROP_LEN_OR(n, detent_feedforward, 0) % 3 == 0 &&                     \
 			     DT_INST_PROP_LEN_OR(n, detent_feedforward, 0) <= 3 * FOC_HARM_MAX,    \
 		     "detent-feedforward: up to 8 <order a b> triplets");                          \
+	BUILD_ASSERT(DT_INST_PROP_LEN_OR(n, detent_feedforward_mech, 0) % 3 == 0 &&                \
+			     DT_INST_PROP_LEN_OR(n, detent_feedforward_mech, 0) <=                 \
+				     3 * FOC_SEQ_MECH_MAX,                                         \
+		     "detent-feedforward-mech: up to 8 <order a b> triplets");                     \
                                                                                                    \
 	K_KERNEL_STACK_DEFINE(motor_stack_##n, CONFIG_PMSM_MOTOR_THREAD_STACK_SIZE);               \
                                                                                                    \
@@ -888,6 +953,7 @@ static int motor_init(const struct device *dev)
 				.lag = DT_INST_PROP(n, speed_mode_lag_degrees) *                   \
 				       (FOC_PI_F / 180.0f),                                        \
 				.detent = DETENT_FF(n),                                            \
+				.detent_m = DETENT_FF_MECH(n),                                     \
 			},                                                                         \
 		.ex_bw_hz = DT_INST_PROP(n, excite_bandwidth_hz),                                  \
 		.stack = motor_stack_##n,                                                          \

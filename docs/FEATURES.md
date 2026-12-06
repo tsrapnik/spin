@@ -96,7 +96,8 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 ## Position control: beyond v3
 
 - **Low-speed residual on the bench**: with the HF angle map and the detent feedforward 1 / 5 / 30 rpm give
-  0.41 / 1.36 / 1.90° mech lag spread (was 1.97 / 3.07 / 3.41°; LOG.md, P4.4). The estimate floor is ≈ 0.4–0.5°;
+  0.41 / 1.36 / 1.90° mech lag spread (was 1.97 / 3.07 / 3.41°; LOG.md, P4.4); with the whole-turn refined and the
+  per-turn detent feedforward 0.41 / 0.70° at 1 / 5 rpm (2026-12-06; 30 rpm not re-measured). The estimate floor is ≈ 0.4–0.5°;
   the rest at 5–30 rpm is broadband loop error (periodic content ≈ 0.3°), most likely HF angle noise through the
   loop: see the next item
 - **Why the bench tolerates far less speed-loop gain than the sim** (LOG.md, P4.2 inertia): the sim stays stable up to
@@ -109,7 +110,8 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   oscillation and notch)
 - **Detent and HF angle correction commissioning in the device**: the values are DT properties now (LOG.md, P4.4),
   measured per unit on `samples/hfi_bench` with the encoder. Missing: identify on the device itself
-  (`motor_identify_detent()` / shell, the library fit `foc_seq_fit_*` is there), persistence (settings), and the
+  (`motor_identify_detent()` / shell, the library fits `foc_seq_fit_*` and `foc_seq_fit_*_mech` are there; the
+  per-turn terms are placed on the device already, `motor_align_detent()`), persistence (settings), and the
   HF map without an encoder (it is a motor property: per type, not per unit? check on a second FIT1036).
   Re-identify after mechanical changes. Mind the IP rules (PLAN/DESIGN, v3)
 - **Cross-saturation correction on the bench**: `hfi-cross-saturation-millidegrees-per-amp` (sim 9.25° el/A) is not
@@ -154,7 +156,8 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
     V_h table
 - **Detent feedforward for the v1 (align-if) path**: v3 feeds the 2- and 4-per-period detent forward in the position
   loop (HFI motors). The v1 speed loop and its 2·f_e speed ripple would profit too, indexed by the observer angle
-  above the handover speed; the slot cogging (264 per turn) needs a mechanical index (sensor)
+  above the handover speed; the per-turn lines (24, 48, …) need the mechanical frame, which v1 has no
+  sweep for
 - **Research (optional): self-calibration of the HFI angle error from the back-EMF angle** (v3: this error is
   ≈ 1.6° mech of the low-speed lag spread on the bench, the floor the position loop cannot remove). The HF saliency axis is
   not exactly on the magnet d axis: −5…+8° el against the encoder, repeatable per rotor position (LOG.md, Z1.2 HF

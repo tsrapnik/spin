@@ -587,6 +587,7 @@ def main():
         "<b>Blue button</b> (B1) → next demo",
         "The motor stops, <b>plays the demo's sound</b>, restarts: keep the rotor free for 0.3 s",
         "Green LED blinks the demo number",
+        "At power-up it turns 90° each way once (4 s) to place its cogging map: hands off",
         "<b>No position sensor</b>: angle and sound both come from the motor itself",
     ):
         para = Paragraph(line, bul, bulletText="•")

@@ -380,8 +380,19 @@ distance.
 **Detent feedforward** (core `foc_seq_set_detent()` and `foc_seq_fit_*`, DT `detent-feedforward`, bench
 `zs detent`): the detent torque is a function of the electrical angle, so the i_q the loop needs at constant slow
 speed, fitted against θ̂ (Fourier, mean of both directions), is fed forward, each order faded out with speed. On the
-FIT1036: 5.9 mNm at twice and 1.7 mNm at four times the electrical frequency. There is no 24-per-period slot cogging
+FIT1036: 6.8 mNm at twice and 2.8 mNm at four times the electrical frequency (identified at 5 rpm, refined at
+1 rpm over whole turns). There is no 24-per-period slot cogging
 worth taking out (≤ 1 mNm, LOG.md, P4.4).
+
+**Per-turn detent** (core `foc_seq_set_detent_mech()`, `foc_seq_fit_*_mech`, `foc_seq_mech_align_*`, DT
+`detent-feedforward-mech`, `motor_align_detent()` / `motor align`, bench `zs mech`): the rest of the detent repeats
+per mechanical turn, not per electrical period: on the FIT1036 the 24-slot line and its harmonics 48, 72, 96 (2.0–2.5
+mNm each) and the 23 / 25 sidebands of the magnet spread (0.6 / 1.4 mNm). A sensorless drive knows the mechanical
+angle only up to a whole electrical period, so the terms live in a frame tied to the electrical angle
+(θ_m·pp ≡ θ_e) and are placed once after power-up: a slow sweep (90° each way at 10 rpm) correlates the i_q the
+loop needs with the terms shifted by each of the pp candidates and takes the best. Until then they stay off (a wrong
+candidate adds cogging). After the electrical feedforward (refined over full turns) and these, the low-speed
+detent left is 0.2 mNm rss (from 8 mNm without any).
 
 **HF angle correction** (DT `hfi-angle-offset-millidegrees`, `hfi-angle-harmonics`,
 `hfi-cross-saturation-millidegrees-per-amp`): the HF axis is off the rotor by a repeatable function of the angle,
@@ -389,8 +400,8 @@ on the FIT1036 a 6th harmonic of 6° el (a saliency harmonic, the same at any in
 against an encoder, tabulated at init and subtracted before the PLL: the estimate spread drops from ≈ 1.5° to
 0.4–0.5° mech.
 
-**Limits.** At low speed the bench reaches 0.4° mech of lag spread at 1 rpm, 1.4–1.9° at 5–30 rpm (target was 1°):
-the estimate is 0.4–0.5° of it, the rest broadband loop error (HF angle noise), not detent. The speed loop gets audibly noisy
+**Limits.** At low speed the bench reaches 0.4° mech of lag spread at 1 rpm, 0.7° at 5 rpm, 1.9° at 30 rpm (target
+was 1°): the estimate is 0.4–0.5° of it, the rest broadband loop error (HF angle noise), not detent. The speed loop gets audibly noisy
 above ≈ 25 Hz on the bench while the sim allows ≈ 150 Hz. A slip of the estimate (e.g. a fast rotor stopped dead,
 fixed for the sim cases in v3) would move the position without notice. See docs/FEATURES.md, "Position control:
 beyond v3". The gains assume the right inertia (`inertia-nano-kg-m2`): the FIT1036's was 4× the first estimate.

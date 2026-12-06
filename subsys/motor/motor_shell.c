@@ -260,6 +260,48 @@ static int cmd_gains(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
+/* align [deg] [rpm] [device]: place the per-turn detent feedforward. */
+static int cmd_align(const struct shell *sh, size_t argc, char **argv)
+{
+	long v[2] = {90, 3};
+	const char *name = NULL;
+	size_t nv = 0U;
+
+	for (size_t i = 1; i < argc; i++) {
+		int err = 0;
+		long x = shell_strtol(argv[i], 10, &err);
+
+		if (err == 0 && nv < 2U) {
+			v[nv++] = x;
+		} else if (i == argc - 1U) {
+			name = argv[i];
+		} else {
+			shell_error(sh, "%s: not a number", argv[i]);
+			return -EINVAL;
+		}
+	}
+
+	const struct device *dev = get_motor(sh, name);
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+
+	float corr = 0.0f;
+	int ret = motor_align_detent(dev, (float)v[0] * DEG, (float)v[1] * RPM, &corr);
+
+	if (ret >= 0) {
+		shell_print(sh, "%s: per-turn detent placed, k %d, correlation %d %%", dev->name,
+			    ret, (int)(100.0f * corr));
+		return 0;
+	}
+	shell_error(sh,
+		    "%s: align failed (%d): running with a position loop, detent-feedforward-mech "
+		    "set, 0 < deg <= 360, 0 < rpm <= 30",
+		    dev->name, ret);
+	return ret;
+}
+
 static const char *state_name(enum foc_state s)
 {
 	switch (s) {
@@ -457,6 +499,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_motor,
 	SHELL_CMD_ARG(gains, NULL,
 		      "Loop bandwidths: gains <speed-hz> <position-hz> [device] (0 = 0.8 speed)",
 		      cmd_gains, 3, 1),
+	SHELL_CMD_ARG(align, NULL,
+		      "Place the per-turn detent feedforward: align [deg] [rpm] [device] (90, 3)",
+		      cmd_align, 1, 3),
 	SHELL_CMD_ARG(status, &dsub_motor_name,
 		      "Show state, speed, currents: status [device]", cmd_status, 1, 1),
 	IF_ENABLED(CONFIG_PMSM_MOTOR_TRACE, (

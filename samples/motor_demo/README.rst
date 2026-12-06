@@ -56,7 +56,10 @@ baud::
    pyocd flash -t stm32c542rct6 <build>/zephyr/zephyr.hex
 
 The motor starts at power-up (HF lock and polarity test, about 0.3 s, the
-rotor must be free), and again after each switch. After a fault the button restarts it. The setup is that of
+rotor must be free), and again after each switch. Once after power-up it
+turns 90° forward and back at 10 rpm (about 4.5 s, leave the knob alone) to
+place the per-turn detent feedforward (``motor_align_detent()``,
+``detent-feedforward-mech``); the console prints the result. After a fault the button restarts it. The setup is that of
 ``samples/motor_basic`` (24 V, 0.8 A, 1000 rpm), plus R17 on PC2
 (ADC1_IN10) as ``aux-adc-channels`` of the power stage.
 

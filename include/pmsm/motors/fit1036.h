@@ -88,9 +88,23 @@
 /**
  * \brief Detent feedforward of this FIT1036, <order a b> triplets in
  *        microamps (DT array cells): identified at 5 rpm with the HF map
- *        applied plus one refining pass (P4.4). 5.9 and 1.7 mNm.
+ *        applied, refined from the residual at 1 rpm over whole turns
+ *        (P4.4; three sessions within 0.7 mA). 6.8, 2.8, 0.3 and 0.3 mNm;
+ *        0.1..0.2 mNm left.
  */
-#define FIT1036_DETENT_FF_UA 2 (-21900) (-30400) 4 8600 6500
+#define FIT1036_DETENT_FF_UA 2 (-27200) (-32900) 4 15400 8600 8 (-800) 1700 12 1600 (-1500)
+/**
+ * \brief Detent feedforward per mechanical turn of this FIT1036, <order a b>
+ *        triplets in microamps (DT array cells): the 24-slot line and its
+ *        harmonics, the 25 and 23 sidebands of the magnet spread (P4.4,
+ *        samples/hfi_bench "zs mech", 3 rpm plus a 1 rpm refine, two
+ *        sessions within 0.2 mA). 0.2..2.5 mNm each, 0.04..0.12 mNm left.
+ *        In a frame tied to the electrical angle: placed after power-up by
+ *        motor_align_detent().
+ */
+#define FIT1036_DETENT_FF_MECH_UA                                                                  \
+	24 3700 15400 25 (-8200) (-3800) 23 1000 3900 48 (-500) 14600 72 (-7400) 13600 96 1600   \
+		(-10900) 46 1600 (-400) 26 900 (-1300)
 /* clang-format on */
 
 /**

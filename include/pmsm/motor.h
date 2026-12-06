@@ -191,6 +191,33 @@ int motor_set_torque(const struct device *dev, float torque);
 int motor_set_gains(const struct device *dev, float speed_hz, float position_hz);
 
 /**
+ * \brief Place the per-turn detent feedforward (detent-feedforward-mech)
+ *        in this power-up's frame.
+ *
+ * The per-turn terms are tied to the electrical angle, so after power-up
+ * they are off by a whole number of electrical periods and stay off until
+ * placed (foc_seq_mech_align_start()). This turns the rotor \p sweep
+ * forward and back at \p speed, correlates what it needs with the terms
+ * at each candidate and switches them on at the best one; then it moves
+ * back to the start and holds there (position mode). Kept across stops
+ * and starts. Blocks for about 2 \p sweep / \p speed + 1 s. FIT1036:
+ * 90 deg at 3 rpm (LOG.md P4.4).
+ *
+ * \param sweep Each way, mechanical rad (0, 2 pi].
+ * \param speed Mechanical rad/s, (0, 3.2] (30 rpm): slow, below the fade
+ *        of the terms.
+ * \param corr NULL or the normalised correlation of the pick (1: all of
+ *        the residual is the terms).
+ * \retval >=0 The k picked (electrical periods).
+ * \retval -EINVAL Bad \p sweep or \p speed.
+ * \retval -ENOTSUP No position loop (zero-speed = "align-if").
+ * \retval -ENODATA No detent-feedforward-mech.
+ * \retval -EAGAIN Not running, or in FAULT.
+ * \retval -EIO No samples (the loop did not run in position or speed mode).
+ */
+int motor_align_detent(const struct device *dev, float sweep, float speed, float *corr);
+
+/**
  * \brief Change the low-pass on the position loop's speed feedback
  *        (position-speed-filter-hz) at any time, for tuning.
  *
