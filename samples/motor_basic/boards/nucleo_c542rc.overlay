@@ -91,12 +91,20 @@
 		 * targets in the sim.
 		 */
 		hfi-voltage-millivolts = <4500>;
-		speed-bandwidth-hz = <25>;
 		position-speed-filter-hz = <70>;
 		/*
 		 * Speed observer for haptics (motor_status.observer_speed, the knob's
-		 * damping): at its wall 802 -> 14 mA i_q p-p (LOG.md, knob wall: speed observer).
+		 * damping): at its wall 802 -> 14 mA i_q p-p (LOG.md, knob wall: speed
+		 * observer). The speed loop on it (poles at 60 Hz while it runs) at
+		 * 28 Hz (position 22 Hz, 0.8 of it), against 25 Hz on the 70 Hz
+		 * filtered difference: position demo hold i_q p-p median 13.0-13.6
+		 * vs 13.8-14.0 mA, lag spread at 5 rpm 1.3 vs 1.4 deg, steps as
+		 * fast. 25 Hz on it is quieter still (11.1-12.4 mA) but lags 10-15 %
+		 * more; 30 Hz lags less but is noisier than the difference (LOG.md,
+		 * speed loop on the observer).
 		 */
 		speed-observer-hz = <15>;
+		speed-loop-observer-hz = <60>;
+		speed-bandwidth-hz = <28>;
 	};
 };

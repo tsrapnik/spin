@@ -520,6 +520,24 @@ int motor_set_observer(const struct device *dev, float hz)
 	return ret;
 }
 
+int motor_set_observer_loop(const struct device *dev, float hz)
+{
+	struct motor_data *d = dev->data;
+	int ret = 0;
+
+	if (!(hz >= 0.0f && hz <= FLT_MAX)) {
+		return -EINVAL;
+	}
+	k_mutex_lock(&d->lock, K_FOREVER);
+	if (!foc_seq_has_position(&d->seq)) {
+		ret = -ENOTSUP;
+	} else {
+		foc_seq_set_observer_feedback(&d->seq, hz);
+	}
+	k_mutex_unlock(&d->lock);
+	return ret;
+}
+
 int motor_set_gains(const struct device *dev, float speed_hz, float position_hz)
 {
 	struct motor_data *d = dev->data;
@@ -970,6 +988,7 @@ static int motor_init(const struct device *dev)
 				.bw_pos_hz = POS_BW_HZ(n),                                         \
 				.bw_wfb_hz = DT_INST_PROP(n, position_speed_filter_hz),            \
 				.bw_obs_hz = DT_INST_PROP(n, speed_observer_hz),                   \
+				.bw_obs_loop_hz = DT_INST_PROP(n, speed_loop_observer_hz),         \
 				.lag = DT_INST_PROP(n, speed_mode_lag_degrees) *                   \
 				       (FOC_PI_F / 180.0f),                                        \
 				.detent = DETENT_FF(n),                                            \

@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Speed observer (rotor model with disturbance, three poles) for haptics and as the speed/position loops'
+  feedback: `speed-observer-hz`, `speed-loop-observer-hz`, `motor_set_observer()`, `motor_set_observer_loop()`,
+  `motor_status.observer_speed`, shell `motor observer <hz> <loop-hz>`; core `foc_seq_set_observer()`,
+  `foc_seq_set_observer_feedback()`. The FIT1036 bench board uses 15 / 60 Hz with speed 28 Hz.
 - Excitation with the motor stopped: `motor_excite_start()`/`motor_excite_stop()` (`CONFIG_PMSM_MOTOR_EXCITE`) run a
   separate d-current loop (`excite-bandwidth-hz`) from a per-cycle application callback, with the rotor still only;
   excitation state in `motor_status` and `motor status`; `motor_cycle_period()`. `samples/motor_basic`: arcade-style

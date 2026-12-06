@@ -398,8 +398,10 @@ detent left is 0.2 mNm rss (from 8 mNm without any).
 of the rotor, J dω/dt = K_t (i_q − i_det + d), driven by the current it is given and corrected by the estimated
 angle, with a disturbance d for the hand and friction (three poles, exact discrete placement). Its speed is quiet and
 shows the drive's own torque without lag. Haptics damp on it: the knob demo's wall went from a buzzing 800 mA to
-14 mA i_q p-p (15 Hz). The position loop keeps the low-passed angle difference: on the observer it was quieter but
-slower to settle with the present gains (LOG.md, knob wall: speed observer).
+14 mA i_q p-p (15 Hz). The speed and position loops can run on it too, with their own, faster poles
+(`speed-loop-observer-hz`, `motor_set_observer_loop()`, shell `motor observer <hz> <loop-hz>`; 0 = the low-passed
+angle difference). FIT1036 bench: 60 Hz with speed 28 Hz, position hold i_q 5–20 % below the 70 Hz filter at
+25 Hz with the same lag and steps (LOG.md, speed loop on the observer).
 
 **HF angle correction** (DT `hfi-angle-offset-millidegrees`, `hfi-angle-harmonics`,
 `hfi-cross-saturation-millidegrees-per-amp`): the HF axis is off the rotor by a repeatable function of the angle,
@@ -496,6 +498,7 @@ With `zero-speed = "hfi"` (`handover-speed-rpm`, `align-time-ms`, `start-acceler
 | `polarity-window-ms`, `polarity-ramp-ms` | 5, 3 | Rotor moves during the test: shorter |
 | `position-bandwidth-hz` | 0 = 0.8 × speed-bandwidth-hz | At most speed-bandwidth-hz (build check) |
 | `position-speed-filter-hz` | 0 (off) | Hiss at hold: 3–4 × speed-bandwidth-hz (FIT1036 70). Try at run time: `motor filter <hz>`, `motor gains <speed> <pos>` |
+| `speed-observer-hz`, `speed-loop-observer-hz` | 0, 0 (off) | Haptics damping (FIT1036 15); speed/position loops on the observer instead of the filter (FIT1036 60, with speed 28) |
 | `speed-mode-lag-degrees` | 30 | How far a stalled rotor may fall behind in speed mode before the reference is dragged (no catch-up) |
 
 Build-time checks (`BUILD_ASSERT`) reject missing or round inductances, a voltage above vbus-min / 4 and blend speeds

@@ -275,6 +275,20 @@ ZTEST(motor_position, test_observer)
 	w = observer_mean(200);
 	zassert_within(w, 5.0, 0.3, "moving %f", w);
 	zassert_ok(motor_set_observer(motor, 0.0f));
+
+	/* The speed loop on it: a move lands as on the difference. */
+	zassert_equal(motor_set_observer_loop(motor, -1.0f), -EINVAL);
+	zassert_equal(motor_set_observer_loop(motor, NAN), -EINVAL);
+	zassert_ok(motor_set_observer_loop(motor, 60.0f));
+	zassert_ok(motor_set_gains(motor, 35.0f, 28.0f));
+	zassert_ok(motor_set_position(motor, 1.0f, 0.0f));
+	k_msleep(400);
+	zassert_within((double)status().position, 1.0, 1.0 * DEG, "%f", (double)status().position);
+	zassert_ok(run("motor observer 15 60"), "%s", out);
+	zassert_not_ok(run("motor observer 15"));
+	zassert_not_ok(run("motor observer -1 0"));
+	zassert_ok(run("motor observer 0 0"), "%s", out);
+	zassert_ok(motor_set_gains(motor, 25.0f, 0.0f));
 }
 
 /* Per-turn detent alignment: refusals, then a sweep that ends back where it began. */
@@ -314,6 +328,9 @@ ZTEST(motor_position, test_not_supported)
 {
 	zassert_equal(motor_align_detent(motor, 0.5f, 1.0f, NULL), -ENOTSUP);
 	zassert_equal(motor_set_observer(motor, 15.0f), -ENOTSUP);
+	zassert_equal(motor_set_observer_loop(motor, 60.0f), -ENOTSUP);
+	zassert_not_ok(run("motor observer 15 60"));
+	zassert_not_null(strstr(out, "no position loop"), "%s", out);
 	zassert_equal(motor_set_position(motor, 1.0f, 0.0f), -ENOTSUP);
 	zassert_equal(motor_set_torque(motor, 0.0f), -ENOTSUP);
 	zassert_equal(motor_set_speed_filter(motor, 70.0f), -ENOTSUP);

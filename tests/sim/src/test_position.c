@@ -751,6 +751,72 @@ ZTEST(sim_position, test_observer_wall)
 	zassert_true(sd30 < 0.7 * sd0, "1 ms %f, observer %f", sd0, sd30);
 }
 
+/*
+ * A 30 deg step at full speed: time until within 1 deg for good (s), the
+ * overshoot (deg) and the hold i_q sd after it (A), with the speed loop at
+ * bw_speed / bw_pos Hz on the low-passed difference or on the observer.
+ */
+struct step_res {
+	double t_in, over, end, iq_sd;
+};
+
+static struct step_res obs_step(float bw_speed, float bw_pos, float obs_hz, bool fb)
+{
+	struct pos_sim ps;
+	struct step_res r = {0};
+	const double x = 30.0 * DEG;
+	double s1 = 0.0, s2 = 0.0;
+	unsigned int n = 0U;
+
+	init(&ps);
+	foc_seq_set_gains(&ps.d.s, bw_speed, bw_pos);
+	foc_seq_set_observer(&ps.d.s, obs_hz);
+	foc_seq_set_observer_feedback(&ps.d.s, fb ? obs_hz : 0.0f);
+	run_for(&ps, 0.3);
+
+	double x0 = where(&ps);
+
+	zassert_true(foc_seq_set_position(&ps.d.s, (float)(x0 + x), 0.0f));
+	for (unsigned int k = 0; k < (unsigned int)(1.0 / ps.d.p.ts); k++) {
+		cycle(&ps);
+
+		double e = where(&ps) - x0 - x;
+
+		r.over = fmax(r.over, e);
+		if (fabs(e) > 1.0 * DEG) {
+			r.t_in = (k + 1) * ps.d.p.ts;
+		}
+		if (k * ps.d.p.ts > 0.5 && ps.d.k % ps.d.div == 0U) {
+			double iq = (double)ps.d.s.cmd.i_ref.q;
+
+			s1 += iq;
+			s2 += iq * iq;
+			n++;
+		}
+	}
+	r.end = where(&ps) - x0 - x;
+	r.iq_sd = sqrt(fmax(s2 / n - (s1 / n) * (s1 / n), 0.0));
+	return r;
+}
+
+ZTEST(sim_position, test_observer_step)
+{
+	const struct {
+		float sp, po, obs;
+		bool fb;
+	} c[] = {{25, 20, 0, false}, {25, 20, 15, true}, {25, 20, 25, true}, {25, 20, 40, true},
+		 {40, 30, 25, true}, {40, 30, 40, true}, {60, 40, 40, true}, {60, 40, 60, true}};
+
+	for (size_t k = 0; k < ARRAY_SIZE(c); k++) {
+		struct step_res r = obs_step(c[k].sp, c[k].po, c[k].obs, c[k].fb);
+
+		printf("step 30 deg, speed %2.0f / pos %2.0f Hz, observer %2.0f Hz%s: within 1 deg "
+		       "after %3.0f ms, overshoot %.2f, end %+.2f deg; hold i_q sd %.1f mA\n",
+		       (double)c[k].sp, (double)c[k].po, (double)c[k].obs, c[k].fb ? " fb" : "   ",
+		       r.t_in * 1e3, r.over / DEG, r.end / DEG, r.iq_sd * 1e3);
+	}
+}
+
 /* The feedforward fades per order with speed: nothing of n 24 at 300 rpm. */
 ZTEST(sim_position, test_detent_fades_with_speed)
 {

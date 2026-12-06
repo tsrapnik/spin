@@ -1986,8 +1986,44 @@ so harsher than a real hand), new bench commands `demo damp <%>` and `demo obs <
   50 / 80 Hz → 11.8 / 14.1 / 20–21 / 35 / 56 / 58 mA p-p (from 802), rotor sd 0.013–0.03° (from 0.69); 120 mNm:
   11.5 mA. Detent slope 29 → 5.6 mA. 15 Hz chosen: lower tracks the hand's push later. Flicked to the next detent
   (60 mNm for 150 ms): overshoot 9–11° → 3.2–3.5° (the damping now acts in time), resting noise unchanged.
-- Speed loop on the observer (`foc_seq_set_observer_feedback()`, hfi_bench `zs obs <Hz> fb`, `zs noise <s>`): hold
-  i_q p-p in 10 ms 57–68 → 14 / 20 / 24 mA at 15 / 25 / 40 Hz, but a 30° step settles in 0.36–0.5 s instead of
-  56–70 ms with these gains: not adopted (off by default). With the quieter feedback a higher speed bandwidth may
-  now fit: FEATURES.md.
+- Speed loop on the observer: first try with the PI on the haptics gains (15–40 Hz), slow steps (0.36–0.5 s);
+  see "Speed loop on the observer" below for the separate gain set that fixed it.
 - Sim `test_observer_wall` (the wall in torque mode): i_q sd 23.4 → 11.8 mA with the observer at 30 Hz.
+
+#### Zero-friction table re-measured (2026-12-06)
+
+After the whole-turn refinement and per-turn detent feedforward the zero-friction demo slowed near the top speed
+again. Speed-mode means of both directions, 10–945 rpm (23 points, `fric_rpm`/`fric_nm` in motor_demo): the curve
+below 800 rpm moved by < 0.3 mNm, but there is a narrow bump of **+1.8 mNm at 860 rpm** (±15 rpm, four repeats),
+now mapped point by point. ≈ 870 rpm is the voltage-limited ceiling at 12 V. Kicks hold at 265, 443, 486, 474, 801,
+825, 865 and −771/−833 rpm with residual within ±0.25 mNm; 4 mNm kicks do not break the rotor away (static
+friction), an opposing kick stops it.
+
+#### Speed loop on the observer (2026-12-06)
+
+The PI on the haptics observer (15 Hz poles) was quiet but slow (above). Now a second gain set for while the speed or
+position loop runs: core `foc_seq_cfg.bw_obs_loop_hz`, `foc_seq_set_observer_feedback(s, hz)` (0 = off, the PI on the
+angle difference as before), DT `speed-loop-observer-hz`, `motor_set_observer_loop()`, shell
+`motor observer <hz> <loop-hz>`. Torque mode (the haptics) keeps `speed-observer-hz`. hfi_bench: `zs obs <hz> [loop
+hz]`, `zs filter [hz]`, `zs gains` now applies live, `zs noise <s>`.
+
+- **Baseline mistake**: hfi_bench ran the speed PI on the *unfiltered* difference, while the board uses the 70 Hz
+  low-pass (`position-speed-filter-hz`). The first comparisons ("hold i_q 2–2.6× lower, sd median 16 → 9 mA,
+  35 Hz fits") were against that and do not hold. hfi_bench now has `bw_wfb_hz = 70` by default; all numbers below are
+  against the filtered difference. The paired position-demo test exposed it: no improvement where the bench promised
+  2×.
+- hfi_bench, six rest positions, hold i_q p-p in 10 ms (speed / position / loop observer Hz): 25/20/0 10.7–18.1
+  (77 at one start), 30/24/0 13.3–23.7 (+25 %), 30/24/60 10.9–19.3 (±5 % of the baseline). The 251° oscillation
+  is gone with the filter either way.
+- Lag spread at 1 / 5 / 30 rpm (deg mech, 2–4 runs): 25/20/0 0.47–0.55 / 1.31–1.46 / 1.74–1.90; 25/20/60
+  0.55–0.62 / 1.49–1.69 / 2.15–2.33; 28/22/60 0.50–0.54 / 1.29–1.34 / 1.82–1.89; 30/24/0 0.46–0.52 / 0.87–0.98 /
+  1.91–1.94; 30/24/60 0.42–0.54 / 1.02–1.15 / 1.68–1.77. 40 Hz loop poles lag more (2.0 at 5 rpm).
+- Steps 28/22/60: 30° in 57 ms, 90° in 98–100 ms, overshoot 0.4–0.7°, as the baseline.
+- **Position demo** (motor_demo app 2, the product case; `demo log` i_q p-p in 10 ms, median of five pot positions,
+  three paired runs in changing order): 25/20/0 13.8–14.7 mA, 25/20/60 11.1–12.4, 28/22/60 12.9–13.6, 30/24/60
+  14.4–16.4, 30/24/0 19.6. The demo does not rank like hfi_bench at 30 Hz.
+- Chosen for the bench board: **28/22/60**: quieter than the baseline in the demo, the same lag and steps. 25/20/60
+  is quieter still (−18 %) but lags 10–15 % more; 30/24/60 lags less (5 rpm 1.4 → 1.1°) but hisses more in the
+  demo. Knob (torque mode, 15 Hz observer) unchanged: wall 6.4 mA p-p.
+- Sim `test_observer_step` (both settings) passes; `test_hold_noise` compares filter on/off and does not apply to
+  the loop on the observer.

@@ -50,6 +50,7 @@ void foc_seq_init(struct foc_seq *s, const struct foc_seq_cfg *cfg)
 	foc_seq_set_detent_mech(s, cfg->detent_m);
 	foc_seq_set_speed_filter(s, cfg->bw_wfb_hz);
 	foc_seq_set_observer(s, cfg->bw_obs_hz);
+	foc_seq_set_observer_feedback(s, cfg->bw_obs_loop_hz);
 }
 
 void foc_seq_set_speed_filter(struct foc_seq *s, float hz)
@@ -60,14 +61,15 @@ void foc_seq_set_speed_filter(struct foc_seq *s, float hz)
 	s->a_wfb = (a > 0.0f && a <= 1.0f) ? a : 1.0f;
 }
 
-void foc_seq_set_observer(struct foc_seq *s, float hz)
+/*
+ * Observer gains for all three poles at hz into g; false (g zero): off.
+ * Exact discrete pole placement, all three at p = exp(-w ts), for the
+ * model predicted over the step and corrected by the position error:
+ * g1 = 1 - p^3, g2 = 3 (1 - p)^2 (1 + p) / (2 ts), g3 = k (1 - p)^3 / ts^2
+ * with k = J / K_t (sympy; docs/LOG.md, knob wall: speed observer).
+ */
+static bool obs_gains(const struct foc_seq *s, float hz, float *g)
 {
-	/*
-	 * Exact discrete pole placement, all three at p = exp(-w ts), for the
-	 * model predicted over the step and corrected by the position error:
-	 * g1 = 1 - p^3, g2 = 3 (1 - p)^2 (1 + p) / (2 ts), g3 = k (1 - p)^3 / ts^2
-	 * with k = J / K_t (sympy; docs/LOG.md, knob wall: speed observer).
-	 */
 	float ts = s->ts;
 	float w = FOC_2PI_F * nonneg(hz);
 	bool on = s->k_ff > 0.0f && ts > 0.0f && w > 0.0f && w * ts <= 0.2f * FOC_2PI_F;
@@ -81,18 +83,20 @@ void foc_seq_set_observer(struct foc_seq *s, float hz)
 	/* Underflow (tiny ts or hz) or overflow: off. */
 	on = on && g0 > 0.0f && g0 <= 1.0f && g1 > 0.0f && g1 <= FLT_MAX && g2 > 0.0f &&
 	     g2 <= FLT_MAX;
-	s->obs_g[0] = on ? g0 : 0.0f;
-	s->obs_g[1] = on ? g1 : 0.0f;
-	s->obs_g[2] = on ? g2 : 0.0f;
-	if (!on) {
-		s->obs_e = 0.0f;
-		s->d_obs = 0.0f;
-	}
+	g[0] = on ? g0 : 0.0f;
+	g[1] = on ? g1 : 0.0f;
+	g[2] = on ? g2 : 0.0f;
+	return on;
 }
 
-void foc_seq_set_observer_feedback(struct foc_seq *s, bool on)
+void foc_seq_set_observer(struct foc_seq *s, float hz)
 {
-	s->obs_fb = on ? 1U : 0U;
+	(void)obs_gains(s, hz, s->obs_g);
+}
+
+void foc_seq_set_observer_feedback(struct foc_seq *s, float hz)
+{
+	s->obs_fb = obs_gains(s, hz, s->obs_gl) ? 1U : 0U;
 }
 
 /*
@@ -103,9 +107,14 @@ void foc_seq_set_observer_feedback(struct foc_seq *s, bool on)
 static void observe(struct foc_seq *s)
 {
 	float ts = s->ts;
+	/* The speed loop's gains while it runs on the observer, else the haptic ones. */
+	const float *g = (s->obs_fb != 0U && s->mode != FOC_SEQ_CURRENT) ? s->obs_gl : s->obs_g;
 
-	if (s->obs_g[0] <= 0.0f) {
+	if (g[0] <= 0.0f) {
+		/* Off: start again from the measured speed when switched on. */
 		s->w_obs = s->w_fb;
+		s->obs_e = 0.0f;
+		s->d_obs = 0.0f;
 		return;
 	}
 	float acc = (s->i_acc + s->d_obs) / s->k_ff;
@@ -115,9 +124,9 @@ static void observe(struct foc_seq *s)
 
 	float e = -s->obs_e;
 
-	s->obs_e = foc_sanitizef(s->obs_e + s->obs_g[0] * e, FOC_SEQ_POS_MAX);
-	s->w_obs = foc_sanitizef(s->w_obs + s->obs_g[1] * e, 2.0f * s->w_max);
-	s->d_obs = foc_sanitizef(s->d_obs + s->obs_g[2] * e, 4.0f * s->i_max);
+	s->obs_e = foc_sanitizef(s->obs_e + g[0] * e, FOC_SEQ_POS_MAX);
+	s->w_obs = foc_sanitizef(s->w_obs + g[1] * e, 2.0f * s->w_max);
+	s->d_obs = foc_sanitizef(s->d_obs + g[2] * e, 4.0f * s->i_max);
 }
 
 void foc_seq_set_gains(struct foc_seq *s, float bw_speed_hz, float bw_pos_hz)

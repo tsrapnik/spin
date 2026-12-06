@@ -83,6 +83,8 @@ static struct foc_seq_cfg seq_cfg = {
 	.t_pol_meas = 0.005f,
 	.bw_pos_hz = 20.0f,
 	.lag = 30.0f * (FOC_PI_F / 180.0f),
+	/* As the board (motor_basic nucleo overlay): speed feedback low-passed at 70 Hz. */
+	.bw_wfb_hz = 70.0f,
 };
 
 /* Single-writer double buffers, as in subsys/motor/motor.c. */
@@ -96,8 +98,6 @@ static bool pwm_on;
 static atomic_t active;
 
 /* Mechanical-order detent (zs mech), in the frame it was identified in. */
-/* zs obs: the speed loop on the observer (kept for later starts). */
-static bool obs_fb_on;
 static struct foc_harm mech_h[FOC_HARM_MAX]; /* first FOC_SEQ_MECH_MAX used */
 static K_MUTEX_DEFINE(lock);                 /* seq and the API. */
 /* Torque test (zs inertia): the thread sends i_q = tq_ma instead of the sequencer's. */
@@ -233,7 +233,6 @@ int zs_start(float rpm)
 	foc_seq_init(&seq, &seq_cfg);
 	/* A new frame: the terms are in the old one until "zs mech align". */
 	foc_seq_set_detent_mech(&seq, mech_h);
-	foc_seq_set_observer_feedback(&seq, obs_fb_on);
 	cmd_publish(&seq.cmd);
 	st = (struct foc_status){.state = FOC_STATE_STOP};
 	st_b[0] = st;
@@ -1717,6 +1716,25 @@ static int cmd_mech(const struct shell *sh, size_t argc, char **argv)
 		shell_print(sh, "zs mech align: k %d, correlation %.2f", k, (double)corr);
 		return (k >= 0) ? 0 : -EIO;
 	}
+	if (strcmp(argv[1], "set") == 0) {
+		/* set <n a b (uA)>...: e.g. FIT1036_DETENT_FF_MECH_UA, in the present frame. */
+		if ((argc - 2U) % 3U != 0U || (argc - 2U) / 3U > 5U) {
+			shell_error(sh, "set <n a b (uA)>..., up to 5 (shell arguments)");
+			return -EINVAL;
+		}
+		memset(mech_h, 0, sizeof(mech_h));
+		for (size_t k = 0; 2U + 3U * k < argc; k++) {
+			mech_h[k] = (struct foc_harm){
+				.n = (unsigned int)strtoul(argv[2U + 3U * k], NULL, 10),
+				.a = 1e-6f * strtof(argv[3U + 3U * k], NULL),
+				.b = 1e-6f * strtof(argv[4U + 3U * k], NULL)};
+		}
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_set_detent_mech(&seq, mech_h);
+		k_mutex_unlock(&lock);
+		print_harm(sh, "mech", mech_h);
+		return 0;
+	}
 	if (strcmp(argv[1], "show") == 0 || strcmp(argv[1], "off") == 0) {
 		if (strcmp(argv[1], "off") == 0) {
 			memset(mech_h, 0, sizeof(mech_h));
@@ -1801,19 +1819,32 @@ static int cmd_scan(const struct shell *sh, size_t argc, char **argv)
  * zs cross [mdeg/A]: HF angle correction for cross-saturation (the HF axis
  * leads by k i_q), for the next start.
  */
-/* zs obs [hz [fb]]: speed observer now and for later starts; "fb": the speed loop on it. */
+/* zs obs [hz [loop hz]]: speed observer (torque mode) and the speed loop on it, now and later. */
 static int cmd_obs(const struct shell *sh, size_t argc, char **argv)
 {
 	if (argc > 1) {
 		seq_cfg.bw_obs_hz = strtof(argv[1], NULL);
-		obs_fb_on = argc > 2 && strcmp(argv[2], "fb") == 0;
+		seq_cfg.bw_obs_loop_hz = (argc > 2) ? strtof(argv[2], NULL) : 0.0f;
 		k_mutex_lock(&lock, K_FOREVER);
 		foc_seq_set_observer(&seq, seq_cfg.bw_obs_hz);
-		foc_seq_set_observer_feedback(&seq, obs_fb_on);
+		foc_seq_set_observer_feedback(&seq, seq_cfg.bw_obs_loop_hz);
 		k_mutex_unlock(&lock);
 	}
-	shell_print(sh, "speed observer %.0f Hz%s", (double)seq_cfg.bw_obs_hz,
-		    obs_fb_on ? ", speed loop on it" : "");
+	shell_print(sh, "speed observer %.0f Hz, speed loop on it at %.0f Hz (0: off)",
+		    (double)seq_cfg.bw_obs_hz, (double)seq_cfg.bw_obs_loop_hz);
+	return 0;
+}
+
+/* zs filter [hz]: the speed-feedback low-pass, now and later (0: off). */
+static int cmd_filter(const struct shell *sh, size_t argc, char **argv)
+{
+	if (argc > 1) {
+		seq_cfg.bw_wfb_hz = strtof(argv[1], NULL);
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_set_speed_filter(&seq, seq_cfg.bw_wfb_hz);
+		k_mutex_unlock(&lock);
+	}
+	shell_print(sh, "speed feedback low-pass %.0f Hz (0: off)", (double)seq_cfg.bw_wfb_hz);
 	return 0;
 }
 
@@ -1825,6 +1856,7 @@ static int cmd_noise(const struct shell *sh, size_t argc, char **argv)
 	float secs = strtof(argv[1], NULL);
 	int n = (int)(secs * 1000.0f);
 	float s1 = 0.0f, s2 = 0.0f, pp = 0.0f, lo = 0.0f, hi = 0.0f;
+	float m1 = 0.0f, m2 = 0.0f, mpp = 0.0f, mlo = 0.0f, mhi = 0.0f;
 	int nw = 0;
 	struct zs_status zs;
 
@@ -1842,8 +1874,14 @@ static int cmd_noise(const struct shell *sh, size_t argc, char **argv)
 		s2 += i * i;
 		lo = (k % 10 == 0) ? i : fminf(lo, i);
 		hi = (k % 10 == 0) ? i : fmaxf(hi, i);
+		/* The measured current too (the current loop's own noise in it). */
+		m1 += zs.i.q;
+		m2 += zs.i.q * zs.i.q;
+		mlo = (k % 10 == 0) ? zs.i.q : fminf(mlo, zs.i.q);
+		mhi = (k % 10 == 0) ? zs.i.q : fmaxf(mhi, zs.i.q);
 		if (k % 10 == 9) {
 			pp += hi - lo;
+			mpp += mhi - mlo;
 			nw++;
 		}
 	}
@@ -1852,9 +1890,13 @@ static int cmd_noise(const struct shell *sh, size_t argc, char **argv)
 
 	shell_print(
 		sh,
-		"zs noise: i_q (without detent ff) mean %.1f mA, sd %.2f mA, p-p in 10 ms %.1f mA",
+		"zs noise: i_q command (without detent ff) mean %.1f mA, sd %.2f mA, p-p in 10 ms "
+		"%.1f mA; measured sd %.2f mA, p-p in 10 ms %.1f mA",
 		(double)(m * 1e3f), (double)(sqrtf(fmaxf(s2 / (float)n - m * m, 0.0f)) * 1e3f),
-		(double)(pp / (float)MAX(nw, 1) * 1e3f));
+		(double)(pp / (float)MAX(nw, 1) * 1e3f),
+		(double)(sqrtf(fmaxf(m2 / (float)n - (m1 / (float)n) * (m1 / (float)n), 0.0f)) *
+			 1e3f),
+		(double)(mpp / (float)MAX(nw, 1) * 1e3f));
 	return 0;
 }
 
@@ -1883,6 +1925,14 @@ static int cmd_gains(const struct shell *sh, size_t argc, char **argv)
 	if (argc > 3) {
 		seq_cfg.j = strtof(argv[3], NULL) * 1e-9f;
 	}
+	if (argc > 1 && argc < 4) {
+		/* Now too (the inertia only at the next start). */
+		k_mutex_lock(&lock, K_FOREVER);
+		foc_seq_set_gains(&seq, seq_cfg.bw_speed_hz,
+				  (seq_cfg.bw_pos_hz > 0.0f) ? seq_cfg.bw_pos_hz
+							     : 0.8f * seq_cfg.bw_speed_hz);
+		k_mutex_unlock(&lock);
+	}
 	shell_print(sh, "speed %.1f Hz, position %.1f Hz%s, J %.3e kg m^2 (next start)",
 		    (double)seq_cfg.bw_speed_hz, (double)seq_cfg.bw_pos_hz,
 		    seq_cfg.bw_pos_hz > 0.0f ? "" : " (off: v2 speed loop)", (double)seq_cfg.j);
@@ -1907,8 +1957,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 	SHELL_CMD_ARG(scan, NULL, "Residual i_q per turn: scan <rpm> <s> <orders per turn...>",
 		      cmd_scan, 4, 7),
 	SHELL_CMD_ARG(mech, NULL,
-		      "Detent per mech turn: mech <rpm> <turns> [refine] [orders] | align [deg] [rpm] | off | show",
-		      cmd_mech, 2, 10),
+		      "Detent per mech turn: mech <rpm> <turns> [refine] [orders] | align [deg] [rpm] | set <n a b (uA)>... | off | show",
+		      cmd_mech, 2, 16),
 	SHELL_CMD_ARG(cogmap, NULL,
 		      "Static detent map: cogmap <points/period> [periods] [settle ms] | apply [n] | show",
 		      cmd_cogmap, 2, 2),
@@ -1918,8 +1968,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(zs_cmds,
 		      cmd_errmap, 3, 0),
 	SHELL_CMD_ARG(hfimap, NULL, "HF angle correction: hfimap apply [orders] | set <off mdeg> [<n> <a> <b> (mdeg)]... | off | show",
 		      cmd_hfimap, 2, 13),
-	SHELL_CMD_ARG(obs, NULL, "Speed observer: obs [hz [fb]] (fb: speed loop on it)", cmd_obs, 1,
+	SHELL_CMD_ARG(obs, NULL, "Speed observer: obs [hz [loop hz]] (loop: the speed loop on it)", cmd_obs, 1,
 		      2),
+	SHELL_CMD_ARG(filter, NULL, "Speed-feedback low-pass: filter [hz] (0: off)", cmd_filter, 1,
+		      1),
 	SHELL_CMD_ARG(noise, NULL, "i_q noise: noise <s>", cmd_noise, 2, 0),
 	SHELL_CMD_ARG(cross, NULL, "HF cross-saturation correction: cross [mdeg/A]", cmd_cross, 1, 1),
 	SHELL_CMD_ARG(detent, NULL,

@@ -107,10 +107,9 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   2026-12-04 the speed feedback is low-passed (70 Hz) and the injection is 4.5 V, which cut the i_q noise at hold
   5× (LOG.md, hold hiss): retry higher speed bandwidths with them. Open: the 60–95 Hz hold oscillation seen with
   zero mean torque (frequency moves with the filter, so loop phase, not a fixed resonance; LOG.md, hold
-  oscillation and notch). New option (2026-12-06): the speed loop on the speed observer
-  (`foc_seq_set_observer_feedback()`, hfi_bench `zs obs <Hz> fb`): hold hiss 57–68 → 14 mA p-p, but with 25 / 20 Hz
-  a 30° step settles in 0.4–0.5 s instead of 60 ms. Retune the gains on it (higher speed bandwidth, the observer
-  between 15 and 40 Hz) against the step, snap-back and low-speed targets before making it the default
+  oscillation and notch). Since 2026-12-06 the bench board runs the speed loop on the
+  speed observer (60 Hz poles, speed 28 Hz; LOG.md, speed loop on the observer). 30 Hz lags less (5 rpm 1.4 →
+  1.1°) but hisses more in the position demo; hfi_bench and the demo disagree there, so the demo is the reference
 - **Detent and HF angle correction commissioning in the device**: the values are DT properties now (LOG.md, P4.4),
   measured per unit on `samples/hfi_bench` with the encoder. Missing: identify on the device itself
   (`motor_identify_detent()` / shell, the library fits `foc_seq_fit_*` and `foc_seq_fit_*_mech` are there; the

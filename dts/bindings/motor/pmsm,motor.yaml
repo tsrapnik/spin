@@ -204,6 +204,18 @@ properties:
       the drive's own torque at once: the damping signal for stiff haptic
       walls. Tune at run time with motor_set_observer().
 
+  speed-loop-observer-hz:
+    type: int
+    default: 0
+    description: |
+      zero-speed = "hfi" only: the speed PI of the position loop runs on the
+      speed observer instead of the low-passed angle difference, with the
+      observer's poles at this frequency in speed and position mode
+      (speed-observer-hz stays for torque mode); 0 (default) is off.
+      Quieter at hold, which leaves room for a higher speed-bandwidth-hz
+      (docs/LOG.md, speed loop on the observer). Tune at run time with
+      motor_set_observer_loop().
+
   speed-mode-lag-degrees:
     type: int
     default: 30

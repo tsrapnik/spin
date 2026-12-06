@@ -250,6 +250,19 @@ int motor_set_speed_filter(const struct device *dev, float hz);
 int motor_set_observer(const struct device *dev, float hz);
 
 /**
+ * \brief Run the speed loop on the observer (speed-loop-observer-hz) or
+ *        back on the angle difference, at any time, for tuning.
+ *
+ * \param hz The observer's poles while the speed loop runs on it, Hz; 0:
+ *        off (as motor_set_observer()).
+ *
+ * \retval 0 Accepted; kept until the next call or reset.
+ * \retval -EINVAL \p hz is negative or not finite.
+ * \retval -ENOTSUP No position loop (zero-speed = "align-if").
+ */
+int motor_set_observer_loop(const struct device *dev, float hz);
+
+/**
  * \brief Read a consistent snapshot, at most one motor-thread period old.
  *
  * \retval 0 Done.

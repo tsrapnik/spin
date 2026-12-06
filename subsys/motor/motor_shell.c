@@ -236,6 +236,34 @@ static int cmd_filter(const struct shell *sh, size_t argc, char **argv)
 	return ret;
 }
 
+/* observer <hz> <loop-hz> [device]: speed observer (torque mode) and the speed loop on it. */
+static int cmd_observer(const struct shell *sh, size_t argc, char **argv)
+{
+	float hz, loop;
+
+	if (parse_hz(sh, argv[1], 1000, &hz) != 0 || parse_hz(sh, argv[2], 1000, &loop) != 0) {
+		return -EINVAL;
+	}
+
+	const struct device *dev = get_motor(sh, argc > 3 ? argv[3] : NULL);
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+
+	int ret = motor_set_observer(dev, hz);
+
+	if (ret == 0) {
+		ret = motor_set_observer_loop(dev, loop);
+	}
+	if (ret == -ENOTSUP) {
+		shell_error(sh, "%s: no position loop (needs zero-speed = \"hfi\")", dev->name);
+	} else if (ret != 0) {
+		shell_error(sh, "%s: set observer failed (%d)", dev->name, ret);
+	}
+	return ret;
+}
+
 /* gains <speed-hz> <position-hz> [device]: loop bandwidths, position 0 = 0.8 * speed. */
 static int cmd_gains(const struct shell *sh, size_t argc, char **argv)
 {
@@ -496,6 +524,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_motor,
 		      "Move to a position: pos <deg> [rpm] [device]", cmd_pos, 2, 2),
 	SHELL_CMD_ARG(filter, NULL,
 		      "Speed-feedback low-pass: filter <hz> (0 = off) [device]", cmd_filter, 2, 1),
+	SHELL_CMD_ARG(observer, NULL,
+		      "Speed observer: observer <hz> <loop-hz> [device] (loop: the speed loop on "
+		      "it; 0 = off)",
+		      cmd_observer, 3, 1),
 	SHELL_CMD_ARG(gains, NULL,
 		      "Loop bandwidths: gains <speed-hz> <position-hz> [device] (0 = 0.8 speed)",
 		      cmd_gains, 3, 1),
