@@ -2024,6 +2024,51 @@ hz]`, `zs filter [hz]`, `zs gains` now applies live, `zs noise <s>`.
   14.4–16.4, 30/24/0 19.6. The demo does not rank like hfi_bench at 30 Hz.
 - Chosen for the bench board: **28/22/60**: quieter than the baseline in the demo, the same lag and steps. 25/20/60
   is quieter still (−18 %) but lags 10–15 % more; 30/24/60 lags less (5 rpm 1.4 → 1.1°) but hisses more in the
-  demo. Knob (torque mode, 15 Hz observer) unchanged: wall 6.4 mA p-p.
+  demo. Knob (torque mode, 15 Hz observer) unchanged. (Correction: the "wall 6.4 mA p-p" first written here was a
+  4 mNm push with the observer off, `wall.py` default; the wall at 80 / 120 mNm is 10–15 / 10–11 mA, as before.)
 - Sim `test_observer_step` (both settings) passes; `test_hold_noise` compares filter on/off and does not apply to
   the loop on the observer.
+
+#### Knob: firmer detents (2026-12-06)
+
+The knob's switching felt smooth, but the detents themselves too weak. Cause: no torque within
+`DEMO_KNOB_DEAD_DEG` (2°) of a detent, then a soft spring (peak 50 mNm 16° further out, ≈ 5 mNm/°): the rotor
+stopped anywhere in that play. Bench (motor_demo knob, observer 15 Hz, steady `demo kick`, mean angle from the
+detent; flick = 60 mNm for 150 ms to the next detent):
+
+| | dead 2°, peak 0.2 | dead 0.5°, peak 0.2 | **dead 0.5°, peak 0.15** |
+|---|---|---|---|
+| deflection at 12 / 25 mNm | 3.7 / 7.4° | 2.5 / 5.4° | **2.0 / 4.2°** |
+| flick overshoot | 3.4–8.7° | 4.9–6.8° | **0.3–0.5°** |
+| rest after a flick, from the detent | 2.8–3.1° | 1.3° | **0.2–0.5°** |
+| i_q p-p at rest | 4.4 mA | 6.1 mA | 5.8 mA |
+
+- The peak torque (the effort to switch) and the fall to the midpoint are unchanged. The damping scales with
+  √k, so the stiffer spring also gets more damping: the flick no longer overshoots.
+- Angle noise at rest is ≤ 0.03° sd, so 0.5° dead band still keeps the angle from driving anything there; rest i_q
+  p-p 4.4 → 6 mA, inaudible. Wall unchanged: 10–15 mA p-p at 80 mNm, 10–11 at 120 mNm.
+- Stiffer still, peak 0.135 / 0.12 at 50 mNm: buzz at rest under a light push (19–39 mA p-p, 0.12 up to 134 mA
+  after a flick) and flicks that stop just short of the midpoint. 0.15 is the limit for the stiffness at rest.
+- **Stronger click** instead: peak torque 50 → 65 mNm at 0.195 (15.6°), the same stiffness and damping at the
+  detent (same NM / peak), a steeper fall to the midpoint level. Bench: rest and light pushes 4–8 mA p-p, no buzz;
+  deflection 2.0 / 4.5° at 12 / 25 mNm; wall 7 / 11 mA at 80 / 120 mNm. A 60 mNm, 150 ms flick no longer crosses
+  (falls back, rests within 1.2°); 90 mNm does.
+- **Correction: buzz at rest depends on where the rotor stops.** The checks above sampled one or two rest points.
+  A sweep (six flicks to rest, then 0 / +6 / −6 mNm pushes: 18 readings, i_q p-p in 10 ms) per variant
+  (stiffness = NM / peak, Nm per unit):
+
+  | NM, peak, dead band | stiffness | readings > 15 mA | worst |
+  |---|---|---|---|
+  | 50 mNm, 0.2, 2° (original) | 0.25 | 1 / 18 | 23 mA |
+  | 58, 0.232, 0.5° | 0.25 | 3 / 36 | 43 mA |
+  | 58, 0.21, 0.5° | 0.28 | 3 / 18 | 25 mA |
+  | 58, 0.174, 0.5° (as 50 / 0.15) | 0.33 | 6 / 18 | 94 mA |
+  | 58, 0.174, 1° | 0.33 | 7 / 18 | 67 mA |
+  | 58, 0.174, 0° | 0.33 | 4 / 18 | 154 mA |
+
+  The 50 / 0.15 version above is over the limit (it looked clean on few rest points). The dead band is not about
+  angle noise: without it the damping on the observer speed runs through the centre and the rotor oscillates
+  there. The spring's natural frequency at 0.33 (≈ 20 Hz on the rotor) is above the 15 Hz observer, which is the
+  likely limit for the stiffness at rest.
+- Chosen: **58 mNm, peak 0.232, dead band 0.5°**: the original stiffness, a stronger click (16 % more to leave a
+  detent), less play (rests 1.4–1.5° off after a flick, was ≈ 3°). A 60 mNm, 150 ms flick no longer crosses.

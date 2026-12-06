@@ -94,9 +94,15 @@ struct demo {
  * the midpoint along a smooth ramp of +-DEMO_KNOB_MID_RAMP_DEG: no point
  * between two detents is at rest but the midpoint itself.
  */
-#define DEMO_KNOB_NM            0.05f
-/** Knob: where the detent torque peaks, fraction of the spacing past the dead band. */
-#define DEMO_KNOB_PEAK          0.2f
+#define DEMO_KNOB_NM            0.058f
+/**
+ * Knob: where the detent torque peaks, fraction of the spacing past the dead
+ * band. DEMO_KNOB_NM / DEMO_KNOB_PEAK sets the stiffness at the detent (and
+ * with it the damping): at 0.25 Nm per unit (as 0.05 / 0.2) the rotor rests
+ * quietly, at 0.33 it buzzes at many rest points (20-150 mA p-p). A stronger
+ * click raises both together (LOG.md, knob: firmer detents).
+ */
+#define DEMO_KNOB_PEAK          0.232f
 /** Knob: where the fall from the peak ends, fraction of the spacing past the dead band. */
 #define DEMO_KNOB_FALL          0.35f
 /**
@@ -121,11 +127,13 @@ struct demo {
 #define DEMO_KNOB_WALL_DEG      10.0f
 /**
  * Knob: no detent torque within this of a detent, and damping there only on
- * the smooth 10 ms speed, deg. Above the noise of the HFI angle at rest, so
- * the angle drives nothing there; the cogging (8 mNm) and the friction hold
- * the rotor within ~4 deg of the detent.
+ * the smooth 10 ms speed, deg. Above the noise of the HFI angle at rest
+ * (sd <= 0.03 deg). Needed: at 0 the damping runs on the observer speed
+ * through the centre and the rotor buzzes there (100-150 mA p-p); at 2 deg it
+ * stopped anywhere in that play, 3 deg off after a flick (LOG.md, knob:
+ * firmer detents).
  */
-#define DEMO_KNOB_DEAD_DEG      2.0f
+#define DEMO_KNOB_DEAD_DEG      0.5f
 /**
  * Knob: the present detent changes this far past the midpoint, deg. The
  * torque is a function of the angle alone (continuous through the
