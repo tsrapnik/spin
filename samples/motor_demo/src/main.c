@@ -326,8 +326,10 @@ static void stop_still(void)
 			if (span < STILL_WIN_MS) {
 				continue;
 			}
-			/* Mean speed over the window, rad/s mechanical (no position loop: the
-			 * estimate). */
+			/*
+			 * Mean speed over the window, rad/s mechanical (no position
+			 * loop: the estimate).
+			 */
 			float w = st.position_loop
 					  ? fabsf(st.position - p_win) / ((float)span * 1e-3f)
 					  : fabsf(st.speed);

@@ -107,12 +107,12 @@ bool twist_step(struct twist *w, float pos, float dt)
 			restart(w, pos);
 			return true;
 		}
-	} else if (-e > TWIST_OUT_RAD) {
+	} else if (!(-e > TWIST_OUT_RAD)) {
+		w->valley = fminf(w->valley, e);
+	} else {
 		/* Out on the other side: the overshoot of a snap-back. */
 		restart(w, pos);
 		return false;
-	} else {
-		w->valley = fminf(w->valley, e);
 	}
 	if (w->t > TWIST_WINDOW_S) {
 		restart(w, pos);
