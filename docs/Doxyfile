@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT
+#
+# API reference from the Doxygen comments in the public headers.
+# Run from the repository root:  doxygen docs/Doxyfile
+# Output: build/doxygen/html/index.html (build/ is ignored by git).
+
+PROJECT_NAME           = "spin"
+PROJECT_BRIEF          = "Sensorless PMSM field-oriented control for Zephyr"
+OUTPUT_DIRECTORY       = build/doxygen
+INPUT                  = include/pmsm docs/API.md
+FILE_PATTERNS          = *.h
+RECURSIVE              = YES
+USE_MDFILE_AS_MAINPAGE = docs/API.md
+OPTIMIZE_OUTPUT_FOR_C  = YES
+EXTRACT_ALL            = YES
+EXTRACT_STATIC         = YES
+TYPEDEF_HIDES_STRUCT   = NO
+JAVADOC_AUTOBRIEF      = NO
+MARKDOWN_SUPPORT       = YES
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+PREDEFINED             = "FOC_INLINE=static inline" "__subsystem=" "BIT(n)=(1UL << (n))"
+EXCLUDE_SYMBOLS        = power_stage_driver_api
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO
+WARN_NO_PARAMDOC       = NO

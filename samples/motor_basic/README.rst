@@ -16,7 +16,8 @@ Build and run (from the west topdir):
    <builddir>/zephyr/zephyr.exe -uart_stdinout
 
 Commands (speeds in mechanical rpm, the sign is the direction; the device
-name is optional and defaults to the first motor):
+name is optional and defaults to the first motor; the full list is in
+``docs/API.md``, "Shell"):
 
 .. code-block:: none
 
@@ -32,7 +33,12 @@ name is optional and defaults to the first motor):
    uart:~$ motor stop
 
 ``motor start`` calibrates the current-sense offsets, then runs align, I/f
-and closed loop; ``motor stop`` lets the motor coast and clears a fault.
+and closed loop (the native_sim overlay; the nucleo overlay starts with HF
+injection instead); ``motor stop`` lets the motor coast and clears a fault.
+With HF injection (``zero-speed = "hfi"``) there are also ``motor pos <deg>
+[rpm]`` (position relative to where the closed loop began), ``motor filter``,
+``motor observer``, ``motor gains`` and ``motor align`` (places the per-turn
+detent feedforward after power-up).
 
 On native_sim, ``sim`` acts on the simulated motor (1 mNm per rad/s viscous
 friction from the overlay):
@@ -85,5 +91,7 @@ align and I/f start (0.5 A). Secure the motor, then::
 
 and on the console (``/dev/ttyACM0``, 115200 baud): ``motor status`` (vbus
 should read the supply), ``motor start 400``, ``motor status``,
-``motor stop``. EN/FAULT going low (STSPIN830 over-current or
+``motor stop``. ``ps timing`` prints the ADC interrupt timing
+(``late`` must stay 0) and ``motor trace <n>`` records a per-cycle trace
+(``scripts/motor_trace.py``). EN/FAULT going low (STSPIN830 over-current or
 over-temperature) stops the motor with a ``break`` fault.

@@ -4,7 +4,7 @@
 
 Needs a firmware with CONFIG_PMSM_MOTOR_TRACE (samples/motor_basic on
 nucleo_c542rc has it), the shell on a serial port nobody else holds, and
-pyOCD for reading the buffer. See docs/BRINGUP.md, stage 9.
+pyOCD for reading the buffer. See docs/BRINGUP.md, stage 10.
 
   capture: motor start <rpm>, wait, motor trace <div>, motor stop, then read
            the buffer over SWD (pyOCD savemem; the core is halted briefly, so

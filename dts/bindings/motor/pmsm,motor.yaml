@@ -8,7 +8,9 @@ description: |
   are peak phase values.
 
   Example (FIT1036 on the IHM16M1, 24 V; dts/common/pmsm/fit1036.dtsi has
-  these motor values as FIT1036_DT_MOTOR):
+  the five motor values as FIT1036_DT_MOTOR, use that instead of copying
+  them; samples/motor_basic/boards/nucleo_c542rc.overlay is the full bench
+  setup):
 
     motor0: motor {
       compatible = "pmsm,motor";
@@ -17,13 +19,13 @@ description: |
       inductance-nano-henries = <630000>;
       flux-linkage-micro-webers = <9600>;
       pole-pairs = <11>;
-      inertia-nano-kg-m2 = <6000>;
-      max-current-milliamps = <1400>;
-      start-current-milliamps = <1000>;
-      trip-current-milliamps = <3000>;
-      vbus-min-millivolts = <10000>;
+      inertia-nano-kg-m2 = <24000>;
+      max-current-milliamps = <800>;
+      start-current-milliamps = <500>;
+      trip-current-milliamps = <2000>;
+      vbus-min-millivolts = <20000>;
       vbus-max-millivolts = <30000>;
-      max-speed-rpm = <950>;
+      max-speed-rpm = <1000>;
     };
 
 compatible: "pmsm,motor"
@@ -61,7 +63,9 @@ properties:
   max-current-milliamps:
     type: int
     required: true
-    description: Largest q current the speed loop commands.
+    description: |
+      Largest q current the speed and position loops (and torque mode)
+      command; also the clamp of the excitation current.
 
   start-current-milliamps:
     type: int
@@ -245,11 +249,12 @@ properties:
       hfi: square-wave HF injection along the estimated d axis (sensorless
       down to and through 0 rpm). Starts with an HF lock and a polarity test
       (no motion), then runs on the speed loop from 0; the target may be
-      anywhere in +-max-speed-rpm, also 0, and may cross zero. Needs a
+      anywhere in +-max-speed-rpm, also 0, and may cross zero; RUN runs the
+      position loop around the speed loop (position-bandwidth-hz). Needs a
       motor with saliency (geometric or saturation, |k_s| >= 1 %):
       d-inductance-nano-henries and q-inductance-nano-henries. Fades over to
       the observer between hfi-blend-low-rpm and hfi-blend-high-rpm. See
-      README.md ("Zero speed: HF injection"), docs/DESIGN.md (v2) and
+      docs/THEORY.md ("Zero speed: HF injection"), docs/DESIGN.md (v2) and
       docs/BRINGUP.md (stage 12) for measuring the inductances.
 
   d-inductance-nano-henries:
@@ -325,7 +330,8 @@ properties:
       Detent (cogging) feedforward added to the q-current reference: up to
       8 triplets <order a b>, a cos(order theta) + b sin(order theta) in
       microamps at the electrical angle theta. Identified at constant slow
-      speed ("motor detent" shell command, samples/hfi_bench "zs detent").
+      speed against an encoder (samples/hfi_bench "zs detent"; there is no
+      identification in the device yet, docs/FEATURES.md).
       Applied in speed, position and torque mode, each order faded out with
       speed.
 

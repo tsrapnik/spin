@@ -1140,41 +1140,6 @@ struct foc_cycle_cfg {
 	/** \} */
 };
 
-/**
- * \brief Per-PWM-cycle controller, run in the ADC interrupt.
- *
- * Owns everything that happens every cycle: fault checks, forced-angle
- * integration, observer + PLL, angle selection and the current loop. It
- * follows foc_cmd.state with these rules:
- *
- * - Leaving STOP resets the current loop, observer, PLL, duty history and
- *   the forced angle (to 0).
- * - In ALIGN, IF and RUN, the per-cycle checks run first. Any fault bit
- *   enters FAULT at once and the step returns zero voltage.
- * - FAULT is left only on a STOP command, which clears the fault bits.
- * - Entering RUN (the handover) rotates the current-PI integrators from the
- *   forced to the PLL frame, so the voltage vector does not jump.
- *
- * The observer runs in ALIGN, IF and RUN on the applied duty, the PLL
- * follows the forced angle while foc_cmd.pll_hold is set in ALIGN and IF.
- *
- * With HF injection configured (foc_cycle_cfg.hfi_vh), in RUN:
- *
- * - +-level * hfi_vh is added along the advanced d axis after the current
- *   PIs, whose voltage limit shrinks by that amount. The level ramps
- *   towards 1 while |omega_f| < hfi_w_hi and towards 0 once it exceeds
- *   hfi_w_off, over hfi_t_fade; it is 0 outside RUN and starts at 1 when
- *   RUN is entered below hfi_w_hi.
- * - The current PIs and the observer see the fundamental (foc_hfi_split());
- *   the observer's voltage is the applied one minus the injection. The
- *   fault checks see the raw samples.
- * - The PLL runs on foc_pll_step_mix() with the HF error weighted by
- *   w = min(level, s), s following (hfi_w_hi - |omega_f|) / (hfi_w_hi -
- *   hfi_w_lo), clamped to [0, 1], at the fade rate: HF only below hfi_w_lo,
- *   EMF only above hfi_w_hi. The rate limit keeps a PLL transient in the
- *   speed estimate (e.g. while acquiring at standstill) from switching to
- *   the EMF, which has no information at zero speed.
- */
 /** \brief Longest speed-average window, PWM cycles (history length). */
 #define FOC_OMEGA_AVG_MAX       256U
 /**
@@ -1185,6 +1150,53 @@ struct foc_cycle_cfg {
 /** \brief Largest foc_cycle_cfg.omega_avg_angle, rad (the angle difference must stay below pi). */
 #define FOC_OMEGA_AVG_ANGLE_MAX 3.0f
 
+/**
+ * \brief Per-PWM-cycle controller, run in the ADC interrupt.
+ *
+ * Owns everything that happens every cycle: fault checks, forced-angle
+ * integration, observer + PLL, angle selection and the current loop. It
+ * follows foc_cmd.state with these rules:
+ *
+ * - Leaving STOP resets the current loop, observer, PLL, duty history and
+ *   the forced angle (to 0).
+ * - In every active state (ALIGN, IF, RUN, HF_LOCK, POLARITY), the
+ *   per-cycle checks run first. Any fault bit enters FAULT at once and the
+ *   step returns zero voltage. HF_LOCK or POLARITY without HF injection
+ *   configured trip with FOC_FAULT_CFG.
+ * - FAULT is left only on a STOP command, which clears the fault bits.
+ * - Entering RUN (the handover) rotates the current-PI integrators from the
+ *   forced to the PLL frame, so the voltage vector does not jump.
+ * - A change of foc_cmd.flip turns the PLL angle, the speed-average frame
+ *   and the current-PI integrators by pi (polarity correction).
+ * - The PLL angle's wraps are counted (foc_status.turns) for the position.
+ *
+ * The observer runs in every active state on the applied duty, the PLL
+ * follows the forced angle while foc_cmd.pll_hold is set in ALIGN and IF.
+ *
+ * With HF injection configured (foc_cycle_cfg.hfi_vh): HF_LOCK and
+ * POLARITY inject at full level and run the PLL on the HF error only,
+ * POLARITY also sums the along-axis response per volt for the sequencer
+ * (foc_cmd.hf_meas). In RUN:
+ *
+ * - +-level * hfi_vh is added along the advanced d axis after the current
+ *   PIs, whose voltage limit shrinks by that amount. The schedule speed is
+ *   min(|omega_f|, |e| / hfi_psi). The level goes to 1 at once below
+ *   hfi_w_hi and fades towards 0 over hfi_t_fade above hfi_w_off; it is 0
+ *   outside the HF states and RUN, and RUN continues from the full level
+ *   of POLARITY.
+ * - The current PIs and the observer see the fundamental (foc_hfi_split());
+ *   the observer's voltage is the applied one minus the injection. The
+ *   fault checks see the raw samples.
+ * - The PLL runs on foc_pll_step_mix() with the HF error weighted by
+ *   w = min(level, s), s following (hfi_w_hi - w_sched) / (hfi_w_hi -
+ *   hfi_w_lo), clamped to [0, 1]: HF only below hfi_w_lo, EMF only above
+ *   hfi_w_hi. s rises at once and falls at most at the fade rate, which
+ *   keeps a PLL transient in the speed estimate (e.g. while acquiring at
+ *   standstill) from switching to the EMF, which has no information at
+ *   zero speed (LOG.md, P2.4).
+ * - The HF error is corrected by the HF angle map (hfi_offset, hfi_map,
+ *   hfi_k_cross) before it reaches the PLL.
+ */
 struct foc_cycle {
 	struct foc_current cur;
 	struct foc_obs obs;
@@ -1310,9 +1322,14 @@ FOC_INLINE void foc_cycle_trip(struct foc_cycle *c, unsigned int bits)
  * - RUN: the speed reference ramps at accel towards the target; the speed
  *   PI sets i_q within +-i_max.
  *
- * Speeds here are mechanical rad/s. The direction is fixed at start: a
- * target of the other sign, or below w_handover, runs at w_handover
- * (reversal needs stop and start). The target is clamped to +-w_max.
+ * Speeds here are mechanical rad/s. With this start (hfi = 0) the direction
+ * is fixed at start: a target of the other sign, or below w_handover, runs
+ * at w_handover (reversal needs stop and start). The target is clamped to
+ * +-w_max.
+ *
+ * With hfi = 1 the start is HF_LOCK -> POLARITY -> RUN instead (see the
+ * group below), and with bw_pos_hz > 0 RUN runs the position loop around
+ * the speed PI (speed, position or current mode, enum foc_seq_mode).
  */
 struct foc_seq_cfg {
 	float ts;                /**< Step period, s. */

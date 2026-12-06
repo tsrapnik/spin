@@ -41,7 +41,7 @@ The FIT1036 on the same board runs **sensorless through zero speed**: it starts 
 motion, holds 0 rpm against a load by hand, reverses through zero under closed-loop speed control and hands over to
 the v1 back-EMF observer at speed. The AS5600 encoder on the motor is a bench reference only, never in the loop. The
 same code passes closed-loop simulations in CI on `native_sim` with a plant that has saliency, saturation and ADC
-noise. Results: [LOG.md](LOG.md), Z5.1–Z5.3; physics and derivations: README, "Zero speed: HF injection".
+noise. Results: [LOG.md](LOG.md), Z5.1–Z5.3; physics and derivations: [THEORY.md](THEORY.md#zero-speed-hf-injection).
 
 ## Decisions (v2: zero speed)
 
@@ -111,6 +111,23 @@ integrator does the job); absolute position or homing (needs an index); position
 angle at standstill); the AS5600 as feedback (not sensorless); detent identification by paired compensation trials
 or a voltage feedforward of the ripple current (active patents, see IP).
 
+## After v3: follow-ups in the code (2026-12-02 … 2026-12-06)
+
+Bench tuning, the demo sample and the sound side feature added code after the v3 decisions above. They were not
+planned as a phase; this table records what the code does now and which earlier row it changes, with the log
+entry that has the reasons. Review them like decisions (docs/REVIEW_GUIDE.md).
+
+| Topic | What the code does | Changes | LOG.md |
+|---|---|---|---|
+| Torque mode | `motor_set_torque()` / `foc_seq_set_current()` (`FOC_SEQ_CURRENT`): fixed i_q, no speed or position loop, no drive beyond `max-speed-rpm`; loops track the rotor for a bumpless return | Extends v3 "Mode switching" | Demo applications, torque mode, pot input |
+| Detent feedforward | DT `detent-feedforward` (up to 8 orders up to 64 per electrical period), applied in speed, position and torque mode; per-turn part `detent-feedforward-mech` (up to 8 orders up to 256 per turn) in a frame tied to the electrical angle, placed after power-up by `motor_align_detent()` | Supersedes v3 "Detent feedforward" (3 orders, bench sample only); identification still on the bench only | P4.4 |
+| HF angle correction | DT `hfi-angle-offset-millidegrees`, `hfi-angle-harmonics` (tabulated at init, 128 points), `hfi-cross-saturation-millidegrees-per-amp`; subtracted from the HF error before the PLL | v2 "Cross-saturation: not compensated" now optional (default 0) | P4.4 |
+| Speed-feedback filter, run-time tuning | `position-speed-filter-hz`, `motor_set_speed_filter()`, `motor_set_gains()` | In v3 row "Speed-feedback filter" | Position speed filter, hold hiss |
+| Speed observer | Rotor model with disturbance state in the sequencer, three poles placed exactly; `speed-observer-hz` (haptics damping signal, `motor_status.observer_speed`) and `speed-loop-observer-hz` (speed PI on the observer) | v3 "Loop structure" speed feedback optional | Knob wall: speed observer; speed loop on the observer |
+| Excitation with the motor stopped | `motor_excite_start()` (`CONFIG_PMSM_MOTOR_EXCITE`): own current loop on a fixed d axis in the callback while STOP; source from the application | New | S1, S2 |
+| PWM and interrupt | Nucleo samples at 36 kHz (HF tone at 18 kHz), zero-latency ADC interrupt (`CONFIG_PMSM_POWER_STAGE_STM32_ZLI`), ISR budget < 80 % | In v1 "PWM" and v2 "ISR budget" rows | PWM 36 kHz |
+| Aux ADC inputs | `aux-adc-channels`, `power_stage_stm32_read_aux()`: software-started regular conversions pre-empted by the injected current sampling | New | Demo applications |
+
 ## IP / patents
 
 All used techniques are textbook and decades old. Avoid: vendor-branded observers, single-shunt
@@ -167,33 +184,42 @@ not verbatim; not legal advice):
 
 ```
 west.yml                        # pins zephyr + hal_stm32 + cmsis_6
-.devcontainer/                  # devcontainer.json, post-create.sh (west init/update)
+.devcontainer/                  # devcontainer.json, post-create.sh (west init/update, pyOCD pack)
 zephyr/module.yml  CMakeLists.txt  Kconfig
-include/pmsm/foc.h              # pure-C core API (no Zephyr deps); tiny transforms inline
+include/pmsm/foc.h              # pure-C core API (no Zephyr deps); tiny transforms and HFI per-cycle parts inline
 include/pmsm/motor.h            # public device API
-include/pmsm/power_stage.h      # driver class API; power_stage_sim.h: sim extras (plant access, BRK, offsets)
+include/pmsm/power_stage.h      # driver class API; power_stage_sim.h: sim extras (plant access, BRK, offsets);
+                                # power_stage_stm32.h: STM32 extras (timing, aux ADC inputs, callback mask)
 include/pmsm/plant.h            # plant model API (sim only)
+include/pmsm/motors/fit1036.h   # FIT1036 + IHM16M1 parameters and bench corrections, once for C and DT
+dts/common/pmsm/fit1036.dtsi    # FIT1036_DT_MOTOR, _HFI, _SALIENCY, _CORRECTIONS, IHM16M1_DT_SENSE_NOISE
 lib/plant/                      # plant.c: pure-C PMSM + ideal inverter, double precision (CONFIG_PMSM_PLANT)
 lib/foc/                        # transforms.c (sincos, circle limit) svpwm.c pi.c gains.c foc.c (current loop) observer.c (+ duty history) pll.c
                                 # hfi.c (square-wave injection; per-cycle parts inline in foc.h)
-                                # cycle.c (per-cycle ISR part: faults, forced angle, HF split/blend, angle select)
+                                # cycle.c (per-cycle ISR part: faults, forced angle, HF split/blend/correction, angle select, turns)
                                 # seq.c (1 kHz sequencer: align/I-f or HF lock/polarity, speed loop; v3: position
-                                #   loop, profile, feedforwards) harm.c (harmonics of the angle, Fourier fit)
-subsys/motor/                   # motor.c (device, ISR glue, thread, faults), motor_shell.c
+                                #   loop, profile, feedforwards, speed observer, torque mode, detent fits and placement)
+                                # harm.c (harmonics of the angle, Fourier fit)
+subsys/motor/                   # motor.c (device, ISR glue, thread, faults, excitation, trace), motor_shell.c
 drivers/power_stage/            # power_stage_sim.c, power_stage_stm32.c
 dts/bindings/                   # vendor-prefixes.txt (pmsm); power-stage/pmsm,sim-power-stage.yaml,
                                 # pmsm,stm32-power-stage.yaml (child of the TIM node); motor/pmsm,motor.yaml
-tests/lib/foc/                  # unit tests
+tests/lib/foc/                  # unit tests, test_nonfinite.c for every API function
 tests/sim/                      # closed-loop scenarios on the plant (no devices); test_hfi_{cycle,start,robust}.c,
                                 # test_low_speed.c (v2 baseline), test_position.c (v3 acceptance)
 tests/power_stage/              # sim power-stage driver: API contract + closed loop through the API
-tests/motor/                    # device layer on sim power stage; hfi.overlay + test_hfi.c, test_position.c (pmsm.motor.hfi)
-samples/motor_basic/            # shell sample; boards/nucleo_c542rc.overlay
+tests/motor/                    # device layer on sim power stage; hfi.overlay + test_hfi.c, test_position.c (pmsm.motor.hfi),
+                                # test_excite.c, test_shell.c, test_trace.c
+samples/motor_basic/            # shell sample (native_sim: align + I/f; nucleo: HFI, sounds, ps timing, trace)
+samples/motor_demo/             # five button-selected applications on the pot (speed, position, multiturn, knob,
+                                # zero friction), triple-twist switch, sounds; doc/motor_demo.pdf
+samples/common/sound/           # square-wave synth used as excitation source (motor_basic, motor_demo)
 samples/power_stage_pwm/        # M5.1 scope check: fixed duties, debug pin per cycle (nucleo_c542rc)
 samples/hfi_bench/              # v2/v3 bench: AS5600 reference (enc), HF sweeps (hfi), zero-speed starts/profiles,
-                                # position tests, inertia, detent identification (zs)
-scripts/                        # lint.sh, motor_trace.py, gen_timing_svg.py, gen_hfi_svg.py (docs/img)
-docs/PLAN.md (current phase)  DESIGN.md  LOG.md  FEATURES.md  HARDWARE.md  BRINGUP.md
+                                # position tests, inertia, HF angle map and detent identification (zs)
+scripts/                        # lint.sh, motor_trace.py, gen_timing_svg.py, gen_hfi_svg.py (docs/img), gen_demo_pdf.py
+docs/                           # PLAN.md (current phase) DESIGN.md LOG.md FEATURES.md HARDWARE.md BRINGUP.md
+                                # THEORY.md API.md INTEGRATION.md EXAMPLE_BOARD.md CONTRIBUTING.md REVIEW_GUIDE.md Doxyfile
 ```
 
 ### Power-stage API (`include/pmsm/power_stage.h`)

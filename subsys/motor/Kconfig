@@ -8,7 +8,8 @@ menuconfig PMSM_MOTOR
 	select PMSM_POWER_STAGE
 	help
 	  Motor devices (compatible "pmsm,motor"): sensorless FOC on a
-	  power stage, with a motor thread for startup and speed control.
+	  power stage, with a motor thread for startup, speed and position
+	  control.
 	  See include/pmsm/motor.h.
 
 if PMSM_MOTOR
@@ -49,8 +50,9 @@ config PMSM_MOTOR_SHELL
 	default y
 	depends on SHELL
 	help
-	  "motor start <rpm>|stop|speed <rpm>|status [device]"; without a
-	  device name they act on the first pmsm,motor instance.
+	  "motor start|stop|speed|pos|status|filter|observer|gains|align|trace"
+	  (docs/API.md); without a device name they act on the first
+	  pmsm,motor instance.
 
 config PMSM_MOTOR_TRACE
 	bool "Per-cycle trace buffer"
@@ -66,7 +68,8 @@ config PMSM_MOTOR_TRACE_SAMPLES
 	range 16 8192
 	depends on PMSM_MOTOR_TRACE
 	help
-	  Each sample is 20 bytes of RAM.
+	  Each sample is 28 bytes of RAM (struct motor_trace_sample, seven
+	  floats): the default takes 28 KiB per motor.
 
 config PMSM_MOTOR_EXCITE
 	bool "Excitation with the motor stopped"

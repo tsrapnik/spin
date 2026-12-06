@@ -7,18 +7,26 @@ X-NUCLEO-IHM16M1 + DFRobot FIT1036; CI runs on `native_sim`.
 
 ## Living docs — update after every step
 
-- `docs/PLAN.md`: the **current phase** (v3: sensorless position control): goal, decisions (binding),
-  IP rules and rejected alternatives, milestones (P0…) with status markers. Mark progress as you go.
-- `docs/DESIGN.md`: **binding decisions of finished phases** (v1 table), module layout, power-stage contract,
-  verification (v1 and v2 tables). Read it and the plan's decisions before designing anything.
+- `docs/PLAN.md`: the **current phase** (v4: touch on the motor housing): goal, decisions (binding),
+  IP rules and rejected alternatives, milestones (T0…) with status markers. Mark progress as you go.
+- `docs/DESIGN.md`: **binding decisions of finished phases** (v1–v3 tables, post-v3 follow-ups), module layout,
+  power-stage contract, verification. Read it and the plan's decisions before designing anything.
 - `docs/LOG.md`: **engineering log**, append-only: findings with numbers, cause and fix after every step, in the
   current phase's section. Refer to entries as "LOG.md, <heading>".
 - `docs/FEATURES.md`: backlog. Anything not needed for v1 goes here, not into code.
 - `docs/HARDWARE.md`: BOM, board mods, pin map, motor parameters (many marked ⚠ unverified/estimate).
 - `docs/BRINGUP.md`: the staged bring-up method with the measurements (sim → PWM → sampling → motor
   parameters → bridge → trip → first spin → timing → trace/spectrum). Add to it when a stage teaches something.
-- `README.md` + `docs/img/*.svg`: physics and control strategy, mostly diagrams. Update when an
-  algorithm, frame convention or timing changes; drop *(planned)* markers as parts land.
+- `README.md`: short signpost only (what, where it runs, status, one link per reader). Keep it short.
+- `docs/THEORY.md` + `docs/img/*.svg`: physics and control strategy, mostly diagrams. Update when an
+  algorithm, frame convention or timing changes.
+- `docs/API.md`: map of the API (headers, contexts, DT groups, Kconfig, shell commands); update with every new
+  function, property, option or command. Reference = Doxygen in the headers (`doxygen docs/Doxyfile`).
+- `docs/INTEGRATION.md` (own motor), `docs/EXAMPLE_BOARD.md` (reference board and samples),
+  `docs/CONTRIBUTING.md` (build, tests, lint, conventions, doc map).
+- `docs/REVIEW_GUIDE.md`: walk-through of the code base for human review, with open review points; update the
+  points when code they name changes.
+- `CHANGELOG.md`: every user-visible change.
 
 ## Workspace and commands
 

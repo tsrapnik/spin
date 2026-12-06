@@ -9,7 +9,8 @@
  *   checks, observer + PLL, current loop) and the bridge on/off switching.
  *   No kernel calls.
  * - Every CONFIG_PMSM_MOTOR_PERIOD_US, in the motor thread:
- *   foc_seq_step() (startup, speed loop, ramps) and fault reporting.
+ *   foc_seq_step() (startup, speed and position loops, profile,
+ *   feedforwards) and fault reporting.
  * - The two exchange struct foc_cmd and struct foc_status, each with a
  *   single writer, through double buffers switched by an atomic counter
  *   (no locks in the interrupt).

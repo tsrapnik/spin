@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Docs: the README is a short signpost; its physics and control sections moved to `docs/THEORY.md`, the
+  integration guide to `docs/INTEGRATION.md`. New: `docs/API.md` (map of the API, contexts, devicetree, Kconfig,
+  shell), `docs/EXAMPLE_BOARD.md`, `docs/CONTRIBUTING.md`, `docs/REVIEW_GUIDE.md` (walk-through for reviewing the
+  code base, with review points) and `docs/Doxyfile` (`doxygen docs/Doxyfile`).
+
 - Speed observer (rotor model with disturbance, three poles) for haptics and as the speed/position loops'
   feedback: `speed-observer-hz`, `speed-loop-observer-hz`, `motor_set_observer()`, `motor_set_observer_loop()`,
   `motor_status.observer_speed`, shell `motor observer <hz> <loop-hz>`; core `foc_seq_set_observer()`,
@@ -68,6 +73,11 @@ All notable changes to this project are documented here. The format follows
   low-passed at 70 Hz: i_q noise at hold 20 → 3.8 mA, the hiss is gone.
 
 ### Fixed
+
+- Docs brought in line with the code: `pmsm,motor` binding example (measured inertia, bench limits), no
+  "motor detent" shell command exists, all `motor` shell commands listed, trace sample size (28 bytes),
+  `foc_cycle` doc comment attached to `struct foc_cycle` and describing the HF states and the schedule as coded,
+  hfi_bench README lists the tuning and identification commands.
 
 - `samples/motor_demo`: switching applications could overflow the 1 KiB main stack (UsageFault, system halted, shell
   silent); `CONFIG_MAIN_STACK_SIZE=2048` (peak use 1032 bytes).

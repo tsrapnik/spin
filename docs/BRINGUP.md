@@ -258,7 +258,7 @@ stayed within ±2 %. Snapshots cannot tell noise from oscillation; a trace can.
 ### The instrument
 
 `CONFIG_PMSM_MOTOR_TRACE`: the motor interrupt stores PLL speed, fed-back speed, EMF magnitude, i_d and i_q
-every n-th cycle into a RAM buffer (1024 samples, 20 KB). `motor trace <n>` arms it and prints the address.
+every n-th cycle into a RAM buffer (1024 samples, 28 KB). `motor trace <n>` arms it and prints the address.
 With the motor **stopped** (reading halts the core briefly), pyOCD's `savemem` copies the buffer, and numpy
 gives the spectrum. [scripts/motor_trace.py](../scripts/motor_trace.py) does both:
 

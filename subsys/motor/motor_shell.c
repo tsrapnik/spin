@@ -6,9 +6,13 @@
  *   motor start <rpm> [device]
  *   motor stop [device]
  *   motor speed <rpm> [device]
- *   motor pos <deg> [rpm] [device]    (zero-speed = "hfi")
+ *   motor pos <deg> [rpm] [device]               (zero-speed = "hfi")
  *   motor status [device]
- *   motor trace <div>|dump [device]   (CONFIG_PMSM_MOTOR_TRACE)
+ *   motor filter <hz> [device]                   (zero-speed = "hfi")
+ *   motor observer <hz> <loop-hz> [device]       (zero-speed = "hfi")
+ *   motor gains <speed-hz> <position-hz> [device]
+ *   motor align [deg] [rpm] [device]             (zero-speed = "hfi")
+ *   motor trace <div>|dump [device]              (CONFIG_PMSM_MOTOR_TRACE)
  *
  * Speeds are mechanical rpm, positions mechanical degrees (0 where the
  * closed loop began), the sign is the direction. Without a device name the

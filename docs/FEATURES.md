@@ -184,6 +184,26 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - **FTO candidates not yet in the IP table** (DESIGN.md): US11456687 and US11722082 (sensorless control by one-to-one
   assignment of admittance / flux linkage to rotor position; assignee not checked)
 
+## Sounds
+- **Equal loudness for every sound.** Observed: after a reset the first `samples/motor_demo` sound is very loud;
+  after switching applications most sounds are quieter, now and then one is loud again. Likely cause: the excitation
+  axis, not a mechanical position. `motor_excite_start()` drives a d current on the last estimated d axis (after a
+  hold that is the true d axis: no torque, only the radial pull changes, a quiet hum). At boot that axis is
+  electrical 0, an arbitrary angle from the rotor's d axis: the current makes torque that shakes rotor and housing
+  (loud). A loud sound after a switch would mean the d estimate was off at the stop. So the loud axis is the q axis
+  (± 90° el from d, 22 per turn on the FIT1036), and the rotor does not need to move: turn the excitation axis to
+  the rotor instead.
+  - Sim check made while scoping this (tests/motor hfi config, 0.3 A 200 Hz square after a hold, then reverted):
+    rotor speed peak 0.030 rad/s with the current on d, 2.37 rad/s on q (78×); the rotor moves 0.17°.
+  - Proposal: `motor_excite_start_at(dev, fn, user, offset)` (offset from the estimated d axis); sounds at π/2
+    (`sound_play_at()`, shell `sound play <name> [mA] [deg]` to compare by ear); motor_demo runs the motor briefly
+    (start, hold, stop: about 170 ms) after a reset or a fault so the d axis is known. Test: shaking on q ≫ on d, the
+    rotor stays.
+  - Shaken off q, the mean torque (∝ i²/f²) pulls the rotor towards the nearest d axis (q is an unstable
+    balance); the detent torque holds it at sound levels.
+  - Confirm by ear first: in motor_basic, `motor start`, `motor stop`, then compare sounds with the axis at 0° and
+    90° el (needs the shell argument above, or a temporary offset in `motor_excite_start()`).
+
 ## Hardware
 - Single-shunt / 2-shunt topologies (mind patents)
 - Dual-ADC simultaneous sampling of 2 phase currents (C562+): no skew, shorter window → higher max duty
@@ -202,10 +222,3 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - Non-ideal inverter in sim (dead-time, switch drops); the sim power stage reports `dead-time-ns` but does not model
   it. ADC quantisation and noise are modelled since v2
 - Userspace access to the power-stage API (syscalls); v1 calls it from the kernel only (ISR + motor thread)
-
-## Documentation
-- Short README as a signpost: only what the library is, what it runs on and its status, then one line per reader
-  pointing to a dedicated doc: API (Doxygen / headers overview), physics and maths behind the library (the current
-  README sections: frames, motor model, gains, observer, timing, diagrams), setting up your own motor (integration
-  guide + BRINGUP.md), playing with the example board (NUCLEO-C542RC + IHM16M1 + FIT1036 guide: HARDWARE.md and
-  the samples), design decisions (DESIGN.md), contributing/tests (build, lint, twister)

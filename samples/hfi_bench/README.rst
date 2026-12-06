@@ -60,9 +60,11 @@ prints new lines for it.
 On ``native_sim`` the plant angle replaces the encoder and ``main()`` first
 checks a sweep against the round-rotor plant (``hfi self-check: ok``).
 
-Zero-speed drive with the library (``zs``; ``foc_cycle`` + ``foc_seq`` as the
-``samples/motor_basic``: HFI start, position loop 20 Hz over a 25 Hz speed
-loop, 0.8 A). The encoder is only read for comparison:
+Zero-speed drive with the library (``zs``; ``foc_cycle`` + ``foc_seq`` driven
+directly, without a ``pmsm,motor`` device: HFI start, 1.5 V injection, position
+loop 20 Hz over a 25 Hz speed loop, 70 Hz speed-feedback filter, 0.8 A; the
+settings are in ``src/zs.c`` and are not taken from the devicetree, so they can
+differ from ``samples/motor_basic``). The encoder is only read for comparison:
 
 - ``zs start [rpm]``, ``zs speed <rpm>``, ``zs stop``, ``zs status``,
   ``zs vh [mV]``: run the drive; status shows the PLL against the encoder and
@@ -80,6 +82,30 @@ loop, 0.8 A). The encoder is only read for comparison:
   stay within 1 degree.
 - ``zs slow <rpm> <s>``: speed mode, peak-to-peak lag of the rotor behind the
   ideal ramp.
+
+Tuning and identification (``zs``; ``LOG.md``, P4.2-P4.4 and the follow-ups):
+
+- ``zs gains [speed Hz [pos Hz [J nano-kg-m^2]]]``: loop gains (applied live);
+  ``zs filter [hz]``: speed-feedback low-pass; ``zs obs [hz [loop hz]]``: speed
+  observer, and the speed loop on it; ``zs vh [mV]``: injection amplitude for
+  the next start.
+- ``zs inertia <mA> <deg>``: torque step from rest, inertia and friction from
+  the speed squared against the angle.
+- ``zs noise <s>``: i_q noise at hold.
+- ``zs errmap <rpm> <s>``: estimate error and i_q against the encoder over the
+  angle; ``zs hfimap apply [orders] | set ... | off | show``: fit and apply the
+  HF angle correction (``hfi-angle-offset-millidegrees``,
+  ``hfi-angle-harmonics``); ``zs cross [mdeg/A]``: cross-saturation term.
+- ``zs detent <rpm> [refine] [avg <n>] [orders] | set ... | off | show``:
+  identify and apply the detent feedforward per electrical period
+  (``detent-feedforward``); ``zs mech <rpm> <turns> ... | align [deg] [rpm] |
+  set ... | off | show``: the per-turn part (``detent-feedforward-mech``) and
+  its placement.
+- ``zs scan``, ``zs cogmap``, ``zs ripple``: residual detent per turn, a static
+  detent map and the residual detent in i_q against the encoder.
+
+The printed tables are the devicetree cells for ``FIT1036_DT_CORRECTIONS``
+(``include/pmsm/motors/fit1036.h``).
 
 Positions against the raw encoder counts (no offset or correction), unwrapped
 while sampled every few milliseconds: returns to the same place cancel the
