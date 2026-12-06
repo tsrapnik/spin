@@ -690,6 +690,67 @@ ZTEST(sim_position, test_detent_mech)
 	zassert_true(l3 < l0, "not back");
 }
 
+/*
+ * The knob demo's end wall (torque mode): a spring of 0.86 Nm/rad from
+ * position 0 down, damped with zeta 0.7 on the inertia, a hand pushing
+ * into it with 80 mNm. Damping speed from the 1 ms angle difference
+ * through a 3 ms low-pass (as motor_demo), or from the observer at obs_hz.
+ * Returns the i_q sd over 1 s (A); the rotor's sd in *pos_sd (rad).
+ */
+static double wall_iq_sd(float obs_hz, double *pos_sd)
+{
+	const double k = 0.15 / (10.0 * DEG);
+	const double kt = 1.5 * FIT1036_PP * (double)FIT1036_PSI;
+	const double c = 2.0 * 0.7 * sqrt(k * (double)FIT1036_J);
+	struct pos_sim ps;
+	double w_lp = 0.0;
+	double s1 = 0.0, s2 = 0.0, p1 = 0.0, p2 = 0.0;
+	unsigned int n = 0U;
+
+	init(&ps);
+	foc_seq_set_observer(&ps.d.s, obs_hz);
+	(void)foc_seq_set_current(&ps.d.s, 0.0f);
+	ps.d.p.t_load = 0.08;
+	for (unsigned int j = 0; j < (unsigned int)(1.5 / ps.d.p.ts); j++) {
+		if (ps.d.k % ps.d.div == 0U) {
+			double pos = (double)ps.d.s.pos;
+			double w = (double)ps.d.s.w_meas;
+
+			w_lp += fmin(1e-3 / 3e-3, 1.0) * (w - w_lp);
+			w = (obs_hz > 0.0f) ? (double)ps.d.s.w_obs : w_lp;
+
+			double t = (pos < 0.0) ? fmin(-k * pos, 0.2) - c * w : 0.0;
+
+			(void)foc_seq_set_current(&ps.d.s, (float)(t / kt));
+			if (j * ps.d.p.ts > 0.5) {
+				double iq = (double)ps.d.s.cmd.i_ref.q;
+
+				s1 += iq;
+				s2 += iq * iq;
+				p1 += pos;
+				p2 += pos * pos;
+				n++;
+			}
+		}
+		cycle(&ps);
+	}
+	*pos_sd = sqrt(fmax(p2 / n - (p1 / n) * (p1 / n), 0.0));
+	return sqrt(fmax(s2 / n - (s1 / n) * (s1 / n), 0.0));
+}
+
+ZTEST(sim_position, test_observer_wall)
+{
+	double ps0, ps30, ps60;
+	double sd0 = wall_iq_sd(0.0f, &ps0);
+	double sd30 = wall_iq_sd(30.0f, &ps30);
+	double sd60 = wall_iq_sd(60.0f, &ps60);
+
+	printf("wall (80 mNm push): i_q sd 1 ms speed %.1f mA, observer 30 Hz %.1f, 60 Hz %.1f mA; "
+	       "rotor sd %.3f / %.3f / %.3f deg\n",
+	       sd0 * 1e3, sd30 * 1e3, sd60 * 1e3, ps0 / DEG, ps30 / DEG, ps60 / DEG);
+	zassert_true(sd30 < 0.7 * sd0, "1 ms %f, observer %f", sd0, sd30);
+}
+
 /* The feedforward fades per order with speed: nothing of n 24 at 300 rpm. */
 ZTEST(sim_position, test_detent_fades_with_speed)
 {

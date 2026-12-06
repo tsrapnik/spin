@@ -84,6 +84,13 @@ struct motor_status {
 	 * without the lag of \p speed: for fast outer loops such as haptics.
 	 */
 	float position_speed;
+	/**
+	 * Speed from the observer (speed-observer-hz), rad/s: the rotor model
+	 * driven by the current it is given, corrected by the angle. Low noise
+	 * and no lag for what the drive does itself; position_speed low-passed
+	 * by position-speed-filter-hz when the observer is off.
+	 */
+	float observer_speed;
 	/** An excitation runs (motor_excite_start()). */
 	bool excite;
 	/**
@@ -228,6 +235,19 @@ int motor_align_detent(const struct device *dev, float sweep, float speed, float
  * \retval -ENOTSUP No position loop (zero-speed = "align-if").
  */
 int motor_set_speed_filter(const struct device *dev, float hz);
+
+/**
+ * \brief Change the speed observer (speed-observer-hz) at any time, for
+ *        tuning; its state is kept.
+ *
+ * \param hz Pole frequency in Hz (all three); 0 turns it off. Above a fifth
+ *        of the motor-thread rate it is off too.
+ *
+ * \retval 0 Accepted; kept until the next call or reset.
+ * \retval -EINVAL \p hz is negative or not finite.
+ * \retval -ENOTSUP No position loop (zero-speed = "align-if").
+ */
+int motor_set_observer(const struct device *dev, float hz);
 
 /**
  * \brief Read a consistent snapshot, at most one motor-thread period old.

@@ -1372,6 +1372,15 @@ struct foc_seq_cfg {
 	 */
 	float bw_wfb_hz;
 	/**
+	 * Speed observer of the position loop, Hz (all three poles); 0: off.
+	 * A model of the rotor, J dw/dt = K_t (i_q - i_det + d), driven by
+	 * the current it was given and corrected by the measured position; d
+	 * (in A) takes the hand, friction and the rest. Its speed does not wait
+	 * for the angle noise to be filtered: what the drive does itself shows
+	 * at once (foc_seq.w_obs, for torque-mode applications).
+	 */
+	float bw_obs_hz;
+	/**
 	 * Detent feedforward (position loop only, also in current mode): i_q +=
 	 * h(theta) at the PLL angle advanced by half a step, in A. Identify it
 	 * as the i_q the loop needs at constant slow speed (foc_seq_fit_start(),
@@ -1446,6 +1455,12 @@ struct foc_seq {
 	float w_meas;             /**< Angle difference over the last step, rad/s mechanical. */
 	float a_wfb;              /**< Speed-feedback low-pass weight, (0, 1]; 1: off. */
 	float w_fb;               /**< Low-passed w_meas: the speed-PI feedback, rad/s. */
+	float obs_g[3];           /**< Observer gains (position, speed, disturbance); 0: off. */
+	float obs_e;              /**< Observer: its position minus pos, rad. */
+	float w_obs;              /**< Observer: speed, rad/s mechanical (w_fb when off). */
+	float d_obs;              /**< Observer: disturbance, A of i_q (hand, friction). */
+	float i_acc;              /**< Observer input: i_q - i_det of the last step, A. */
+	unsigned char obs_fb;     /**< The speed PI runs on w_obs (observer on). */
 	float pos;                /**< Measured position at the last step. */
 	float pos_ref;            /**< Position reference at the last step. */
 	float i_ff;               /**< Acceleration feedforward of the last step, A. */
@@ -1608,6 +1623,20 @@ int foc_seq_mech_align_stop(struct foc_seq *s, float *corr);
  *        \p hz <= 0, NaN or +Inf: off.
  */
 void foc_seq_set_speed_filter(struct foc_seq *s, float hz);
+
+/**
+ * \brief Set the speed observer (see foc_seq_cfg.bw_obs_hz) at any time;
+ *        its state is kept. \p hz <= 0, NaN, +Inf or above a fifth of the
+ *        step rate: off.
+ */
+void foc_seq_set_observer(struct foc_seq *s, float hz);
+
+/**
+ * \brief Close the speed loop on the observer's speed instead of the
+ *        low-passed angle difference (with the observer on); \p on false:
+ *        back to that.
+ */
+void foc_seq_set_observer_feedback(struct foc_seq *s, bool on);
 
 /**
  * \brief Change the loop bandwidths at any time, for tuning: the speed PI

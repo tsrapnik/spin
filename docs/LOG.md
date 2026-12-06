@@ -1958,3 +1958,36 @@ fitted against the encoder angle over whole turns both ways (`zs ripple 1 62`), 
 - **Device**: DT `detent-feedforward-mech` (µA triplets, `FIT1036_DETENT_FF_MECH_UA` in `FIT1036_DT_CORRECTIONS`),
   `motor_align_detent()` and `motor align [deg] [rpm]`. motor_demo places the terms once after power-up (90° each
   way at 10 rpm, ≈ 4.5 s, then back to the start); bench boot: "per-turn detent placed (k 6, correlation 46 %)".
+
+#### Knob wall: speed observer (2026-12-06)
+
+The knob's end walls hissed: audible and felt as a fine buzz against the wall. Measured on motor_demo (knob, `demo log`
+10 ms records: i_q min/mean/max), the "hand" a constant `demo kick` torque into the wall (no hand inertia or damping,
+so harsher than a real hand), new bench commands `demo damp <%>` and `demo obs <Hz>`:
+
+| | i_q p-p in 10 ms | rotor sd |
+|---|---|---|
+| at rest in a detent | 3.8 mA | 0.003° |
+| detent slope (30 mNm), damping on / off | 29 / 4.6 mA | 0.055 / 0.018° |
+| wall (80 mNm), damping on | **802 mA** | 0.69° |
+| wall, damping off | 538 mA | 25° (bounces out) |
+
+- Not angle noise through the spring (0.86 Nm/rad × 0.003° ≈ 0.05 mNm) but the damping: it ran on the 1 ms angle
+  difference through a 3 ms low-pass, noisy and late. The wall needs the damping (without it, it bounces), but with
+  that speed the stiff wall (30 Hz on the rotor inertia) is close to a limit cycle. The sim does not reproduce it (wall
+  stable, 23 mA sd): the known sim-vs-bench gap at high loop gains (FEATURES.md).
+- **Speed observer** in `foc_seq` (`bw_obs_hz`, DT `speed-observer-hz`, `foc_seq_set_observer()`,
+  `motor_set_observer()`, `motor_status.observer_speed`): angle, speed and a disturbance (hand, friction, in A of i_q),
+  the model J dω/dt = K_t (i_q − i_det + d) predicted over the step with the current given in it, corrected by the
+  position. Gains by exact discrete pole placement (all three at e^(−ω ts); sympy): g1 = 1 − p³,
+  g2 = 3 (1 − p)² (1 + p) / (2 ts), g3 = (J/K_t) (1 − p)³ / ts². Euler gains were unstable from ≈ 80 Hz. The
+  position is kept as its difference from `pos` (small numbers). Off (0) by default; the bench board 15 Hz.
+- The knob damps on `observer_speed` directly (no extra filter). Bench, wall at 80 mNm: observer 10 / 15 / 20 / 30 /
+  50 / 80 Hz → 11.8 / 14.1 / 20–21 / 35 / 56 / 58 mA p-p (from 802), rotor sd 0.013–0.03° (from 0.69); 120 mNm:
+  11.5 mA. Detent slope 29 → 5.6 mA. 15 Hz chosen: lower tracks the hand's push later. Flicked to the next detent
+  (60 mNm for 150 ms): overshoot 9–11° → 3.2–3.5° (the damping now acts in time), resting noise unchanged.
+- Speed loop on the observer (`foc_seq_set_observer_feedback()`, hfi_bench `zs obs <Hz> fb`, `zs noise <s>`): hold
+  i_q p-p in 10 ms 57–68 → 14 / 20 / 24 mA at 15 / 25 / 40 Hz, but a 30° step settles in 0.36–0.5 s instead of
+  56–70 ms with these gains: not adopted (off by default). With the quieter feedback a higher speed bandwidth may
+  now fit: FEATURES.md.
+- Sim `test_observer_wall` (the wall in torque mode): i_q sd 23.4 → 11.8 mA with the observer at 30 Hz.

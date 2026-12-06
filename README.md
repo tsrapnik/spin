@@ -394,6 +394,13 @@ loop needs with the terms shifted by each of the pp candidates and takes the bes
 candidate adds cogging). After the electrical feedforward (refined over full turns) and these, the low-speed
 detent left is 0.2 mNm rss (from 8 mNm without any).
 
+**Speed observer** (core `foc_seq_set_observer()`, DT `speed-observer-hz`, `motor_status.observer_speed`): a model
+of the rotor, J dω/dt = K_t (i_q − i_det + d), driven by the current it is given and corrected by the estimated
+angle, with a disturbance d for the hand and friction (three poles, exact discrete placement). Its speed is quiet and
+shows the drive's own torque without lag. Haptics damp on it: the knob demo's wall went from a buzzing 800 mA to
+14 mA i_q p-p (15 Hz). The position loop keeps the low-passed angle difference: on the observer it was quieter but
+slower to settle with the present gains (LOG.md, knob wall: speed observer).
+
 **HF angle correction** (DT `hfi-angle-offset-millidegrees`, `hfi-angle-harmonics`,
 `hfi-cross-saturation-millidegrees-per-amp`): the HF axis is off the rotor by a repeatable function of the angle,
 on the FIT1036 a 6th harmonic of 6° el (a saliency harmonic, the same at any injection level). Measured once

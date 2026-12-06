@@ -93,5 +93,10 @@
 		hfi-voltage-millivolts = <4500>;
 		speed-bandwidth-hz = <25>;
 		position-speed-filter-hz = <70>;
+		/*
+		 * Speed observer for haptics (motor_status.observer_speed, the knob's
+		 * damping): at its wall 802 -> 14 mA i_q p-p (LOG.md, knob wall: speed observer).
+		 */
+		speed-observer-hz = <15>;
 	};
 };

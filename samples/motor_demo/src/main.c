@@ -118,6 +118,8 @@ static atomic_t pot_override = ATOMIC_INIT(-1); /* permille, -1: none */
 /* "demo kick": extra torque on top of a torque command (a hand), uNm, until kick_end ms. */
 static atomic_t kick_unm;
 static atomic_t kick_end;
+/* Speed observer, Hz (DT speed-observer-hz, "demo obs"); 0: the knob damps on the 1 ms speed. */
+static atomic_t obs_hz = ATOMIC_INIT(DT_PROP(MOTOR_NODE, speed_observer_hz));
 
 /* Running state, read by "demo show" (display only, not locked). */
 static struct demo d;
@@ -599,6 +601,7 @@ int main(void)
 			.pos = st.position,
 			.speed = st.speed,
 			.speed_fast = st.position_speed,
+			.speed_obs = (atomic_get(&obs_hz) > 0) ? st.observer_speed : NAN,
 			.dt = dt,
 		};
 		struct demo_cmd c =
@@ -671,6 +674,41 @@ static int cmd_kick(const struct shell *sh, size_t argc, char **argv)
 	atomic_set(&kick_unm, (atomic_val_t)(mnm * 1000));
 	atomic_set(&kick_end, (atomic_val_t)(uint32_t)(k_uptime_get() + ms));
 	return 0;
+}
+
+static int cmd_obs(const struct shell *sh, size_t argc, char **argv)
+{
+	long hz;
+
+	if (argc < 2) {
+		shell_print(sh, "speed observer %d Hz", (int)atomic_get(&obs_hz));
+		return 0;
+	}
+	int ret = parse(sh, argv[1], 0, 200, &hz);
+
+	if (ret == 0) {
+		ret = motor_set_observer(motor, (float)hz);
+	}
+	if (ret == 0) {
+		atomic_set(&obs_hz, (atomic_val_t)hz);
+	}
+	return ret;
+}
+
+static int cmd_damp(const struct shell *sh, size_t argc, char **argv)
+{
+	long pct;
+
+	if (argc < 2) {
+		shell_print(sh, "knob damping %d %%", (int)(demo_knob_damp * 100.0f + 0.5f));
+		return 0;
+	}
+	int ret = parse(sh, argv[1], 0, 300, &pct);
+
+	if (ret == 0) {
+		demo_knob_damp = (float)pct * 0.01f;
+	}
+	return ret;
 }
 
 static int cmd_pot(const struct shell *sh, size_t argc, char **argv)
@@ -779,6 +817,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		      0),
 	SHELL_CMD_ARG(kick, NULL, "<mNm> <ms> Add a torque (a hand) in the torque modes", cmd_kick,
 		      3, 0),
+	SHELL_CMD_ARG(obs, NULL, "[<hz>] Speed observer for the knob damping, 0: off", cmd_obs, 1,
+		      1),
+	SHELL_CMD_ARG(damp, NULL, "[<0..300>] Knob damping, percent of the default", cmd_damp, 1,
+		      1),
 	SHELL_CMD_ARG(pot, NULL, "[<0..1000> | off] Show the pot, or set it (permille)", cmd_pot, 1,
 		      1),
 	SHELL_SUBCMD_SET_END);

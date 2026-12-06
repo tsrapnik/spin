@@ -245,6 +245,38 @@ ZTEST(motor_position, test_torque_mode)
 	zassert_equal(motor_set_torque(motor, 0.0f), -EAGAIN);
 }
 
+/* Mean of the observer's speed over n motor-thread steps (1 ms each), rad/s. */
+static double observer_mean(int n)
+{
+	double sum = 0.0;
+
+	for (int k = 0; k < n; k++) {
+		k_msleep(1);
+		sum += (double)status().observer_speed;
+	}
+	return sum / n;
+}
+
+/* Speed observer: refusals; at hold its speed averages 0, in a move the move's speed. */
+ZTEST(motor_position, test_observer)
+{
+	zassert_equal(motor_set_observer(motor, -1.0f), -EINVAL);
+	zassert_equal(motor_set_observer(motor, NAN), -EINVAL);
+	zassert_equal(motor_set_observer(motor, INFINITY), -EINVAL);
+	(void)start_hold();
+	zassert_ok(motor_set_observer(motor, 15.0f));
+	k_msleep(200);
+
+	double w = observer_mean(200);
+
+	zassert_within(w, 0.0, 0.2, "hold %f", w);
+	zassert_ok(motor_set_speed(motor, 5.0f));
+	k_msleep(300);
+	w = observer_mean(200);
+	zassert_within(w, 5.0, 0.3, "moving %f", w);
+	zassert_ok(motor_set_observer(motor, 0.0f));
+}
+
 /* Per-turn detent alignment: refusals, then a sweep that ends back where it began. */
 ZTEST(motor_position, test_align_detent)
 {
@@ -281,6 +313,7 @@ ZTEST(motor_position, test_align_detent)
 ZTEST(motor_position, test_not_supported)
 {
 	zassert_equal(motor_align_detent(motor, 0.5f, 1.0f, NULL), -ENOTSUP);
+	zassert_equal(motor_set_observer(motor, 15.0f), -ENOTSUP);
 	zassert_equal(motor_set_position(motor, 1.0f, 0.0f), -ENOTSUP);
 	zassert_equal(motor_set_torque(motor, 0.0f), -ENOTSUP);
 	zassert_equal(motor_set_speed_filter(motor, 70.0f), -ENOTSUP);

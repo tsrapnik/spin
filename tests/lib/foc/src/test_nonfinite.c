@@ -1046,6 +1046,7 @@ static const size_t seq_fields[] = {
 	offsetof(struct foc_seq_cfg, i_pol),      offsetof(struct foc_seq_cfg, t_pol_ramp),
 	offsetof(struct foc_seq_cfg, t_pol_meas), offsetof(struct foc_seq_cfg, bw_pos_hz),
 	offsetof(struct foc_seq_cfg, lag),        offsetof(struct foc_seq_cfg, bw_wfb_hz),
+	offsetof(struct foc_seq_cfg, bw_obs_hz),
 };
 
 /* Zero-speed start: HF_LOCK 20 ms, POLARITY 4 x 10 ms. */
@@ -1170,7 +1171,9 @@ static bool seq_pos_ok(const struct foc_seq *s)
 	       isfinite(s->i_ff) && in_range(s->ref.theta, -FOC_PI_F, FOC_PI_F) &&
 	       in_range(s->origin.theta, -FOC_PI_F, FOC_PI_F) && isfinite(s->pos_target) &&
 	       isfinite(s->w_move) && in_range(s->iq_target, -s->i_max, s->i_max) &&
-	       isfinite(s->w_fb) && s->a_wfb > 0.0f && s->a_wfb <= 1.0f;
+	       isfinite(s->w_fb) && s->a_wfb > 0.0f && s->a_wfb <= 1.0f && isfinite(s->w_obs) &&
+	       isfinite(s->d_obs) && isfinite(s->obs_e) && isfinite(s->i_acc) &&
+	       isfinite(s->obs_g[0]) && isfinite(s->obs_g[1]) && isfinite(s->obs_g[2]);
 }
 
 /* RUN with the position loop: n steps on status st, both modes. */
@@ -1236,6 +1239,20 @@ ZTEST(foc_nonfinite, test_seq_position)
 				zassert_true(seq_pos_ok(&s), "set_speed_filter x %e", (double)x);
 				seq_pos_drive(&s, (struct foc_status){.theta = 1.0f},
 					      "set_speed_filter", (double)x);
+				for (int fb = 0; fb <= 1; fb++) {
+					foc_seq_init(&s, &pc);
+					foc_seq_set_observer(&s, x);
+					foc_seq_set_observer_feedback(&s, fb != 0);
+					zassert_true(seq_pos_ok(&s), "set_observer x %e",
+						     (double)x);
+					seq_pos_drive(&s, (struct foc_status){.theta = 1.0f},
+						      "set_observer", (double)x);
+					/* On, with bad angles and speeds. */
+					foc_seq_set_observer(&s, 30.0f);
+					seq_pos_drive(&s,
+						      (struct foc_status){.theta = x, .omega_f = x},
+						      "observer", (double)x);
+				}
 			}
 			foc_seq_init(&s, &pc);
 			foc_seq_set_gains(&s, (k == 0 || k == 2) ? x : 20.0f,

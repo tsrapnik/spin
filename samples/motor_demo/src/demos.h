@@ -53,6 +53,9 @@ struct demo_cmd {
 	float speed; /**< Position moves: speed limit, rad/s; 0: max-speed-rpm. */
 };
 
+/** \brief Scale of the knob damping, 1 = DEMO_KNOB_ZETA (bench: "demo damp"). */
+extern float demo_knob_damp;
+
 /** \brief State of the running application. */
 struct demo {
 	struct demo_cfg cfg;
@@ -197,6 +200,7 @@ struct demo_in {
 	float pos;        /**< Rotor position, rad. */
 	float speed;      /**< Rotor speed, rad/s (the drive's averaged estimate). */
 	float speed_fast; /**< Rotor speed over the last 1 ms, rad/s (noisy, no lag). */
+	float speed_obs;  /**< Rotor speed from the drive's observer, rad/s; NaN: none. */
 	float dt;         /**< Time since the previous step, s. */
 };
 

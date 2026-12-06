@@ -192,6 +192,18 @@ properties:
       speed-bandwidth-hz (docs/LOG.md, position speed filter). Tune at run
       time with motor_set_speed_filter() / shell "motor filter <hz>".
 
+  speed-observer-hz:
+    type: int
+    default: 0
+    description: |
+      zero-speed = "hfi" only: speed observer, all three poles at this
+      frequency; 0 (default) is off. A model of the rotor (inertia-nano-kg-m2,
+      the torque constant) driven by the q current it is given and corrected
+      by the estimated angle, with a disturbance state for the rest (hand,
+      friction). Its speed (motor_status.observer_speed) is quiet and shows
+      the drive's own torque at once: the damping signal for stiff haptic
+      walls. Tune at run time with motor_set_observer().
+
   speed-mode-lag-degrees:
     type: int
     default: 30

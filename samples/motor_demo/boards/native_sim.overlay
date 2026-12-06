@@ -25,4 +25,6 @@
 	FIT1036_DT_HFI;
 	speed-bandwidth-hz = <25>;
 	max-speed-rpm = <1000>;
+	/* As the nucleo (motor_basic): the knob damps on the observer's speed. */
+	speed-observer-hz = <15>;
 };

@@ -204,6 +204,8 @@ static float detent_shape(float a)
  * turning, the friction curve is fed forward so the detents alone are felt.
  * Above DEMO_KNOB_RUN_RPM no torque pushes along the motion.
  */
+float demo_knob_damp = 1.0f;
+
 static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 {
 	const float s = DEMO_DETENT_DEG * DEG;
@@ -216,7 +218,10 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 	float t;
 	float k;
 
-	if (isfinite(in->speed_fast)) {
+	if (isfinite(in->speed_obs)) {
+		/* The observer: quiet and without lag, no further filter. */
+		d->w_knob = in->speed_obs;
+	} else if (isfinite(in->speed_fast)) {
 		d->w_knob += fminf(in->dt / DEMO_KNOB_TAU_S, 1.0f) * (in->speed_fast - d->w_knob);
 	}
 	if (isfinite(in->speed)) {
@@ -273,7 +278,7 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 	float r = fminf(a * (DEMO_DETENT_DEG / DEMO_KNOB_DAMP_FADE_DEG), 1.0f);
 	float wd = r * w + (1.0f - r) * d->cfg.cw * d->w;
 
-	t -= 2.0f * DEMO_KNOB_ZETA * sqrtf(k * d->cfg.inertia) * wd;
+	t -= demo_knob_damp * 2.0f * DEMO_KNOB_ZETA * sqrtf(k * d->cfg.inertia) * wd;
 	/* Never drive a runaway: above DEMO_KNOB_RUN_RPM only braking torque. */
 	if (fabsf(w) > DEMO_KNOB_RUN_RPM * RPM && t * w > 0.0f) {
 		t = 0.0f;
