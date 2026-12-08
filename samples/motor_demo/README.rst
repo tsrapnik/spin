@@ -10,9 +10,10 @@ them. The housing is the touch electrode: the bridge's switching edges
 drive it through the winding capacitance, a hand loads it, and a small
 add-on circuit on PA4 (``docs/HARDWARE.md``, "Housing touch front end")
 turns its swing into a voltage (``src/touch.c``; it works in every
-application while the drive is on). Two quick taps (30 to 180 ms each,
+application while the drive is on). Two quick taps (20 to 180 ms each,
 the second starting within 0.22 s of the first, the first after 0.5 s
-without a touch) count when the second is released; one tap, a grab, a
+without a touch, or 0.3 s after a double tap) count when the second is
+released; one tap, a grab, a
 hand close to the motor or a hand turning the rotor do not. While the
 motor current is above 0.25 A (a hand forcing the rotor) taps are not
 evaluated. Without the add-on only the button

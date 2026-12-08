@@ -1969,6 +1969,23 @@ the body as 1 kΩ in series with 36 pF for a tap and 125 pF for a grip). **Assum
 - **Open:** the same with R_m 22 kΩ fitted (does the current dependence go away?); 12 / 30 V; battery; the
   acceptance counts of the plan (T4.2).
 
+#### Detector v2, third valid recording: double taps in a row (2026-12-08)
+
+- **User, live with v2:** "works much better", still a few missed double taps. A third recording of valid double taps
+  only (56 s, 45 pairs, all five applications): v2 found 39.
+- **Missed:** four pairs that started 428–460 ms after the previous double tap (the 500 ms quiet time), one pair
+  whose first tap was 3.7 % deep, and one single dip without a visible partner (26.3 s).
+- **Quiet time:** 0.4 s finds the four, 0.35 s brings back a false event of the hand-turning recording. So the
+  500 ms stay, and after a detected double tap the next one may start after 300 ms (`TOUCH_QUIET_EVENT_S`): the same
+  counts for 0.2–0.35 s there and 0.4–0.5 s for the general quiet time.
+- **Threshold:** touch at −2.5 %, release at −1.2 %, tap ≥ 20 ms. With the tighter timing of v2 this no longer gives
+  the false event in the play recording that −2.5 % gave before; −2 % gives the same counts. The scope's hover
+  figure was −2.5 %; in the ADC recording a hovering hand reached −1.8 %, slowly (the reference follows).
+- **Result (C code, also as tests):** play 0 events; valid 38 of 38; valid3 44 of 45; first recording 4 real, 0
+  false. `trace_valid3.h` added (the recording's last 25 s without taps cut): 1.2 MB of traces now.
+- **Live trial (user):** "works well now"; no counts taken.
+- **Next (user):** R_m 22 kΩ will be fitted; then record again and re-check thresholds and the 0.25 A gate.
+
 ## Follow-up: HF angle correction and detent feedforward (P4.4, 2026-12-05)
 
 Goal: take out of the estimate what is repeatable (HF axis error) and then as much of the detent as the

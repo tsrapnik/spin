@@ -19,8 +19,9 @@
  * when TOUCH_REC_FRAC of the dip is recovered. A touch longer than
  * TOUCH_LONG_S is not a tap: its level becomes the reference (a grab, a
  * level change). A touch of TOUCH_TAP_MIN_S..TOUCH_TAP_MAX_S is a tap. The
- * first tap must start after TOUCH_QUIET_S without a touch; a second tap
- * starting within TOUCH_GAP_MAX_S of its end reports when it is released.
+ * first tap must start after TOUCH_QUIET_S without a touch
+ * (TOUCH_QUIET_EVENT_S after a double tap); a second tap starting within
+ * TOUCH_GAP_MAX_S of its end reports when it is released.
  * So three or more taps in a row are one event, and a hand that turns the
  * rotor, gripping again and again, is none. Above TOUCH_I_MAX_A a hand
  * forces the rotor and the pump output rises: nothing is evaluated.
@@ -168,7 +169,8 @@ bool touch_step(struct touch *t, float vout, float vbus, float i_abs, bool gate,
 	t->touched = false;
 	/* A second tap never starts a new pair: it began too soon after the first. */
 	t->first = tap && t->quiet && !event;
-	t->t_gap = 0.0f;
+	/* The next double tap may follow sooner than a first one after other touches. */
+	t->t_gap = event ? TOUCH_QUIET_S - TOUCH_QUIET_EVENT_S : 0.0f;
 	/* Released by the recovery with the level lower than before: not a new dip. */
 	t->base = fminf(t->base, t->r / (1.0f - TOUCH_OFF_FRAC));
 	return event;

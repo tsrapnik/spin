@@ -22,38 +22,41 @@
 #define TOUCH_VD_V   0.5f
 
 /** Length of the moving mean, s: one 50 Hz period. */
-#define TOUCH_WIN_S      0.02f
+#define TOUCH_WIN_S         0.02f
 /** Most samples in it: steps down to 0.5 ms; with longer steps the mean covers fewer. */
-#define TOUCH_WIN_MAX    40
+#define TOUCH_WIN_MAX       40
 /** After the bridge starts switching the pump settles for this long, s. */
-#define TOUCH_SETTLE_S   0.1f
+#define TOUCH_SETTLE_S      0.1f
 /**
  * Touched below the reference by this fraction of it, released again above
- * this one (bench, docs/LOG.md v4: the lightest taps are 4.8 % deep, the
- * level moves by 1.5 % with the rotor angle at low speed).
+ * this one (bench, docs/LOG.md v4: the lightest taps are 3.5-4.8 % deep,
+ * the level moves by 1.5 % with the rotor angle at low speed, a hovering
+ * hand lowers it by up to 1.8 %, slowly).
  */
-#define TOUCH_ON_FRAC    0.03f
-#define TOUCH_OFF_FRAC   0.015f
+#define TOUCH_ON_FRAC       0.025f
+#define TOUCH_OFF_FRAC      0.012f
 /** ... or once this fraction of the dip is recovered (the level may have moved). */
-#define TOUCH_REC_FRAC   0.6f
+#define TOUCH_REC_FRAC      0.6f
 /** The reference follows the mean with this time constant while not touched, s. */
-#define TOUCH_REF_S      0.15f
+#define TOUCH_REF_S         0.15f
 /** A tap is a touch of this length, s (bench: 38-116 ms). */
-#define TOUCH_TAP_MIN_S  0.03f
-#define TOUCH_TAP_MAX_S  0.18f
+#define TOUCH_TAP_MIN_S     0.02f
+#define TOUCH_TAP_MAX_S     0.18f
 /** A touch longer than this is the new reference level, s. */
-#define TOUCH_LONG_S     (TOUCH_TAP_MAX_S + 0.05f)
+#define TOUCH_LONG_S        (TOUCH_TAP_MAX_S + 0.05f)
 /** The second tap starts at most this long after the first one ended, s (bench: 96-149 ms). */
-#define TOUCH_GAP_MAX_S  0.22f
-/** The first tap starts after at least this long without a touch, s. */
-#define TOUCH_QUIET_S    0.5f
+#define TOUCH_GAP_MAX_S     0.22f
+/** The first tap starts after at least this long without a touch, s ... */
+#define TOUCH_QUIET_S       0.5f
+/** ... or this long after a double tap (bench: double taps in a row, 0.43 s apart). */
+#define TOUCH_QUIET_EVENT_S 0.3f
 /**
  * Above this motor current (A) nothing is evaluated: a hand forces the
  * rotor, and the pump output rises with the current (bench: +8 % at 0.8 A).
  */
-#define TOUCH_I_MAX_A    0.25f
+#define TOUCH_I_MAX_A       0.25f
 /** Bus voltage below which the reading is not evaluated, V. */
-#define TOUCH_VBUS_MIN_V 5.0f
+#define TOUCH_VBUS_MIN_V    5.0f
 
 /** \brief Detector state; set up with touch_init(). */
 struct touch {
@@ -117,7 +120,8 @@ float touch_vout(const struct touch *t, float r, float vbus);
  *
  * \return true once, when the second tap of a double tap is released. A
  *         double tap is two taps (TOUCH_TAP_MIN_S..TOUCH_TAP_MAX_S) at most
- *         TOUCH_GAP_MAX_S apart, the first after TOUCH_QUIET_S without a touch.
+ *         TOUCH_GAP_MAX_S apart, the first after TOUCH_QUIET_S without a touch
+ *         (TOUCH_QUIET_EVENT_S after a double tap).
  */
 bool touch_step(struct touch *t, float vout, float vbus, float i_abs, bool gate, float dt);
 

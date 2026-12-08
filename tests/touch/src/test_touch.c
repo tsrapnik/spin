@@ -149,9 +149,9 @@ ZTEST(touch, test_not_a_double_tap)
 	run(&s, 0.0f, 150);
 	taps(&s, 1, FIRM, 100, 0);
 	zassert_equal(s.events, 0);
-	/* Too small: a hand hovering (bench: -2.5 %), also in two short moves. */
-	taps(&s, 2, 0.025f, 100, 150);
-	run(&s, 0.025f, 5000);
+	/* Too small: a hand hovering (bench: -1.8 %), also in two short moves. */
+	taps(&s, 2, 0.02f, 100, 150);
+	run(&s, 0.02f, 5000);
 	run(&s, 0.0f, 1000);
 	zassert_equal(s.events, 0);
 	/* Too short. */
@@ -203,6 +203,7 @@ struct trace_rec {
 #include "trace_taps1.h"
 #include "trace_play.h"
 #include "trace_valid.h"
+#include "trace_valid3.h"
 
 static int hexval(char c)
 {
@@ -281,16 +282,30 @@ ZTEST(touch, test_recorded_valid)
 {
 	/*
 	 * 81 s with 38 double taps the user counts as valid, in all five
-	 * applications: 36 found. Missed: two very light ones (a tap of
-	 * 3.5 % and one of 27 ms).
+	 * applications: all found.
 	 */
 	float t_ev[64];
 	int n = replay(trace_valid, ARRAY_SIZE(trace_valid), t_ev, ARRAY_SIZE(t_ev));
 
-	zassert_equal(n, 36, "%d events", n);
+	zassert_equal(n, 38, "%d events", n);
 	/* None closer than 0.6 s: every pair counted once. */
 	for (int i = 1; i < n; i++) {
 		zassert_true(t_ev[i] - t_ev[i - 1] > 0.6f);
+	}
+}
+
+ZTEST(touch, test_recorded_valid3)
+{
+	/*
+	 * 56 s with 45 valid double taps, some only 0.43 s after the previous
+	 * one: 44 found (a single dip at 26.3 s has no visible partner).
+	 */
+	float t_ev[64];
+	int n = replay(trace_valid3, ARRAY_SIZE(trace_valid3), t_ev, ARRAY_SIZE(t_ev));
+
+	zassert_equal(n, 44, "%d events", n);
+	for (int i = 1; i < n; i++) {
+		zassert_true(t_ev[i] - t_ev[i - 1] > 0.5f);
 	}
 }
 
@@ -303,10 +318,23 @@ ZTEST(touch, test_more_taps_one_event)
 		run(&s, 0.0f, 1000);
 		taps(&s, n, FIRM, 100, 150);
 		zassert_equal(s.events, 1, "%d taps: %d events", n, s.events);
-		/* Once released for TOUCH_LOCK_S the next double tap counts. */
+		/* The next double tap counts. */
 		taps(&s, 2, FIRM, 100, 150);
 		zassert_equal(s.events, 2);
 	}
+
+	/* Double taps in a row, 0.43 s apart (bench): each one counts. */
+	struct sim s;
+
+	sim_init(&s, 24.0f);
+	run(&s, 0.0f, 1000);
+	for (int i = 0; i < 4; i++) {
+		run(&s, LIGHT, 70);
+		run(&s, 0.0f, 110);
+		run(&s, LIGHT, 80);
+		run(&s, 0.0f, 430);
+	}
+	zassert_equal(s.events, 4);
 }
 
 ZTEST(touch, test_bus_voltage)
