@@ -98,8 +98,8 @@ ZTEST(touch, test_front_end)
 ZTEST(touch, test_double_tap)
 {
 	static const float drops[] = {LIGHT, FIRM};
-	static const int lens[] = {40, 80, 120, 170};
-	static const int gaps[] = {60, 150, 210};
+	static const int lens[] = {40, 80, 120, 160};
+	static const int gaps[] = {60, 150, 180};
 
 	for (size_t d = 0; d < ARRAY_SIZE(drops); d++) {
 		for (size_t l = 0; l < ARRAY_SIZE(lens); l++) {
@@ -140,6 +140,9 @@ ZTEST(touch, test_not_a_double_tap)
 	zassert_equal(s.events, 0);
 	taps(&s, 2, FIRM, 100, 350);
 	zassert_equal(s.events, 0);
+	taps(&s, 2, FIRM, 100, 200);
+	zassert_equal(s.events, 0);
+	run(&s, 0.0f, 600);
 	taps(&s, 2, FIRM, 800, 150);
 	zassert_equal(s.events, 0);
 	taps(&s, 2, FIRM, 300, 150);
@@ -149,8 +152,8 @@ ZTEST(touch, test_not_a_double_tap)
 	run(&s, 0.0f, 150);
 	taps(&s, 1, FIRM, 100, 0);
 	zassert_equal(s.events, 0);
-	/* Too small: a hand hovering (bench: -1.8 %), also in two short moves. */
-	taps(&s, 2, 0.02f, 100, 150);
+	/* Too small (two short moves), and a hand hovering (bench: -1.8 %). */
+	taps(&s, 2, 0.009f, 100, 150);
 	run(&s, 0.02f, 5000);
 	run(&s, 0.0f, 1000);
 	zassert_equal(s.events, 0);
@@ -200,10 +203,8 @@ struct trace_rec {
 	const char *raw; /* ADC counts, three hex digits each. */
 };
 
-#include "trace_taps1.h"
 #include "trace_play.h"
 #include "trace_valid.h"
-#include "trace_valid3.h"
 
 static int hexval(char c)
 {
@@ -246,31 +247,13 @@ static int replay(const struct trace_rec *rec, size_t n, float *t_ev, int max)
 	return events;
 }
 
-ZTEST(touch, test_recorded_taps1)
-{
-	/*
-	 * Bench 2026-12-08 (docs/LOG.md, v4), zero-friction demo, 24 V, front
-	 * end without R_m: two light double taps (10.2 s, 12.0 s), two firm
-	 * ones (15.4 s, 17.1 s), a 6 s grab, a hand hovering, then the rotor
-	 * turned by hand with 20 touches (38-51 s).
-	 */
-	static const float expect[] = {10.25f, 12.0f, 15.4f, 17.1f};
-	float t_ev[8];
-	int n = replay(trace_taps1, ARRAY_SIZE(trace_taps1), t_ev, ARRAY_SIZE(t_ev));
-
-	zassert_equal(n, ARRAY_SIZE(expect), "%d events", n);
-	for (int i = 0; i < n; i++) {
-		zassert_within((double)t_ev[i], (double)expect[i], 0.15, "event %d at %d ms", i,
-			       (int)(t_ev[i] * 1e3f));
-	}
-}
-
 ZTEST(touch, test_recorded_play)
 {
 	/*
-	 * 163 s of playing with the motor in all five applications, switched
+	 * Bench 2026-12-08 (docs/LOG.md, v4), 24 V, front end with R_m = 22 kOhm:
+	 * 142 s of playing with the motor in all five applications, switched
 	 * with the button, without a double tap: turning and blocking the
-	 * rotor (i_q at the 0.8 A limit for a quarter of the time), grabs.
+	 * rotor (i_q up to the 0.8 A limit), grabs, about 70 touches.
 	 */
 	float t_ev[4];
 	int n = replay(trace_play, ARRAY_SIZE(trace_play), t_ev, ARRAY_SIZE(t_ev));
@@ -281,31 +264,20 @@ ZTEST(touch, test_recorded_play)
 ZTEST(touch, test_recorded_valid)
 {
 	/*
-	 * 81 s with 38 double taps the user counts as valid, in all five
-	 * applications: all found.
+	 * Same set-up, 122 s with 65 double taps the user counts as valid, in
+	 * all five applications, some 0.45 s after the previous one: all found
+	 * (the lightest taps are 1.6 % deep). Not found, as intended: a grab of 0.4 s (27.3 s) and
+	 * a pair 0.36 s apart (66.8 s).
 	 */
-	float t_ev[64];
+	float t_ev[80];
 	int n = replay(trace_valid, ARRAY_SIZE(trace_valid), t_ev, ARRAY_SIZE(t_ev));
 
-	zassert_equal(n, 38, "%d events", n);
+	zassert_equal(n, 65, "%d events", n);
 	/* None closer than 0.6 s: every pair counted once. */
 	for (int i = 1; i < n; i++) {
 		zassert_true(t_ev[i] - t_ev[i - 1] > 0.6f);
-	}
-}
-
-ZTEST(touch, test_recorded_valid3)
-{
-	/*
-	 * 56 s with 45 valid double taps, some only 0.43 s after the previous
-	 * one: 44 found (a single dip at 26.3 s has no visible partner).
-	 */
-	float t_ev[64];
-	int n = replay(trace_valid3, ARRAY_SIZE(trace_valid3), t_ev, ARRAY_SIZE(t_ev));
-
-	zassert_equal(n, 44, "%d events", n);
-	for (int i = 1; i < n; i++) {
-		zassert_true(t_ev[i] - t_ev[i - 1] > 0.5f);
+		zassert_false(t_ev[i] > 27.0f && t_ev[i] < 28.5f);
+		zassert_false(t_ev[i] > 66.5f && t_ev[i] < 67.6f);
 	}
 }
 

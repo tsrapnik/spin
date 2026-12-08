@@ -191,12 +191,11 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   that the first sound after a reset is as loud as the ones after a switch.
 
 ## Hardware
-- **Housing touch, real implementation** (the demo prototype has neither; PLAN.md v4, user 2026-12-08):
-  R_m 22 kΩ pulse-rated in series with the 47 pF tap (R_m·C_m ≈ 1 µs: the pump follows the settled housing voltage
-  instead of edge ringing, and it limits the diode current), tap capacitor rated ≥ 2 kV, a ≤ 15 pF ≈ 6 V
-  bidirectional ESD diode at the pump input, no TVS on the housing. The thresholds must be re-recorded with R_m.
-  Without R_m the pump output rises with the motor current (+8 % at 0.8 A, LOG.md v4, "Detector v2"); whether R_m
-  removes that is the first thing to measure.
+- **Housing touch, real implementation** (PLAN.md v4, user 2026-12-08): the demo prototype has R_m 22 kΩ since
+  2026-12-08 (it removed the dependence of the pump output on the motor current and the rotor angle, LOG.md v4,
+  "R_m 22 kΩ fitted"); a product needs it pulse-rated, the tap capacitor rated ≥ 2 kV, a ≤ 15 pF ≈ 6 V
+  bidirectional ESD diode at the pump input and no TVS on the housing. The ESD diode's capacitance changes the
+  level: record the thresholds again.
 - **Housing touch with a loaded housing: four wires through one core** (user 2026-12-08; **the only valid
   alternative to circuit B**, estimates, nothing built; LOG.md, v4, "Loaded housing: four wires through one core";
   PLAN.md T6). For when the housing's common-mode voltage must come down (EMC). The housing is loaded with a C0G

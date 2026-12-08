@@ -1986,6 +1986,65 @@ the body as 1 kΩ in series with 36 pF for a tap and 125 pF for a grip). **Assum
 - **Live trial (user):** "works well now"; no counts taken.
 - **Next (user):** R_m 22 kΩ will be fitted; then record again and re-check thresholds and the 0.25 A gate.
 
+#### R_m 22 kΩ fitted: first measurements (2026-12-08)
+
+- **User:** the 22 kΩ series resistor is fitted (front end now as designed; still no ESD parts). After power-up the
+  demo was in an under-voltage fault (24 V switched on after the board booted); restarted with `demo app 1`.
+- **Hands off, speed demo at −8 rad/s (15 s, `demo touch log`):** 1965 counts (1.583 V; without R_m 2046 counts,
+  1.649 V at −44 rad/s): −4 %, ratio 0.908 (was 0.945). Noise 1.9 counts sd per sample (was 7.7), 0.48 counts on 20 ms
+  means (was 1.0). Ratio on the 20 ms mean 0.9073–0.9088, a spread of 0.16 %; without R_m in the same demo at the same
+  speed the spread was 1.5 % with a 69 ms period.
+- **Speed steps without a hand (`demo pot` 800 / 200 / 800 …, ±61 rad/s, |i_q| ≤ 146 mA: the ramp keeps the current
+  low):** ratio 0.9063–0.9094 over the whole run (0.3 %), no touch flagged, no event.
+- **High current without a hand: sounds with the motor stopped** (`sound play freewheel` at 300 / 800 / 1400 mA,
+  excitation on the d axis): ratio 0.9118 / 0.9118 / 0.9122 (means over ≈ 0.6 s each). No dependence on the current
+  up to 1.4 A. Without R_m the ratio was 8 % higher at 0.8 A, but that was measured in RUN with a hand blocking the
+  rotor; the like-for-like check (play recording with R_m) is still to do.
+- **Reading:** consistent with the suspected cause (edge overshoot and ringing rectified by the pump without R_m):
+  the level dropped, the per-sample noise fell to a quarter, and the dependence on angle and current is gone in these
+  tests.
+- **Open:** play and valid recordings with R_m; re-tune thresholds, the 0.25 A gate (may no longer be needed for the
+  level, still useful against a hand on the rotor) and replace the traces in `tests/touch`.
+
+#### R_m 22 kΩ fitted: recordings and thresholds (2026-12-08)
+
+- **Play recording (142 s, all five applications, no double tap, ≈ 70 touches, firmware as committed):** no event.
+  With a hand blocking the rotor at 700–900 mA the ratio is 0.762 in the median and at most 0.805, never above the
+  released 0.908: the rise of 8 % at 0.8 A without R_m is gone, what remains at high current is the hand itself.
+- **Valid recording (122 s, all five applications; user: one accidental grab, two slow double taps that should not
+  count):** 65 pairs of dips ≤ 0.22 s apart. Firmware (−2.5 % / −1.2 %): 57 events, none wrong; the grab (27.3 s,
+  0.4 s long, 571 mA) and a pair 0.36 s apart (66.8 s) gave none, as intended. The second slow pair cannot be told
+  apart in the recording (candidate: 15.85 / 16.36 s, first dip only 2 %). In the 8 misses one tap is only
+  1.7–2.5 % deep (the other 1.7–5.6 %). Pairs 0.43–0.47 s after the previous one are found.
+- **Threshold sweep on both recordings (events in play / valid):** −2.5 %: 0 / 57; −2 %: 0 / 59; −1.75 %: 0 / 60;
+  −1.5 %: 1 / 64; −1.25 %: 1 / 65. The false event at −1.5 % is two dips of 2.4 and 1.8 % 0.22 s apart with a hand
+  at the housing (zero friction); two of the valid pairs are just as shallow, so depth cannot separate them.
+  **Chosen: touch at −2 %, release at −1 %** (0.25 % of margin to the last clean setting; 59 of 65).
+- **Current gate:** 0.25 A and 0.5 A give the same counts; without the gate 2–3 false events in the play recording
+  (hand turning the rotor). The gate stays at 0.25 A: no longer needed for the level, still needed against the hand.
+- **A stale replay library cost a detour:** the host replay first showed 43 events against the firmware's 57; it was
+  built before the last detector change. Rebuilt from the sources it matches the firmware event for event.
+- **Tests:** the four traces recorded without R_m are replaced by these two (`trace_play.h`, `trace_valid.h`);
+  14 cases.
+
+#### Lower threshold, shorter gap (2026-12-08)
+
+- **User:** works well with −2 %; dry fingers are missed now and then, and the earth return (24 V adapter without
+  earth pin) can be worse elsewhere. How low can the threshold go?
+- **Noise is not the limit:** hands off (idle, speed steps, sounds up to 1.4 A) the detector flags no touch at all
+  down to −0.75 % (lowest tried); the 20 ms mean has 0.025 % of noise, the level moves by 0.3 %.
+- **The hand is:** the one false event of the sweep (play, 100.3 s, zero friction) appears at every threshold from
+  −1.5 % to −0.75 %: two real contacts of 2.4 and 1.8 %, 65–110 ms long, 187–215 ms apart, a hand spinning the rotor.
+  In the play recording such rhythmic touches come 195–400 ms apart; in the valid recording the gap inside a pair is
+  43–165 ms at every threshold (earlier recordings 96–149 ms).
+- **Chosen: touch at −1.25 %, release at −0.6 %, gap ≤ 190 ms (was 220).** Play: 0 events; valid: 65 of 65, none on
+  the grab or the slow pair (−1 %: 64, −0.75 %: 67 with one false event even with the shorter gap). Flashed.
+- **Margin:** the lightest valid taps are 1.6–2.5 % deep, firm ones 8–13 %: the lightest survive a signal 25 % weaker,
+  firm taps one six times weaker. The timing margin is the thin one: 25 ms above the slowest valid pair, 5 ms below
+  the fastest play pair.
+- **Tests:** synthetic cases follow (gap 180 ms counts, 200 ms does not; two moves of 0.9 % do not count);
+  `trace_valid.h` now gives 65 events.
+
 #### Loaded housing: four wires through one core (reasoning, 2026-12-08)
 
 Question (user): keep the present circuit, load the housing much more and add an op amp: can the housing's

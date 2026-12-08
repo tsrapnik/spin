@@ -29,12 +29,12 @@
 #define TOUCH_SETTLE_S      0.1f
 /**
  * Touched below the reference by this fraction of it, released again above
- * this one (bench, docs/LOG.md v4: the lightest taps are 3.5-4.8 % deep,
- * the level moves by 1.5 % with the rotor angle at low speed, a hovering
- * hand lowers it by up to 1.8 %, slowly).
+ * this one (bench with R_m fitted, docs/LOG.md v4: light taps are 1.7-5 %
+ * deep; hands off nothing is flagged down to 0.75 %, the level varies by
+ * 0.3 %).
  */
-#define TOUCH_ON_FRAC       0.025f
-#define TOUCH_OFF_FRAC      0.012f
+#define TOUCH_ON_FRAC       0.0125f
+#define TOUCH_OFF_FRAC      0.006f
 /** ... or once this fraction of the dip is recovered (the level may have moved). */
 #define TOUCH_REC_FRAC      0.6f
 /** The reference follows the mean with this time constant while not touched, s. */
@@ -44,8 +44,11 @@
 #define TOUCH_TAP_MAX_S     0.18f
 /** A touch longer than this is the new reference level, s. */
 #define TOUCH_LONG_S        (TOUCH_TAP_MAX_S + 0.05f)
-/** The second tap starts at most this long after the first one ended, s (bench: 96-149 ms). */
-#define TOUCH_GAP_MAX_S     0.22f
+/**
+ * The second tap starts at most this long after the first one ended, s (bench:
+ * 43-165 ms; a hand spinning the rotor touches every 195 ms or slower).
+ */
+#define TOUCH_GAP_MAX_S     0.19f
 /** The first tap starts after at least this long without a touch, s ... */
 #define TOUCH_QUIET_S       0.5f
 /** ... or this long after a double tap (bench: double taps in a row, 0.43 s apart). */

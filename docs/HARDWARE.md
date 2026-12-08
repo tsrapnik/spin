@@ -149,11 +149,14 @@ housing ──47 pF──●──▶|──●──1 kΩ── PA4 (CN7-32)
 | Load | 47 kΩ ∥ 47 nF | Output ≈ 2 ms time constant |
 | Series resistor | 1 kΩ | Protects PA4 while the MCU is unpowered |
 
-- Output at 24 V: ≈ 1.65 V released, −8 % light touch, −19 % firm grip (LOG.md, v4, 2026-12-08).
+- Output at 24 V with the 22 kΩ fitted: ≈ 1.58 V released (LOG.md, v4, 2026-12-08); without it ≈ 1.65 V, −8 % light touch,
+  −19 % firm grip, and a rise of 8 % at 0.8 A motor current.
 - **Earth:** board GND needs an AC path to earth (≥ ≈ 1 nF). A laptop charger on the USB side provides it; on
   battery the touch still shows, with mains hum (not measured yet).
-- **Not in the demo prototype, needed in a real implementation** (user decision 2026-12-08): 22 kΩ pulse-rated in
-  series with the tap capacitor; tap capacitor ≥ 2 kV; a ≤ 15 pF ≈ 6 V bidirectional ESD diode at the diode node;
+- **22 kΩ in series with the tap capacitor** (between the capacitor and the diodes; fitted 2026-12-08, not in the
+  drawing above): without it the pump rectifies edge ringing and the output depends on the motor current.
+- **Not in the demo prototype, needed in a real implementation** (user decision 2026-12-08): the 22 kΩ pulse-rated;
+  tap capacitor ≥ 2 kV; a ≤ 15 pF ≈ 6 V bidirectional ESD diode at the diode node;
   no TVS on the housing. See FEATURES.md, Hardware.
 - ⚠ Photo of the board and the wiring: to be added.
 
