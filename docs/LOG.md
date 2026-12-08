@@ -1818,6 +1818,59 @@ free on the IHM16M1 since R39 is not fitted), read as an aux channel in the 1 ms
   Every rest within 2° of a detent. Host check of `knob_step()`: ±2.5° noise on the midpoint, 20 000 steps, no
   detent change and a constant torque; NaN position → 0 Nm. Not yet on the bench.
 
+#### T1/T2/T3: front end on the bench, read path, detector (2026-12-08)
+
+- **Front end built (user) without R_m:** 47 pF tap straight into the diode pump, 47 kΩ ∥ 47 nF, 1 kΩ to PA4. First
+  attempt showed a copy of the housing steps at the output (−0.2 … 4.2 V, clamped only at the bottom): no working
+  47 nF / second diode at the probed node; fixed by the user.
+- **Scope (Hantek 2D72 read over USB, ×10 probe on N, 24 V, drive holding):** V_out 1.56–1.62 V released, flat within
+  ±2 mV over 60 s (0.5 s means); firm grip 1.263 V (−19 %), light one-finger touch 1.43 V (−8.4 %), back to exactly
+  1.560 V; a hand next to the housing −2.5 %. Ripple ≤ 50 mV pp (scope resolution), spikes ≤ 0.3 V pp. Prediction
+  was 1.48 V / −10 % / −19…22 %: V_out is ≈ 10 % high, which is part tolerance or edge ringing pumped without R_m
+  (not separated).
+- **Housing swing reading not usable:** the ×10 probe showed 26.2–26.7 Vpp in three ≈ 8.8 V steps at a 24 V supply,
+  more than a divider can give; back-calculated from V_out it is ≈ 22.7 Vpp. Probe compensation suspected, to be
+  checked on a phase terminal (must read 24 Vpp). The 1 MΩ ×1 probe on N lowers V_out by ≈ 4 %.
+- **Decision (user):** the demo set-up stays without R_m and without ESD parts; both are noted for a real
+  implementation (HARDWARE.md, FEATURES.md).
+- **Read path (T2.1):** PA4 = `aux-adc-channels` index 1. At the ADC, motor at −430 rpm in the speed demo: 2046 counts
+  (1.649 V, no probe), 7.7 counts sd per sample, 1.1 counts sd on 20-sample means; r = 0.945 ± 0.002 on the 20 ms mean
+  (with 2 V_f = 0.5 V assumed). Touch read + detector step: 27 µs wall minimum, ≈ 50 µs typical, 107 µs maximum,
+  with one or more PWM interrupts (≈ 21 µs each) inside: about 6 µs of thread time, not measured directly.
+- **Loop period is 1.21 ms, not 1 ms** (`k_msleep(1)` plus the loop body, rounded to 100 µs ticks; it was not 1 ms
+  before either): a fixed 20-sample window would be 24 ms and leave 16 % of 50 Hz hum. The moving mean now covers
+  20 ms at the measured mean step.
+- **Detector (T3.1) differs from the plan in two points:** a moving 20 ms mean evaluated every step, not 20 ms
+  blocks (a tap is 80–120 ms: time resolution); and the event is reported at the release of the second tap with a
+  400 ms lock afterwards, because waiting 400 ms for a third tap contradicts the 150 ms latency target. Baseline up
+  in 0.5 s, down in 5 s.
+- **Tests:** `tests/touch` 10 cases (tap lengths and gaps × light/firm, single tap, grab, hover,
+  3–6 taps, 12/24/30 V, 3 % hum, drift, gate, step 0.5–5 ms, stuck, non-finite) pass on native_sim; the sample on
+  native_sim switches the application on a double tap sent with `demo touch 100` / `0`, not on a 2 s grab.
+- **Open:** taps on the bench (T2.2), the detector on recorded traces, r against speed and bus voltage, battery
+  operation (T1.3), ISR timing (T4.2), the guide PDF.
+
+#### T2.2 first recording: double taps against a hand turning the rotor (2026-12-08)
+
+- **Recording (60 s, `demo touch log`, zero-friction demo, 24 V, charger plugged in, user):** two light and two firm
+  double taps, a 6 s grab, a hand hovering, then the rotor turned by hand. Loop step 1.32 ms while recording.
+- **Taps:** 58–89 ms long, 110–140 ms apart, 6.2–7.3 % (light) and 8.4–9.4 % (firm) below the baseline: short taps do
+  not reach the −19 % of a grip. All four double taps detected. Firm taps on the free rotor spin it up to
+  17 rad/s. Grab: −16 %, no event. Hover: at most −1.8 %, the baseline follows (0.9464 → 0.9399), no touch.
+- **Problem: three false double taps while turning the rotor by hand.** The hand grips again and again: 20 touches
+  of 75–420 ms, 150–700 ms apart. With the first rules (tap ≤ 600 ms, gap ≤ 700 ms) the pairs 266 ms + 320 ms gap,
+  92 ms + 690 ms gap and 84 ms + 700 ms gap counted.
+- **Rotor motion does not separate them:** 26–58 rad/s while turning against up to 17 rad/s for a real tap on the
+  free rotor, and taps must also work at 300 rpm (31 rad/s).
+- **Fix: timing.** Tap ≤ 250 ms, gap ≤ 300 ms, and the first tap must start after 400 ms without any touch (this
+  replaces the 400 ms lock after an event). The C code replayed on the recording: exactly the four double taps.
+  Margins on this recording: real taps ≤ 89 ms / gaps ≤ 140 ms; the closest false pair needs both a 266 ms tap and a
+  320 ms gap.
+- **Limits:** one person, one application, one session. Two quick flicks of the rotor after a pause are a double
+  tap by these rules. Slow double tappers (gap > 300 ms) are not detected.
+- The recording is a regression test: `tests/touch` `test_recorded_taps1` (`trace_taps1.h`, 177 kB, generated by
+  `scripts/touch_log.py header`); `test_hand_on_the_rotor` is the synthetic version.
+
 #### Grounding the housing: housing voltage against touch signal (model, 2026-12-08)
 
 Question (user): ground the housing through a resistor and read the voltage across it with an op amp. How accurate
@@ -1882,6 +1935,39 @@ the body as 1 kΩ in series with 36 pF for a tap and 125 pF for a grip). **Assum
 - **Open, to measure before a design decision:** edge time at the phase terminal, loaded and unloaded; the body's
   series resistance (housing step response with and without a touch at ≤ 100 ns/div); one bench point each with
   1 nF and 4.7 nF to GND (V_out, tap size, hover, noise); emissions with the housing floating against bonded.
+
+#### Detector v2: the released level moves; local reference and current gate (2026-12-08)
+
+- **User, live:** many false positives and negatives with the rules above. Two more recordings (`demo touch log` in
+  10 s pieces without a gap, all five applications switched with the button): 163 s of play without a double tap
+  (280 touches by the old detector), 81 s with 38 double taps the user counts as valid.
+- **Valid taps:** 38–116 ms long, 96–149 ms apart, the weaker tap of a pair 4.8–9.6 % deep, |i_q| ≤ 150 mA, at least
+  0.67 s between pairs.
+- **Finding 1: the released level depends on the operating point.** Quiet stretches of the valid recording: spread
+  (1 %–99 %) 1.5 % in the speed demo at −8 rad/s (periodic, 69 ms), 0.3–0.8 % holding, 3.0 % in the zero-friction
+  demo; level per application 0.943–0.955. After a tap that pushed the free rotor the level stayed 2.1 % and 2.9 %
+  lower: with the release at −2 % of a slow baseline the touch never ended (825 ms and 3.1 s "touches").
+- **Finding 2: the pump output rises with the motor current.** Median ratio against |i_q| (20 ms means, play
+  recording): 0.94 up to 150 mA, 0.97 at 400–500 mA, 1.02 at 700–900 mA (p98 1.05), both signs alike; V_bus 23.2–25.5 V
+  meanwhile (normalised). A ratio above 1 is not a divider: the pump adds charge. Not explained yet; suspected: edge
+  overshoot and ringing at hard commutation, which the pump rectifies without R_m (the reason R_m is in the design).
+  Not tested with R_m fitted. The old baseline followed these bursts up within 0.5 s; the normal level afterwards
+  was a −10 % "touch" for up to 10 s: false events and blind time. The rotor was at the 0.8 A limit for about a
+  quarter of the play recording.
+- **Detector v2** (`touch.c`): dips against a local reference (0.15 s), release also at 60 % recovery of the dip, a
+  touch over 230 ms becomes the reference; tap 30–180 ms, gap ≤ 220 ms, 500 ms quiet before the first tap; nothing
+  evaluated at |i_q| ≥ 0.25 A (i_q smoothed over 10 ms in main.c), and quiet time needed again afterwards; after an
+  application switch a first tap counts at once. Touch at −3 %, release at −1.5 %.
+- **Result (the C code on the recordings, also as tests):** play 0 events (8 without the current gate); valid 36 of
+  38, missed are a pair with a 3.5 % tap and one with a 27 ms tap; first recording: its 4 double taps, none from the
+  hand turning. The same counts for tap ≤ 130–180 ms × gap ≤ 180–220 ms × quiet 0.4–0.5 s; touch at −2.5 % finds
+  38 of 38 but gives one false event in the play recording.
+- **Limits:** one person, one session, 24 V, charger plugged in. No double tap while a hand loads the rotor above
+  0.25 A (and not at speeds or loads that need it). The traces are 1 MB of test source
+  (`tests/touch/src/trace_*.h`).
+- **Live trial of v2 (user):** "works much better now"; no counts taken.
+- **Open:** the same with R_m 22 kΩ fitted (does the current dependence go away?); 12 / 30 V; battery; the
+  acceptance counts of the plan (T4.2).
 
 ## Follow-up: HF angle correction and detent feedforward (P4.4, 2026-12-05)
 

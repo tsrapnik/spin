@@ -208,11 +208,12 @@ tests/lib/foc/                  # unit tests, test_nonfinite.c for every API fun
 tests/sim/                      # closed-loop scenarios on the plant (no devices); test_hfi_{cycle,start,robust}.c,
                                 # test_low_speed.c (v2 baseline), test_position.c (v3 acceptance)
 tests/power_stage/              # sim power-stage driver: API contract + closed loop through the API
+tests/touch/                    # double-tap detector of samples/motor_demo on synthetic traces
 tests/motor/                    # device layer on sim power stage; hfi.overlay + test_hfi.c, test_position.c (pmsm.motor.hfi),
                                 # test_excite.c, test_shell.c, test_trace.c
 samples/motor_basic/            # shell sample (native_sim: align + I/f; nucleo: HFI, sounds, ps timing, trace)
 samples/motor_demo/             # five button-selected applications on the pot (speed, position, multiturn, knob,
-                                # zero friction), triple-twist switch, sounds; doc/motor_demo.pdf
+                                # zero friction), double tap on the housing (src/touch.c), sounds; doc/motor_demo.pdf
 samples/common/sound/           # square-wave synth used as excitation source (motor_basic, motor_demo)
 samples/power_stage_pwm/        # M5.1 scope check: fixed duties, debug pin per cycle (nucleo_c542rc)
 samples/hfi_bench/              # v2/v3 bench: AS5600 reference (enc), HF sweeps (hfi), zero-speed starts/profiles,

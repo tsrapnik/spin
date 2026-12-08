@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Record and summarise the housing-touch input of samples/motor_demo.
+
+The firmware prints one line per 20 ms on "demo touch log <s>":
+  u,t_ms,app,state,flags,vbus_mV,ratio,baseline (1e-4),speed (0.01 rad/s),
+  iq (0.1 mA),raw
+with raw = the ADC count of each 1 ms step as three hex digits and flags
+1 touched, 2 double tap, 4 evaluated. The lines are saved as they come.
+
+  scripts/touch_log.py record --secs 30 -o trace.csv   # "touch trace.csv.stop" ends it early
+  scripts/touch_log.py summary trace.csv
+  scripts/touch_log.py header trace.csv -n taps1 -o tests/touch/src/trace_taps1.h
+
+The serial port must not be held by a monitor. Run with python3 -I.
+"""
+
+import argparse
+import sys
+import time
+
+FIELDS = ("t_ms", "app", "state", "flags", "vbus_mv", "ratio", "base", "w", "iq")
+VREF = 3.3
+COUNTS = 4096.0
+
+
+CHUNK_S = 10
+
+
+def record(args):
+    """Record in pieces of CHUNK_S (the firmware joins them without a gap); stops
+    early when the file <output>.stop appears."""
+    import os
+    import serial
+
+    s = serial.Serial(args.port, 115200, timeout=0.2)
+    s.reset_input_buffer()
+    stop = args.output + ".stop"
+    t_end = time.time() + args.secs
+    n = 0
+    lost = 0
+    buf = b""
+    with open(args.output, "w") as f:
+        f.write(",".join(FIELDS) + ",raw\n")
+        while time.time() < t_end and not os.path.exists(stop):
+            chunk = max(1, min(CHUNK_S, int(t_end - time.time() + 0.5)))
+            s.write(f"demo touch log {chunk}\r".encode())
+            deadline = time.time() + chunk + 3
+            done = False
+            while time.time() < deadline and not done:
+                buf += s.read(4096)
+                *full, buf = buf.split(b"\n")
+                for raw in full:
+                    text = raw.decode(errors="replace").strip()
+                    k = text.find("u,")
+                    if k >= 0 and text.count(",") >= 10:
+                        f.write(text[k + 2:] + "\n")
+                        n += 1
+                    elif "touch log end" in text:
+                        lost += int(text.split("end,")[1].split()[0])
+                        done = True
+            f.flush()
+            if not done:
+                sys.exit("no end of the recording: is the firmware samples/motor_demo, "
+                         "and the port free?")
+    if os.path.exists(stop):
+        os.remove(stop)
+    print(f"{n} records saved to {args.output}, {lost} lost")
+
+
+def load(path):
+    """Return a list of records: dict of the block fields plus 'raw' (list of counts)."""
+    recs = []
+    with open(path) as f:
+        next(f)
+        for line in f:
+            p = line.strip().split(",")
+            if len(p) != len(FIELDS) + 1 or len(p[-1]) % 3:
+                continue
+            try:
+                r = {k: int(v) for k, v in zip(FIELDS, p)}
+                r["raw"] = [int(p[-1][i:i + 3], 16) for i in range(0, len(p[-1]), 3)]
+            except ValueError:
+                continue
+            recs.append(r)
+    return recs
+
+
+def summary(args):
+    recs = load(args.file)
+    if not recs:
+        sys.exit("no records")
+    raw = [c for r in recs for c in r["raw"]]
+    n = len(raw)
+    mean = sum(raw) / n
+    sd = (sum((c - mean) ** 2 for c in raw) / n) ** 0.5
+    span = (recs[-1]["t_ms"] - recs[0]["t_ms"]) / 1000
+    print(f"{span:.1f} s, step {span / max(n - len(recs[0]['raw']), 1) * 1e3:.3f} ms")
+    print(f"{len(recs)} records, {n} samples: raw mean {mean:.1f} counts "
+          f"({mean / COUNTS * VREF:.3f} V), sd {sd:.2f}, min {min(raw)}, max {max(raw)}")
+    ratio = [r["ratio"] * 1e-4 for r in recs if r["flags"] & 4 and r["ratio"]]
+    if ratio:
+        print(f"ratio {min(ratio):.4f} .. {max(ratio):.4f}, baseline "
+              f"{recs[-1]['base'] * 1e-4:.4f}, vbus {recs[-1]['vbus_mv'] / 1000:.2f} V")
+    # Touches: runs of records with the touched flag; the drop from the 20 ms block means.
+    t0 = recs[0]["t_ms"]
+    run = None
+    for r in recs + [dict(recs[-1], flags=0, t_ms=recs[-1]["t_ms"] + 20)]:
+        if r["flags"] & 1:
+            if run is None:
+                run = [r["t_ms"], r["base"], r["ratio"]]
+            run[2] = min(run[2], r["ratio"])
+            end = r["t_ms"]
+        elif run is not None:
+            drop = 100.0 * (1.0 - run[2] / run[1]) if run[1] else 0.0
+            print(f"  touch at {(run[0] - t0) / 1000:7.2f} s, about {end - run[0] + 20:5d} ms, "
+                  f"deepest {drop:4.1f} % below the baseline")
+            run = None
+    for r in recs:
+        if r["flags"] & 2:
+            print(f"  double tap at {(r['t_ms'] - t0) / 1000:7.2f} s")
+
+
+def header(args):
+    """A recording as C arrays for tests/touch (replayed through the detector)."""
+    recs = load(args.file)
+    if not recs:
+        sys.exit("no records")
+    n = args.name
+    out = ["/*", " * SPDX-License-Identifier: MIT", " *",
+           " * Bench recording of the housing touch input, generated by",
+           f" * scripts/touch_log.py header from {args.file.split('/')[-1]}: per record the time since",
+           " * the previous one (ms), the bus voltage (mV), i_q (0.1 mA), whether the",
+           " * firmware evaluated it, and the ADC count of each loop step as three hex",
+           " * digits.", " */", "",
+           "/* clang-format off */",
+           f"static const struct trace_rec trace_{n}[] = {{"]
+    prev = recs[0]["t_ms"] - 25
+    for r in recs:
+        raw = "".join(f"{c:03x}" for c in r["raw"])
+        out.append(f'\t{{{min(r["t_ms"] - prev, 65535)}, {r["vbus_mv"]}, {r["iq"]}, '
+                   f'{1 if r["flags"] & 4 else 0}, "{raw}"}},')
+        prev = r["t_ms"]
+    out += ["};", "/* clang-format on */", ""]
+    with open(args.output, "w") as f:
+        f.write("\n".join(out))
+    print(f"{len(recs)} records written to {args.output}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    rec = sub.add_parser("record")
+    rec.add_argument("--port", default="/dev/ttyACM0")
+    rec.add_argument("--secs", type=int, default=20)
+    rec.add_argument("-o", "--output", required=True)
+    rec.set_defaults(func=record)
+    summ = sub.add_parser("summary")
+    summ.add_argument("file")
+    summ.set_defaults(func=summary)
+    hdr = sub.add_parser("header")
+    hdr.add_argument("file")
+    hdr.add_argument("-n", "--name", required=True)
+    hdr.add_argument("-o", "--output", required=True)
+    hdr.set_defaults(func=header)
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

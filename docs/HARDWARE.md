@@ -110,6 +110,7 @@ Only ADC1 is available, so the two phase currents per cycle are sampled sequenti
 | Signal | IHM16M1 | MCU pin | Peripheral |
 |---|---|---|---|
 | Speed trimmer R17 | CN7-35 | PC2 | ADC1_IN10, read by `samples/motor_demo` (`aux-adc-channels`, regular conversion). Turning right lowers the reading (`CONFIG_DEMO_POT_INVERT`). ⚠ Mechanical travel (270° assumed) not checked |
+| Housing touch front end (add-on, below) | CN7-32 | PA4 | ADC1_IN4, second `aux-adc-channels` entry of `samples/motor_demo`. R39 on the IHM16M1 is not fitted, the pin is free |
 | PCB NTC | CN10-34 | PC4 | ADC1_IN2. Shared with user-USB VBUS detection |
 | Current-limit REF (PWM) | CN10-27 | PB4 | TIM15_CH1 / LPTIM1_CH2 |
 | BEMF U/V/W dividers | CN7-38 / 37 / 36 | PC0 / PC3 / PC5 | ADC (6-step only): ADC1_IN8 / IN11 / IN5. CN7-36 = PC5 via SB27 |
@@ -126,6 +127,35 @@ The IHM16M1 routes some signals to two morpho positions. On MB2213 the second po
 | PC7 | Hall 1 (CN10-4 / SB21, R81) |
 | PC6 | Hall 2 (CN10-19, R85) |
 | PC8 | Hall 3 (CN10-2 / SB19, R87) |
+
+## Housing touch front end (v4 prototype)
+
+The motor housing as a touch button for `samples/motor_demo` (principle and decisions: [PLAN.md](PLAN.md)). An
+add-on on perfboard, no change to either board:
+
+```
+housing ──47 pF──●──▶|──●──1 kΩ── PA4 (CN7-32)
+                 │  D2  │
+            D1  ─┴─    ┌┴─────┐
+            (▲) GND  47 kΩ  47 nF
+                       │      │
+                      GND    GND (CN7-20)
+```
+
+| Part | Value | Note |
+|---|---|---|
+| Tap capacitor | 47 pF C0G, ≥ 250 V | From a ring lug under a stator screw, wire away from the phase leads |
+| D1, D2 | Schottky (BAT54S or two BAT85/BAT43) | D1 from GND to the tap, D2 from the tap to the output |
+| Load | 47 kΩ ∥ 47 nF | Output ≈ 2 ms time constant |
+| Series resistor | 1 kΩ | Protects PA4 while the MCU is unpowered |
+
+- Output at 24 V: ≈ 1.65 V released, −8 % light touch, −19 % firm grip (LOG.md, v4, 2026-12-08).
+- **Earth:** board GND needs an AC path to earth (≥ ≈ 1 nF). A laptop charger on the USB side provides it; on
+  battery the touch still shows, with mains hum (not measured yet).
+- **Not in the demo prototype, needed in a real implementation** (user decision 2026-12-08): 22 kΩ pulse-rated in
+  series with the tap capacitor; tap capacitor ≥ 2 kV; a ≤ 15 pF ≈ 6 V bidirectional ESD diode at the diode node;
+  no TVS on the housing. See FEATURES.md, Hardware.
+- ⚠ Photo of the board and the wiring: to be added.
 
 ## Flashing from the devcontainer
 

@@ -33,8 +33,9 @@ Acceptance (bench, 24 V, laptop charger plugged in = board earthed through its Y
 | Budget | ISR unchanged (`ps timing` within noise of the v3 numbers, < 80 %); the touch read and detector ≤ 10 µs per 1 ms step |
 | Sim | Detector ztests pass on native_sim and native_sim/native/64 (ASan/UBSan) from synthetic and recorded traces |
 
-Expected signal (front end as in the decisions below, prediction from the scope readings): V<sub>out</sub> ≈ 1.48 V
-released, ≈ 1.33 V light touch (−185 counts), ≈ 1.15 V firm (−410 counts); ADC noise ≈ 2 counts.
+Signal (bench 2026-12-08, 24 V, front end without R<sub>m</sub>; LOG.md, v4): V<sub>out</sub> 1.65 V released at the ADC
+(2046 counts, r ≈ 0.945), −8 % for a light touch (≈ −165 counts), −19 % firm (≈ −390 counts), −2.5 % with a hand
+next to the housing; noise 7.7 counts per sample, 1.1 counts on a 20 ms mean.
 
 ## Decisions
 
@@ -45,11 +46,11 @@ The v1–v3 decisions in [DESIGN.md](DESIGN.md) stay binding.
 | Sensing principle (user, 2026-12-05: circuit B) | The housing is a floating electrode on a capacitive divider: C<sub>wh</sub> ≈ 450 pF to the windings, stray C<sub>s</sub> to board GND, the tap C<sub>m</sub>. The excitation is the drive's own common mode: with centre-aligned PWM every leg switches up and down once per period, so v<sub>cm</sub> moves by V<sub>bus</sub> in three V<sub>bus</sub>/3 steps each way at any duty and speed (no leg clamped at max duty 910 ‰). A touch adds the body's capacitance to earth (100–300 pF measured) and lowers the housing swing ΔV<sub>h</sub> = V<sub>bus</sub> · C<sub>wh</sub> / C<sub>total</sub>. No own excitation, no probe periods |
 | Measured quantity | The housing **voltage swing** through a tap, not a current in any ground path: then any return path (charger Y-capacitor, USB, earth wire, several at once) works and none can bypass the measurement |
 | Earth reference | Board GND needs an AC path to earth well above C<sub>body</sub> (≥ ≈ 1 nF). The laptop charger provides it through the USB ground and its Y-capacitor (bench: works without an earth wire; DC reading megaohms). Optional for battery use: a 4.7 nF Y-rated capacitor from board GND to the PSU's earth terminal. Without any path the touch still shows, with 50 Hz hum (T1.3) |
-| Front end | Stator → C<sub>m</sub> 47 pF C0G (≥ 2 kV in the final build, ≥ 250 V on the prototype) → R<sub>m</sub> 22 kΩ pulse-rated (R<sub>m</sub>·C<sub>m</sub> ≈ 1 µs: follows the settled housing voltage) → node P → BAT54S (D1 GND → P, D2 P → N) → node N: R<sub>L</sub> 47 kΩ ∥ C<sub>L</sub> 47 nF (τ ≈ 2 ms) → 1 kΩ → PA4. V<sub>out</sub> = k(ΔV<sub>h</sub> − 2V<sub>f</sub>)/(1 + k), k = R<sub>L</sub> f<sub>PWM</sub> C<sub>m</sub> ≈ 0.08. D1 is the charge pump's return path, not ESD protection. ESD (final build): no TVS on the housing (it swings ±10–15 V and a TVS would load the divider); C<sub>m</sub> ≥ 2 kV and R<sub>m</sub> are the barrier, a ≤ 15 pF ≈ 6 V bidirectional ESD diode at node P; optional 10 MΩ housing → GND bleeder |
+| Front end | Stator → C<sub>m</sub> 47 pF C0G (≥ 2 kV in the final build, ≥ 250 V on the prototype) → R<sub>m</sub> 22 kΩ pulse-rated (R<sub>m</sub>·C<sub>m</sub> ≈ 1 µs: follows the settled housing voltage) → node P → BAT54S (D1 GND → P, D2 P → N) → node N: R<sub>L</sub> 47 kΩ ∥ C<sub>L</sub> 47 nF (τ ≈ 2 ms) → 1 kΩ → PA4. V<sub>out</sub> = k(ΔV<sub>h</sub> − 2V<sub>f</sub>)/(1 + k), k = R<sub>L</sub> f<sub>PWM</sub> C<sub>m</sub> ≈ 0.08. D1 is the charge pump's return path, not ESD protection. ESD (final build): no TVS on the housing (it swings ±10–15 V and a TVS would load the divider); C<sub>m</sub> ≥ 2 kV and R<sub>m</sub> are the barrier, a ≤ 15 pF ≈ 6 V bidirectional ESD diode at node P; optional 10 MΩ housing → GND bleeder. **Demo prototype (user, 2026-12-08): built without R<sub>m</sub> and without the ESD parts; it stays that way.** Both are for a real implementation (HARDWARE.md, "Housing touch front end"; FEATURES.md, Hardware) |
 | MCU input | PA4 = ADC1_IN4, morpho CN7-32 (on the IHM16M1 only R39, not fitted: free). Regular conversion via `aux-adc-channels` (second entry after the pot) and `power_stage_stm32_read_aux()`, which injected conversions pre-empt: the current sampling keeps its timing. No change to the driver |
 | Normalisation | Invert the front end to the divider ratio r = ΔV<sub>h</sub>/V<sub>bus</sub>, with ΔV<sub>h</sub> = V<sub>out</sub>(1 + k)/k + 2V<sub>f</sub> and V<sub>bus</sub> from `motor_status`. r ≈ 0.86 released (bench, probe included); a touch lowers it by ≈ 10 % (light) to 19 % (firm). Independent of V<sub>bus</sub> and f<sub>PWM</sub> |
 | Gate | Evaluate only while the bridge switches (RUN, or STOP with excitation running). In STOP with the bridge off there are no edges: the baseline freezes and no event is possible |
-| Detector | Plain C (`samples/motor_demo/src/touch.c`, no Zephyr, like `twist.c`), stepped every 1 ms: 20 ms block means (rejects mains hum), slow baseline (≈ 5 s) frozen while touched, touch at −4 % of r below the baseline, release at −2 %, two blocks of debounce; double tap = two touches of 60–600 ms with a gap ≤ 700 ms and no third within 400 ms (rules of the dropped detector v2, commit ab11452, without its phase-current regression). Thresholds are set from the recorded traces in T3 |
+| Detector | Plain C (`samples/motor_demo/src/touch.c`, no Zephyr), stepped every loop period (≈ 1.2–1.3 ms on the bench): moving mean of r over 20 ms (one mains period; the sample count follows the mean step). **The released level is not constant** (LOG.md, v4, "Detector v2"): it moves by 1.5–3 % with the rotor angle and the application and rises by 8 % at 0.8 A. So a touch is a dip against a local reference: the reference follows the mean within 0.15 s and stays while touched; touch at −3 %, release at −1.5 % or once 60 % of the dip is recovered; a touch longer than 230 ms becomes the reference (grab, level change). A touch of 30–180 ms is a tap; the first tap must start after 500 ms without a touch; the second, starting ≤ 220 ms after the first ended, reports **when it is released** (the latency target; waiting for a third tap would break it). Three or more taps are one event. Nothing is evaluated at \|i<sub>q</sub>\| ≥ 0.25 A (a hand forces the rotor), and a first tap needs the quiet time again afterwards. 100 ms settling after the bridge starts. Tuned on three recordings of one person (2026-12-08) |
 | Action (user, 2026-12-05) | A double tap switches to the next application, like B1. It replaces the triple twist, which is removed with its code (T4.1); B1 stays. Knock detection was removed already (LOG.md, "Experiment: motor housing as a touch button") |
 | Simulation | No housing model in the plant. native_sim gets the touch input from the application layer: shell `demo touch <permille>` sets the simulated drop of r (like `demo pot`). Detector tests replay recorded bench traces (CSV in the test, as for the twist) |
 | Prototype hardware | Built on the devkit without changes to either board: a small perfboard (or dead-bug) with the front end, two Dupont leads to the IHM16M1's stacking pins CN7-32 (PA4) and a GND pin, a ring lug under a stator mounting screw. See T1.1 |
@@ -128,14 +129,14 @@ excitation, a current transformer), search again first and record the result her
   the triple twist
 
 ### T1 Prototype front end on the devkit
-- [ ] T1.1 Build: perfboard 2 × 3 cm or dead-bug on a pin header. Parts on hand are fine for the prototype: C<sub>m</sub>
+- [x] T1.1 Done 2026-12-08 (user): built without R<sub>m</sub>, V<sub>out</sub> → PA4. Photo and wiring still to add. Original task: Build: perfboard 2 × 3 cm or dead-bug on a pin header. Parts on hand are fine for the prototype: C<sub>m</sub>
   47 pF C0G ≥ 250 V; R<sub>m</sub> 22 kΩ; BAT54S on a SOT-23 adapter, or two through-hole Schottky diodes (BAT85,
   BAT43; 1N4148 also works with 2V<sub>f</sub> ≈ 1.2 V); R<sub>L</sub> 47 kΩ; C<sub>L</sub> 47 nF; 1 kΩ. Housing:
   ring lug under a stator mounting screw (check the FIT1036 mount), a short wire routed away from the phase leads.
   Two Dupont leads: V<sub>out</sub> → CN7-32 (PA4) and GND → CN7-20 on the IHM16M1's stacking pins. ⚠ Check before
   connecting: PA4 is free on MB2213 (UM3615 solder bridges; Arduino A2) and CN7-32 has no other load. Photo and
   wiring in HARDWARE.md
-- [ ] T1.2 Scope with the drive holding at 24 V: node P (−0.3 … ≈ 1.8 V clamp), V<sub>out</sub> released / light /
+- [~] T1.2 2026-12-08 (LOG.md, v4): V<sub>out</sub> 1.56–1.62 V released on the scope, 1.65 V at the ADC; light −8.4 %, firm −19 %; node P, ripple and the housing swing with a trustworthy probe still open. Original task: Scope with the drive holding at 24 V: node P (−0.3 … ≈ 1.8 V clamp), V<sub>out</sub> released / light /
   firm against the prediction (1.48 / 1.33 / 1.15 V), ripple (≈ 18 mV expected), settling after the steps. Then
   the same with C<sub>m</sub> fitted but the scope probe removed from the housing (the probe's ≈ 15 pF was part of
   the first measurement)
@@ -143,23 +144,23 @@ excitation, a current transformer), search again first and record the result her
   and touch size each; decide whether the 4.7 nF goes into the documented setup
 
 ### T2 Read path and recordings
-- [ ] T2.1 motor_demo overlay: `aux-adc-channels = <10 4>`, PA4 pinctrl; read every 1 ms next to the pot; time
+- [x] T2.1 Done 2026-12-08: `demo touch` (state, step time), `demo touch log <s>` (20 ms records with the raw count of every step; speed and i<sub>q</sub> as block means, the UART cannot carry more), `scripts/touch_log.py`. Read + detector 27 µs wall minimum (one PWM interrupt inside), `ps timing` not in this sample: T4.2. Original task: motor_demo overlay: `aux-adc-channels = <10 4>`, PA4 pinctrl; read every 1 ms next to the pot; time
   cost of the second regular conversion in the loop. Shell `demo touch log <s>`: V<sub>out</sub>, V<sub>bus</sub>,
   r, state, speed, i<sub>q</sub> per 1 ms (like `demo log`); `ps timing` unchanged
-- [ ] T2.2 Recordings for the detector (CSV, with a known sequence): released, hover, light and firm taps and
+- [~] T2.2 Second and third recording 2026-12-08, all five applications switched with the button: 163 s of play without a double tap, 81 s with 38 valid double taps (`trace_play.h`, `trace_valid.h`). First recording 2026-12-08 (zero-friction demo, 24 V, charger: double taps, grab, hover, hand turning; `tests/touch/src/trace_taps1.h`). Still to record: the other applications, spinning, taps on the stator, app switches, pot sweeps, 12 / 30 V, battery. Original task: Recordings for the detector (CSV, with a known sequence): released, hover, light and firm taps and
   double taps on rotor and stator, long grab, hand turning, triple twist, spinning 30–300 rpm, app switches with
   sounds, pot sweeps, 12 / 24 / 30 V, charger and battery. Check r against V<sub>bus</sub> and duty (at high
   modulation one leg's up and down edges come within ≈ 2.5 µs, close to R<sub>m</sub>C<sub>m</sub>)
 
 ### T3 Detector (plain C, host-tested)
-- [ ] T3.1 `src/touch.c` / `touch.h`: normalisation to r, gate, 20 ms blocks, baseline, hysteresis, double-tap
+- [~] T3.1 Detector v2 (local reference, current gate) 2026-12-08: 36 of 38 valid double taps, no false event in 163 s of play. Code done 2026-12-08 with thresholds from the first bench numbers; T2.2 confirms them. Original task: `src/touch.c` / `touch.h`: normalisation to r, gate, 20 ms blocks, baseline, hysteresis, double-tap
   rules; non-finite inputs (NaN V<sub>bus</sub> or reading) → no event, baseline untouched. Thresholds from T2.2
-- [ ] T3.2 Host tests in the sample's native_sim self-check and/or a ztest suite: synthetic traces (steps, taps of
+- [~] T3.2 Recorded traces replayed in `tests/touch` (15 cases). `tests/touch` (10 synthetic cases, native_sim and ASan/UBSan) and the sample self-check done; recorded traces after T2.2. Original task: Host tests in the sample's native_sim self-check and/or a ztest suite: synthetic traces (steps, taps of
   each length, hum, drift, gate off) and the recorded T2.2 traces replayed: all double taps found, no false event;
   offline replay equals the C code (as for the twist)
 
 ### T4 Integration and acceptance
-- [ ] T4.1 motor_demo: remove the triple twist (`src/twist.c` / `twist.h`, its hooks and self-check in `main.c`,
+- [~] T4.1 Code, sample.yaml, README.rst and the guide text done 2026-12-08; `doc/motor_demo.pdf` not regenerated (reportlab missing in the container). Original task: motor_demo: remove the triple twist (`src/twist.c` / `twist.h`, its hooks and self-check in `main.c`,
   `CMakeLists.txt`, `sample.yaml`, README.rst, the guide); `demo log` stays as a diagnostic. The double-tap action
   (decision row), its sound, `demo touch <permille>` on native_sim, the
   guide PDF (`scripts/gen_demo_pdf.py`), README.rst of the sample; sample.yaml self-check

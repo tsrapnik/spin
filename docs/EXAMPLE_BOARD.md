@@ -25,7 +25,7 @@ up). Commands below run from the west topdir. Flash with pyOCD; the console is t
 | Sample | Hardware | What it shows |
 |---|---|---|
 | [samples/motor_basic](../samples/motor_basic/README.rst) | native_sim, nucleo_c542rc | The `pmsm,motor` device from the shell: `motor start/speed/pos/status/stop`. On the nucleo: HF injection from standstill, position control, `ps timing`, `motor trace`, sounds (`sound play`). On native_sim: align + I/f with a `sim` command for loads |
-| [samples/motor_demo](../samples/motor_demo/README.rst) | nucleo_c542rc (native_sim with `demo pot`) | Five applications on the user button, driven by the IHM16M1 pot: speed, position, 10-turn multiturn, haptic detent knob, zero friction. Printable guide `samples/motor_demo/doc/motor_demo.pdf` |
+| [samples/motor_demo](../samples/motor_demo/README.rst) | nucleo_c542rc (native_sim with `demo pot`) | Five applications on the user button or a double tap on the motor housing (add-on front end, HARDWARE.md), driven by the IHM16M1 pot: speed, position, 10-turn multiturn, haptic detent knob, zero friction. Printable guide `samples/motor_demo/doc/motor_demo.pdf` |
 | [samples/power_stage_pwm](../samples/power_stage_pwm/README.rst) | nucleo_c542rc, no motor | Bring-up check of the PWM and the sampling with a scope |
 | [samples/hfi_bench](../samples/hfi_bench/README.rst) | nucleo_c542rc + AS5600 (native_sim self-check) | The measurement bench: encoder calibration, HF response sweeps, zero-speed start statistics, position tests, inertia, the per-unit corrections |
 

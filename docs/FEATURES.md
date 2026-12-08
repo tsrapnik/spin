@@ -191,6 +191,20 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   that the first sound after a reset is as loud as the ones after a switch.
 
 ## Hardware
+- **Housing touch, real implementation** (the demo prototype has neither; PLAN.md v4, user 2026-12-08):
+  R_m 22 kΩ pulse-rated in series with the 47 pF tap (R_m·C_m ≈ 1 µs: the pump follows the settled housing voltage
+  instead of edge ringing, and it limits the diode current), tap capacitor rated ≥ 2 kV, a ≤ 15 pF ≈ 6 V
+  bidirectional ESD diode at the pump input, no TVS on the housing. The thresholds must be re-recorded with R_m.
+  Without R_m the pump output rises with the motor current (+8 % at 0.8 A, LOG.md v4, "Detector v2"); whether R_m
+  removes that is the first thing to measure.
+- **Housing touch with a resistor from the housing to GND** (idea, user 2026-12-08; estimates, not measured):
+  modelled in LOG.md, v4, "Grounding the housing" (a capacitor to GND is the cleaner trade).
+  ≥ ≈ 1 MΩ changes nothing (R·C ≫ PWM period; 220 kΩ already moves the reading 2.7 % with the motor voltage), defines the DC level and replaces the 10 MΩ bleeder: a sensible
+  default footprint. Lowering it for EMC works only in part: at 1–50 kΩ the housing decays between the three leg
+  edges, so the pump output depends on their spacing, i.e. on the motor voltage (≈ 5 % estimated, the size of a
+  touch); below a few hundred ohms the spike height is set by R and the edge rate and a touch is invisible. Every
+  edge moves the same charge (C_wh · V_bus / 3 ≈ 3.6 nC) through R touched or not: only the spike height carries the
+  touch. If the housing must be grounded solidly: a separate insulated electrode, or own excitation.
 - Single-shunt / 2-shunt topologies (mind patents)
 - Dual-ADC simultaneous sampling of 2 phase currents (C562+): no skew, shorter window → higher max duty
 - 3rd ADC (C5A3) for 3rd-current sum check / offset diagnostics or phase-voltage sampling

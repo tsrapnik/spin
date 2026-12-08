@@ -33,6 +33,7 @@ west build -p -b native_sim spin/tests/lib/foc -d <build>
 | `pmsm.lib.foc` | [tests/lib/foc](../tests/lib/foc/) | Unit tests of the math core, one file per module, plus `test_nonfinite.c` (every API function against NaN, ±Inf, ±FLT_MAX, subnormals) |
 | `pmsm.sim` | [tests/sim](../tests/sim/) | Closed-loop scenarios: plant + `foc_cycle` + `foc_seq` in a plain loop (`src/drive.c`), no devices, deterministic: current loop, startup, speed loop, faults, observer, HF injection (start, robustness, saliency), low speed, position control |
 | `pmsm.power_stage.sim` | [tests/power_stage](../tests/power_stage/) | The sim power-stage driver against the API contract, closed loop through the API, sense noise |
+| `pmsm.touch` | [tests/touch](../tests/touch/) | The double-tap detector of `samples/motor_demo` (`src/touch.c`) on synthetic housing traces |
 | `pmsm.motor`, `pmsm.motor.hfi` | [tests/motor](../tests/motor/) | The motor device on the sim power stage (timer-driven, simulated kernel time): start/stop, faults, HFI, position, excitation, shell (dummy backend), trace |
 | `pmsm.sample.*` | samples | Build checks; the native_sim samples have console self-checks |
 

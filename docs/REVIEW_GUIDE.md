@@ -294,7 +294,7 @@ Read the READMEs first, then the code. Lower priority unless you ship them.
 | Sample | Read | Notes |
 |---|---|---|
 | [motor_basic](../samples/motor_basic/README.rst) | `src/main.c`, `src/sim_shell.c`, both overlays | The reference integration; the nucleo overlay is the tuned bench setup |
-| [motor_demo](../samples/motor_demo/README.rst) | `src/demos.h` (constants and their bench reasons), `src/demos.c` (plain C logic), `src/main.c` (I/O, switching, sounds, shell), `src/twist.c` | R-15: the twist gesture is slated for removal |
+| [motor_demo](../samples/motor_demo/README.rst) | `src/demos.h` (constants and their bench reasons), `src/demos.c` (plain C logic), `src/main.c` (I/O, switching, sounds, shell), `src/touch.c` (double tap on the housing, tested in `tests/touch`) | R-15: touch rules tuned on one person's recordings |
 | [common/sound](../samples/common/sound/) | `sound.h`, `sound.c` | Runs in the PWM interrupt as the excitation source: check its per-cycle cost |
 | [hfi_bench](../samples/hfi_bench/README.rst) | `src/zs.c` (largest file, 2000 lines), `src/enc.c`, `src/hfi.c`, `src/drive.c` | Bench only, uses the core directly; R-14 |
 | [power_stage_pwm](../samples/power_stage_pwm/README.rst) | `src/main.c` | Scope check, no motor |
@@ -413,7 +413,7 @@ Found while writing this guide and the docs (2026-12-06). Status is for the revi
 | R-12 | footprint, timing | `drivers/power_stage/power_stage_stm32.c` (`poll_break`, `shortest_window`, `set_enables`, enable/disable); `lib/foc/CMakeLists.txt` | Not every function on the interrupt path is marked `__ramfunc` or in the relocation list; the statics are probably inlined into the ISR. Check the map file with `CONFIG_PMSM_RAM_TEXT` | |
 | R-13 | test | `samples/motor_demo/src/demos.c`, `samples/common/sound/` | Plain-C demo logic (knob, zero friction) and the synth have no automated tests; the STM32 driver is build-only | |
 | R-14 | design | `samples/hfi_bench/src/zs.c` | The bench builds its own `foc_cycle_cfg`/`foc_seq_cfg` (1.5 V injection, no observer) instead of the devicetree of motor_basic (4.5 V, observer loop at 60 Hz, speed 28 Hz): bench measurements may not describe the shipped settings | |
-| R-15 | plan | `samples/motor_demo/src/twist.c`; PLAN.md T4.1 | The triple-twist gesture is to be removed in v4; review it lightly | |
+| R-15 | plan | `samples/motor_demo/src/touch.h`; PLAN.md T2.2 | The double-tap rules (3 % / 1.5 %, taps 30–180 ms, gap ≤ 0.22 s, 0.5 s quiet before, off above 0.25 A) are tuned on three bench recordings of one person (`tests/touch/src/trace_*.h`, 1 MB); the pump output's rise with the motor current is not explained (LOG.md, v4, Detector v2) | |
 | R-16 | portability | `Kconfig` (`select FPU if CPU_HAS_FPU`) | On an MCU without FPU the core builds silently with soft-float (≈ 10× slower). Add a build warning or dependency | |
 | R-17 | api | `subsys/motor/motor.c:541` | `motor_set_gains()` accepts a position bandwidth on align-if motors without `-ENOTSUP`, unlike the other hfi-only setters | |
 | R-18 | footprint | `include/pmsm/motor.h` `struct motor_trace_sample`; samples/motor_basic `prj.conf` | Trace = 28 KiB per motor at the default; enabled in motor_basic on the nucleo | |

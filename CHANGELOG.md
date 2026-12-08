@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `samples/motor_demo`: a double tap on the motor housing switches the application, like the button. Needs the
+  housing touch front end on PA4 (`docs/HARDWARE.md`); detector in `src/touch.c`, tests in `tests/touch`. Shell
+  `demo touch` (state), `demo touch log <s>` (1 ms recording, `scripts/touch_log.py`), `demo touch <permille>`
+  (simulated touch without the front end, native_sim).
+
 - Docs: the README is a short signpost; its physics and control sections moved to `docs/THEORY.md`, the
   integration guide to `docs/INTEGRATION.md`. New: `docs/API.md` (map of the API, contexts, devicetree, Kconfig,
   shell), `docs/EXAMPLE_BOARD.md`, `docs/CONTRIBUTING.md`, `docs/REVIEW_GUIDE.md` (walk-through for reviewing the
@@ -66,6 +71,9 @@ All notable changes to this project are documented here. The format follows
   feedforward and a gated friction observer).
 
 ### Changed
+
+- `samples/motor_demo`: the triple twist of the rotor no longer switches the application (`src/twist.c` removed);
+  the double tap on the housing replaces it. The last column of `demo log` marks a double tap.
 
 - `samples/motor_demo` knob: always in torque mode (no position-mode hold and its hand and hunting detection); no
   detent torque within 0.5° of a detent (peak 58 mNm), the present detent changes 3° past the midpoint, damping on the smooth speed

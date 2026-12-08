@@ -5,11 +5,18 @@ Motor demos
 
 Five small applications on the sensorless motor (``zero-speed = "hfi"``,
 so the rotor is controlled down to standstill). The user button (B1) or a
-**triple twist** of the rotor cycles through them: from rest (0.5 s still),
-three quick swings by hand in the same direction, each at least 25° out and
-part of the way back, about 0.3 s apart (``src/twist.c``; it works in every
-application). A hold, a turn, a snap-back (it overshoots to the other side)
-or snap-backs in a slower rhythm do not count. The IHM16M1 speed trimmer R17 drives each
+**double tap on the motor** (housing or rotor, one hand) cycles through
+them. The housing is the touch electrode: the bridge's switching edges
+drive it through the winding capacitance, a hand loads it, and a small
+add-on circuit on PA4 (``docs/HARDWARE.md``, "Housing touch front end")
+turns its swing into a voltage (``src/touch.c``; it works in every
+application while the drive is on). Two quick taps (30 to 180 ms each,
+the second starting within 0.22 s of the first, the first after 0.5 s
+without a touch) count when the second is released; one tap, a grab, a
+hand close to the motor or a hand turning the rotor do not. While the
+motor current is above 0.25 A (a hand forcing the rotor) taps are not
+evaluated. Without the add-on only the button
+switches. The IHM16M1 speed trimmer R17 drives each
 application. The
 green LED blinks the number of the running application every 2.5 s.
 
@@ -63,7 +70,8 @@ turns 90° forward and back at 10 rpm (about 4.5 s, leave the knob alone) to
 place the per-turn detent feedforward (``motor_align_detent()``,
 ``detent-feedforward-mech``); the console prints the result. After a fault the button restarts it. The setup is that of
 ``samples/motor_basic`` (24 V, 0.8 A, 1000 rpm), plus R17 on PC2
-(ADC1_IN10) as ``aux-adc-channels`` of the power stage.
+(ADC1_IN10) and the touch front end on PA4 (ADC1_IN4) as
+``aux-adc-channels`` of the power stage.
 
 Shell commands (the same on hardware and in the simulation):
 
@@ -75,6 +83,9 @@ Shell commands (the same on hardware and in the simulation):
    uart:~$ demo pot 750       # override the pot (permille); "demo pot off" ends it
    uart:~$ demo show          # running application, last command, observer state
    uart:~$ demo log 10        # i_q and speed every 10 ms for 10 s (diagnostics, CSV)
+   uart:~$ demo touch         # housing touch: ratio, baseline, state, step time
+   uart:~$ demo touch log 10  # the touch input every 1 ms for 10 s (scripts/touch_log.py)
+   uart:~$ demo touch 100     # no front end (simulation): lower the ratio by 100 permille
 
 Check on the bench (Kconfig, ``prj.conf`` or ``-D`` on the build line):
 

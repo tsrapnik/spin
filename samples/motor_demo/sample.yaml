@@ -16,7 +16,7 @@ tests:
       type: multi_line
       ordered: true
       regex:
-        - "twist self-check: ok"
+        - "touch self-check: ok"
         - "motor demo ready"
   pmsm.sample.motor_demo.nucleo:
     build_only: true

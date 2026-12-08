@@ -584,7 +584,7 @@ def main():
     bul = ParagraphStyle("u", parent=body, leftIndent=3 * mm, bulletIndent=0.5 * mm)
     top = (H - m - 14) * mm
     for line in (
-        "<b>Blue button</b> (B1) → next demo",
+        "<b>Blue button</b> (B1) or a <b>double tap on the motor</b> → next demo",
         "The motor stops, <b>plays the demo's sound</b>, restarts: keep the rotor free for 0.3 s",
         "Green LED blinks the demo number",
         "At power-up it turns 90° each way once (4 s) to place its cogging map: hands off",

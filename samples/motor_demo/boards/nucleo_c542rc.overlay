@@ -3,7 +3,8 @@
 /*
  * The motor_basic setup (24 V, FIT1036, HFI, bench tuning) plus the
  * IHM16M1 speed trimmer R17 (CN7-35, PC2 = ADC1_IN10) as an auxiliary
- * input of the power stage.
+ * input of the power stage, and as the second one the housing touch front
+ * end on CN7-32 (PA4 = ADC1_IN4; docs/HARDWARE.md).
  */
 
 #include "../../motor_basic/boards/nucleo_c542rc.overlay"
@@ -11,6 +12,6 @@
 &ps {
 	pinctrl-0 = <&tim1_ch1_pa8 &tim1_ch2_pa9 &tim1_ch3_pa10 &tim1_bkin_pb12
 		     &adc1_in1_pa1 &adc1_in7_pb1 &adc1_in6_pb0 &adc1_in0_pa0
-		     &adc1_in10_pc2>;
-	aux-adc-channels = <10>;
+		     &adc1_in10_pc2 &adc1_in4_pa4>;
+	aux-adc-channels = <10 4>;
 };

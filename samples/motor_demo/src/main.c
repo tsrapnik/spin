@@ -23,7 +23,7 @@
 
 #include "demos.h"
 #include "sound.h"
-#include "twist.h"
+#include "touch.h"
 
 #define MOTOR_NODE DT_NODELABEL(motor0)
 #define PS_NODE    DT_PHANDLE(MOTOR_NODE, power_stage)
@@ -34,6 +34,24 @@
 #if HAS_POT_ADC
 #include <pmsm/power_stage_stm32.h>
 #endif
+
+/*
+ * The housing touch front end (docs/HARDWARE.md) is the second
+ * aux-adc-channels input; without it "demo touch <permille>" stands in.
+ */
+#if HAS_POT_ADC
+#define HAS_TOUCH_ADC (DT_PROP_LEN(PS_NODE, aux_adc_channels) >= 2)
+#else
+#define HAS_TOUCH_ADC 0
+#endif
+#if HAS_TOUCH_ADC
+#define TOUCH_VREF_V ((float)DT_PROP(PS_NODE, adc_vref_millivolts) * 1e-3f)
+#else
+#define TOUCH_VREF_V 3.3f
+#endif
+/* Released divider ratio of the simulated housing (bench: 0.90). */
+#define TOUCH_SIM_R 0.9f
+#define ADC_COUNTS  4096.0f
 
 #define PERIOD_MS    ((int)(DEMO_PERIOD_S * 1000.0f + 0.5f))
 /* Pot low-pass time constant, s. */
@@ -130,7 +148,13 @@ static atomic_t obs_hz = ATOMIC_INIT(DT_PROP(MOTOR_NODE, speed_observer_hz));
 static struct demo d;
 static struct demo_cmd last_cmd;
 static float pot;
-static struct twist tw;
+static struct touch tc;
+/* "demo touch <permille>": simulated drop of the divider ratio (no front end). */
+static atomic_t touch_drop;
+static atomic_t touch_events;
+static float touch_iq; /* Smoothed i_q for the detector, A. */
+/* Cost of the touch read and detector step, hardware cycles: last and largest. */
+static uint32_t touch_cyc, touch_cyc_max, touch_cyc_min = UINT32_MAX;
 
 /*
  * Knock recording ("demo log"): per LOG_MS the loop stores min / mean / max
@@ -146,7 +170,7 @@ struct log_rec {
 	int16_t tq;                 /* torque command, uNm (torque modes) */
 	int32_t pos;                /* position, mrad */
 	uint8_t app;
-	uint8_t twist; /* A triple twist was detected in this record. */
+	uint8_t tap; /* A double tap was detected in this record. */
 };
 static struct log_rec log_ring[LOG_N];
 static atomic_t log_head; /* Records written (loop). */
@@ -159,12 +183,12 @@ static int16_t sat16(float x)
 
 /* One loop period into the record being built; stores it every LOG_MS. */
 static __noinline void log_step(uint32_t now, const struct motor_status *st, enum demo_app app,
-				bool twist)
+				bool tap)
 {
 	static struct {
 		int n;
 		float iq_s, iq_lo, iq_hi, w_s, w_lo, w_hi, tq_s, pos_s;
-		bool twist;
+		bool tap;
 	} a;
 	float iq = st->i.q;
 	float w = st->position_speed;
@@ -177,10 +201,10 @@ static __noinline void log_step(uint32_t now, const struct motor_status *st, enu
 		a.iq_lo = a.iq_hi = iq;
 		a.w_lo = a.w_hi = w;
 		a.iq_s = a.w_s = a.tq_s = a.pos_s = 0.0f;
-		a.twist = false;
+		a.tap = false;
 	}
 	a.pos_s += st->position_loop ? st->position : 0.0f;
-	a.twist |= twist;
+	a.tap |= tap;
 	a.n++;
 	a.iq_s += iq;
 	a.iq_lo = fminf(a.iq_lo, iq);
@@ -207,9 +231,105 @@ static __noinline void log_step(uint32_t now, const struct motor_status *st, enu
 	r->tq = sat16(a.tq_s / n * 1e6f);
 	r->pos = lrintf(a.pos_s / n * 1e3f);
 	r->app = (uint8_t)app;
-	r->twist = a.twist ? 1U : 0U;
+	r->tap = a.tap ? 1U : 0U;
 	atomic_set(&log_head, h + 1);
 	a.n = 0;
+}
+
+/*
+ * Touch recording ("demo touch log"): every TLOG_MS a record with the raw
+ * ADC count of each loop period and the block's means, drained by the shell
+ * command.
+ */
+#define TLOG_MS      20
+#define TLOG_N       32
+#define TLOG_TOUCHED BIT(0)
+#define TLOG_EVENT   BIT(1)
+#define TLOG_GATE    BIT(2)
+struct tlog_rec {
+	uint32_t t;            /* ms */
+	uint16_t raw[TLOG_MS]; /* ADC counts, one per loop period */
+	uint16_t vbus;         /* mV */
+	uint16_t r, base;      /* divider ratio and its baseline, 1e-4 */
+	int16_t w;             /* 0.01 rad/s */
+	int16_t iq;            /* 0.1 mA */
+	uint8_t app, state, flags;
+};
+static struct tlog_rec tlog_ring[TLOG_N];
+static atomic_t tlog_head; /* Records written (loop). */
+static atomic_t tlog_on;
+/*
+ * Recording goes on until this time, ms: TLOG_HOLD_MS past the end of the
+ * shell command, so the next command continues without a gap.
+ */
+static atomic_t tlog_until;
+#define TLOG_HOLD_MS 500
+
+static __noinline void tlog_step(uint32_t now, const struct motor_status *st, enum demo_app app,
+				 uint16_t raw, bool gate, bool event)
+{
+	static struct {
+		int n;
+		float vbus_s, w_s, iq_s;
+		uint8_t flags;
+		uint16_t raw[TLOG_MS];
+	} a;
+
+	if (atomic_get(&tlog_on) != 0 && (int32_t)(now - (uint32_t)atomic_get(&tlog_until)) > 0) {
+		atomic_set(&tlog_on, 0);
+	}
+	if (atomic_get(&tlog_on) == 0) {
+		a.n = 0;
+		return;
+	}
+	if (a.n == 0) {
+		a.vbus_s = a.w_s = a.iq_s = 0.0f;
+		a.flags = 0U;
+	}
+	a.raw[a.n++] = raw;
+	a.vbus_s += st->vbus;
+	a.w_s += st->position_speed;
+	a.iq_s += st->i.q;
+	a.flags |= (tc.touched ? TLOG_TOUCHED : 0U) | (event ? TLOG_EVENT : 0U) |
+		   (gate ? TLOG_GATE : 0U);
+	if (a.n < TLOG_MS) {
+		return;
+	}
+
+	atomic_val_t h = atomic_get(&tlog_head);
+	struct tlog_rec *r = &tlog_ring[h % TLOG_N];
+	float n = (float)a.n;
+
+	r->t = now;
+	memcpy(r->raw, a.raw, sizeof(r->raw));
+	r->vbus = (uint16_t)CLAMP(lrintf(a.vbus_s / n * 1e3f), 0, UINT16_MAX);
+	r->r = (uint16_t)CLAMP(lrintf(tc.r * 1e4f), 0, UINT16_MAX);
+	r->base = (uint16_t)CLAMP(lrintf(tc.base * 1e4f), 0, UINT16_MAX);
+	r->w = sat16(a.w_s / n * 100.0f);
+	r->iq = sat16(a.iq_s / n * 1e4f);
+	r->app = (uint8_t)app;
+	r->state = (uint8_t)st->state;
+	r->flags = a.flags;
+	atomic_set(&tlog_head, h + 1);
+	a.n = 0;
+}
+
+/* The pump output as a fraction of the ADC range. */
+static float touch_read(float vbus)
+{
+#if HAS_TOUCH_ADC
+	float r;
+
+	ARG_UNUSED(vbus);
+	if (power_stage_stm32_read_aux(DEVICE_DT_GET(PS_NODE), 1, &r) == 0) {
+		return r;
+	}
+	return NAN;
+#else
+	float r = TOUCH_SIM_R * (1.0f - (float)atomic_get(&touch_drop) * 1e-3f);
+
+	return touch_vout(&tc, r, vbus) / TOUCH_VREF_V;
+#endif
 }
 
 static float pot_read(void)
@@ -388,92 +508,35 @@ static void find_d_axis(void)
 
 #if defined(CONFIG_PMSM_POWER_STAGE_SIM)
 /*
- * The gesture against scripted rotor motions (1 ms steps, rad mechanical):
- * swings of 50 deg out and back over 200 ms, starting 300 ms apart (bench).
+ * The detector on a scripted housing (1 ms steps, 24 V): a double tap is
+ * one event, one tap or a long grab none. The full set is tests/touch.
  */
-static int twist_run(int count, float out_deg, float t_twist, float t_gap, float hold_s)
+static int touch_run(struct touch *t, float drop, int ms)
 {
-	struct twist w = {0};
 	int hits = 0;
-	float a = out_deg * (3.14159265f / 180.0f);
 
-	for (int k = 0; k < 1000; k++) {
-		hits += twist_step(&w, 0.0f, 0.001f) ? 1 : 0;
-	}
-	for (int n = 0; n < count; n++) {
-		int nt = (int)(t_twist * 1000.0f);
+	for (int k = 0; k < ms; k++) {
+		float v = touch_vout(t, TOUCH_SIM_R * (1.0f - drop), 24.0f);
 
-		for (int k = 0; k < nt; k++) {
-			/* Out and back as a half sine, held at the top for hold_s. */
-			float x = a * sinf(3.14159265f * (float)k / (float)nt);
-
-			hits += twist_step(&w, x, 0.001f) ? 1 : 0;
-			if (k == nt / 2) {
-				for (int j = 0; j < (int)(hold_s * 1000.0f); j++) {
-					hits += twist_step(&w, a, 0.001f) ? 1 : 0;
-				}
-			}
-		}
-		for (int k = 0; k < (int)(t_gap * 1000.0f); k++) {
-			hits += twist_step(&w, 0.0f, 0.001f) ? 1 : 0;
-		}
-	}
-	for (int k = 0; k < 1000; k++) {
-		hits += twist_step(&w, 0.0f, 0.001f) ? 1 : 0;
+		hits += touch_step(t, v, 24.0f, 0.0f, true, 0.001f) ? 1 : 0;
 	}
 	return hits;
 }
 
-static void twist_self_check(void)
+static void touch_self_check(void)
 {
-	struct twist w = {0};
-	int spin = 0, turn = 0;
+	struct touch t = tc;
+	int dbl = touch_run(&t, 0.0f, 1000);
 
-	/* Spinning at 300 rpm, and one slow 90 deg turn to a new rest. */
-	for (int k = 0; k < 3000; k++) {
-		spin += twist_step(&w, 31.4f * 0.001f * (float)k, 0.001f) ? 1 : 0;
-	}
-	twist_reset(&w);
-	for (int k = 0; k < 3000; k++) {
-		float x = (k < 1000) ? 1.5708f * (float)k / 1000.0f : 1.5708f;
+	dbl += touch_run(&t, 0.1f, 100) + touch_run(&t, 0.0f, 150);
+	dbl += touch_run(&t, 0.1f, 100) + touch_run(&t, 0.0f, 1000);
 
-		turn += twist_step(&w, x, 0.001f) ? 1 : 0;
-	}
+	int one = touch_run(&t, 0.1f, 100) + touch_run(&t, 0.0f, 1000);
+	int grab = touch_run(&t, 0.2f, 3000) + touch_run(&t, 0.0f, 1000);
+	bool ok = dbl == 1 && one == 0 && grab == 0;
 
-	/*
-	 * A snap-back: pushed 60 deg for 0.4 s, released, rings out at 8 Hz
-	 * with a 0.15 s decay.
-	 */
-	int snap = 0;
-
-	twist_reset(&w);
-	for (int k = 0; k < 3000; k++) {
-		float x = 0.0f;
-
-		if (k >= 1000 && k < 1400) {
-			x = 1.047f * fminf((float)(k - 1000) / 100.0f, 1.0f);
-		} else if (k >= 1400) {
-			float tt = (float)(k - 1400) * 0.001f;
-
-			x = 1.047f * expf(-tt / 0.15f) * cosf(6.2832f * 8.0f * tt);
-		}
-		snap += twist_step(&w, x, 0.001f) ? 1 : 0;
-	}
-
-	int triple = twist_run(3, 50.0f, 0.2f, 0.1f, 0.0f);
-	int six = twist_run(6, 50.0f, 0.2f, 0.1f, 0.0f);
-	int dbl = twist_run(2, 50.0f, 0.2f, 0.1f, 0.0f);
-	int small = twist_run(3, 15.0f, 0.2f, 0.1f, 0.0f);
-	/* Snap-backs in a row on the bench: 0.56-0.73 s apart. */
-	int slow_gap = twist_run(3, 50.0f, 0.2f, 0.45f, 0.0f);
-	int held = twist_run(3, 50.0f, 0.2f, 0.1f, 1.0f);
-	/* Six in a row: one gesture; the next needs the rotor at rest first. */
-	bool ok = triple == 1 && six == 1 && dbl == 0 && small == 0 && slow_gap == 0 && held == 0 &&
-		  spin == 0 && turn == 0 && snap == 0;
-
-	printk("twist self-check: %s (triple %d, six %d, double %d, small %d, slow %d, held %d, "
-	       "spin %d, turn %d, snap-back %d)\n",
-	       ok ? "ok" : "FAILED", triple, six, dbl, small, slow_gap, held, spin, turn, snap);
+	printk("touch self-check: %s (double tap %d, one tap %d, grab %d)\n", ok ? "ok" : "FAILED",
+	       dbl, one, grab);
 }
 #endif
 
@@ -512,10 +575,12 @@ int main(void)
 	int64_t t_prev = k_uptime_ticks();
 
 	demo_init(&d, &cfg);
+	touch_init(&tc, (float)DT_PROP(PS_NODE, pwm_frequency_hz), TOUCH_RL_OHM, TOUCH_CM_F,
+		   TOUCH_VD_V);
 #if defined(CONFIG_PMSM_POWER_STAGE_SIM)
-	twist_self_check();
+	touch_self_check();
 #endif
-	printk("motor demo ready: button, triple twist or 'demo next' cycles, app 1: %s\n",
+	printk("motor demo ready: button, double tap or 'demo next' cycles, app 1: %s\n",
 	       demo_name(app));
 	find_d_axis();
 	play_sound(app);
@@ -535,22 +600,36 @@ int main(void)
 		pot += fminf(dt / POT_TAU_S, 1.0f) * (pot_read() - pot);
 		(void)motor_get_status(motor, &st);
 
-		bool twist = false;
-
 		if (button_pressed(now)) {
 			next = true;
 		}
-		/* Triple twist = the button, where the closed loop gives a position. */
-		if (st.state == FOC_STATE_RUN && st.position_loop) {
-			twist = twist_step(&tw, st.position, dt);
-		} else {
-			twist_reset(&tw);
-		}
-		log_step((uint32_t)now, &st, app, twist);
-		/* While "demo log" records, a twist is only marked there. */
-		if (twist && atomic_get(&log_on) == 0) {
-			printk("triple twist\n");
-			next = true;
+		/*
+		 * Double tap on the housing = the button. The bridge's edges are
+		 * the excitation: evaluated while the drive is on.
+		 */
+		uint32_t c0 = k_cycle_get_32();
+		bool gate = st.state != FOC_STATE_STOP && st.state != FOC_STATE_FAULT;
+		float tr = touch_read(st.vbus);
+
+		/* |i_q| over about 10 ms: above TOUCH_I_MAX_A a hand forces the rotor. */
+		touch_iq += fminf(dt / 0.01f, 1.0f) * (st.i.q - touch_iq);
+
+		bool tap = touch_step(&tc, tr * TOUCH_VREF_V, st.vbus, touch_iq, gate, dt);
+
+		touch_cyc = k_cycle_get_32() - c0;
+		touch_cyc_max = MAX(touch_cyc_max, touch_cyc);
+		touch_cyc_min = MIN(touch_cyc_min, touch_cyc);
+		log_step((uint32_t)now, &st, app, tap);
+		tlog_step((uint32_t)now, &st, app,
+			  (uint16_t)CLAMP(lrintf(tr * ADC_COUNTS), 0, (long)ADC_COUNTS - 1), gate,
+			  tap);
+		if (tap) {
+			atomic_inc(&touch_events);
+			/* While a log records, a double tap is only marked there. */
+			if (atomic_get(&log_on) == 0 && atomic_get(&tlog_on) == 0) {
+				printk("double tap\n");
+				next = true;
+			}
 		}
 		if (st.state == FOC_STATE_FAULT) {
 			if (!fault_shown) {
@@ -564,6 +643,7 @@ int main(void)
 				find_d_axis();
 				play_sound(app);
 				start_motor();
+				touch_pause(&tc);
 				fault_shown = false;
 				entered = false;
 			}
@@ -581,6 +661,7 @@ int main(void)
 			stop_still();
 			play_sound(app);
 			start_motor();
+			touch_pause(&tc);
 			entered = false;
 			run_n = 0;
 			/* Requests made meanwhile are dropped. */
@@ -786,8 +867,8 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 /*
  * demo log <s>: print the knock records for s seconds, CSV
  * "k,t_ms,app,iq_min,iq,iq_max (mA),w_min,w,w_max (rad/s),torque cmd (mNm),
- * position (rad),twist". A triple twist while recording is only marked, it
- * does not switch.
+ * position (rad),double tap". A double tap while recording is only marked,
+ * it does not switch.
  */
 static int cmd_log(const struct shell *sh, size_t argc, char **argv)
 {
@@ -818,12 +899,92 @@ static int cmd_log(const struct shell *sh, size_t argc, char **argv)
 				    r->app + 1U, (double)r->iq_min * 0.1, (double)r->iq * 0.1,
 				    (double)r->iq_max * 0.1, (double)r->w_min * 0.01,
 				    (double)r->w * 0.01, (double)r->w_max * 0.01,
-				    (double)r->tq * 1e-3, (double)r->pos * 1e-3, r->twist);
+				    (double)r->tq * 1e-3, (double)r->pos * 1e-3, r->tap);
 		}
 		k_msleep(20);
 	}
 	atomic_set(&log_on, 0);
 	shell_print(sh, "log end, %u records lost", lost);
+	return 0;
+}
+
+/*
+ * demo touch log <s>: print the touch records for s seconds, one line per
+ * 20 ms: "u,t_ms,app,state,flags,vbus_mV,ratio,reference (1e-4),speed
+ * (0.01 rad/s),iq (0.1 mA),raw", raw = the ADC count of each 1 ms step as
+ * three hex digits. Flags: 1 touched, 2 double tap, 4 evaluated. A double
+ * tap while recording is only marked, it does not switch. A command given
+ * within TLOG_HOLD_MS of the previous one's end continues its recording
+ * without a gap (scripts/touch_log.py records in such pieces).
+ */
+static int touch_log(const struct shell *sh, long secs)
+{
+	static const char hex[] = "0123456789abcdef";
+	static atomic_val_t tail;
+	int64_t end = k_uptime_get() + secs * 1000;
+	unsigned int lost = 0U;
+	char raw[3 * TLOG_MS + 1];
+
+	atomic_set(&tlog_until, (atomic_val_t)(uint32_t)(end + TLOG_HOLD_MS));
+	if (atomic_set(&tlog_on, 1) == 0) {
+		tail = atomic_get(&tlog_head);
+	}
+	while (k_uptime_get() < end) {
+		atomic_val_t h = atomic_get(&tlog_head);
+
+		if (h - tail > TLOG_N) {
+			lost += (unsigned int)(h - tail - TLOG_N);
+			tail = h - TLOG_N;
+		}
+		for (; tail < h; tail++) {
+			const struct tlog_rec *r = &tlog_ring[tail % TLOG_N];
+
+			for (int i = 0; i < TLOG_MS; i++) {
+				raw[3 * i] = hex[(r->raw[i] >> 8) & 0xf];
+				raw[3 * i + 1] = hex[(r->raw[i] >> 4) & 0xf];
+				raw[3 * i + 2] = hex[r->raw[i] & 0xf];
+			}
+			raw[3 * TLOG_MS] = '\0';
+			shell_print(sh, "u,%u,%u,%u,%u,%u,%u,%u,%d,%d,%s", r->t, r->app + 1U,
+				    r->state, r->flags, r->vbus, r->r, r->base, r->w, r->iq, raw);
+		}
+		k_msleep(10);
+	}
+	shell_print(sh, "touch log end, %u records lost", lost);
+	return 0;
+}
+
+static int cmd_touch(const struct shell *sh, size_t argc, char **argv)
+{
+	long v;
+	int ret;
+
+	if (argc == 3 && strcmp(argv[1], "log") == 0) {
+		ret = parse(sh, argv[2], 1, 600, &v);
+		return (ret == 0) ? touch_log(sh, v) : ret;
+	}
+	if (argc == 2 && !HAS_TOUCH_ADC) {
+		ret = parse(sh, argv[1], 0, 1000, &v);
+		if (ret == 0) {
+			atomic_set(&touch_drop, v);
+		}
+		return ret;
+	}
+	if (argc != 1) {
+		shell_error(sh, "usage: demo touch [log <s>%s]",
+			    HAS_TOUCH_ADC ? "" : " | <permille>");
+		return -EINVAL;
+	}
+	shell_print(sh, "touch %s: ratio %d, reference %d (1e-4), %s, %d double taps",
+		    HAS_TOUCH_ADC ? "front end" : "simulated", (int)lrintf(tc.r * 1e4f),
+		    (int)lrintf(tc.base * 1e4f), tc.touched ? "touched" : "released",
+		    (int)atomic_get(&touch_events));
+	/* Wall time: the PWM interrupt runs in between. */
+	shell_print(sh, "read and detector step %u ns, min %u, max %u, loop step %u us",
+		    (unsigned int)k_cyc_to_ns_floor64(touch_cyc),
+		    (unsigned int)k_cyc_to_ns_floor64(touch_cyc_min),
+		    (unsigned int)k_cyc_to_ns_floor64(touch_cyc_max),
+		    (unsigned int)lrintf(tc.dt * 1e6f));
 	return 0;
 }
 
@@ -843,5 +1004,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		      1),
 	SHELL_CMD_ARG(pot, NULL, "[<0..1000> | off] Show the pot, or set it (permille)", cmd_pot, 1,
 		      1),
+	SHELL_CMD_ARG(touch, NULL,
+		      "[log <s> | <0..1000>] Housing touch: state, record it every 1 ms, or "
+		      "(no front end) lower the simulated ratio by permille",
+		      cmd_touch, 1, 2),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(demo, &demo_cmds, "Motor demos", NULL);
