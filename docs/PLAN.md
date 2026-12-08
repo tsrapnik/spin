@@ -74,7 +74,9 @@ Google Patents pages), not a full search; claims read from search summaries, not
 | Touch panels avoiding common-mode edges (e.g. US9927925 timing-controlled touch sensor) | Sense between the display's common-voltage edges | Active (various) | Opposite idea (the edges are interference there); we use the edges as excitation on a motor housing. No match for "touch on a motor housing, excited by the inverter's common mode" found |
 
 Rule: if the design moves away from the passive tap + diode pump (synchronous switching demodulation, own
-excitation, a current transformer), search again first and record the result here.
+excitation, a current transformer), search again first and record the result here. The four-wire core (T6) is the
+residual-current arrangement of the summation-transformer row (a core around all conductors, the return included);
+it was not searched again as a touch input: do that before building it.
 
 ## Not chosen (recorded so they are not re-evaluated from scratch)
 
@@ -109,7 +111,15 @@ excitation, a current transformer), search again first and record the result her
   at ≈ 1.3 mA (firm) / 0.6 mA (light) at the probe sample: 0.8–1.6 counts. Gain does not fix what made the method
   fail: the dependence on the phase currents through the dead time, three channels' gain/offset mismatch and their
   ≈ 1 µs sampling skew (with 9 mA/µs HF-injection slope ≈ 9 mA), and the need for probe periods.
-- **Current transformer around the three motor leads** (fallback if a wire to the housing is not possible): the
+- **Four wires through one core: the only valid alternative to B** (user, 2026-12-08; LOG.md, v4, "Loaded housing:
+  four wires through one core"; FEATURES.md, Hardware; T6). For a housing whose common-mode voltage must come down:
+  load the housing with a capacitor to GND through a return wire, and pass the three motor leads and that wire
+  through one core. The load current cancels in the core, the touch current returns outside it. Not chosen for the
+  demo because B works and needs no core and no amplifier. Estimates only, nothing built.
+- **Not ideal: loading the housing and reading at the housing** (resistor or capacitor to GND with an op amp, an
+  op amp holding the housing at virtual ground): housing voltage and touch signal fall together, because the touch
+  is in parallel with the load (LOG.md, v4, "Grounding the housing").
+- **Not ideal (superseded by the four-wire core above): current transformer around the three motor leads** (was the fallback if a wire to the housing is not possible): the
   phase currents cancel magnetically, only i<sub>a</sub> + i<sub>b</sub> + i<sub>c</sub> (the common-mode current
   out of the windings into the housing) remains, at every edge, whatever the return path. Ferrite toroid, the three
   leads as one primary turn, ≈ 20 turns secondary straight into the same diode pump (R<sub>L</sub> ≈ 220 kΩ for
@@ -171,13 +181,16 @@ excitation, a current transformer), search again first and record the result her
   (scope checks of T1.2), README (the housing as a touch electrode: divider, common-mode excitation, diode pump;
   one diagram), DESIGN.md gets the v4 decisions and IP table, FEATURES (A, CT fallback, own excitation), CHANGELOG
 
-### T6 Fallback, only if a wire to the housing is not possible
+### T6 Alternative, only if the housing voltage must come down: four wires through one core
 - [ ] T6.1 (patent check done, IP table) Core: a small high-µ MnZn toroid is the cheapest right choice in volume
   (≈ €0.05–0.3); a clip-on NiZn EMI ferrite works for the prototype with ≥ 20 turns (lower µ: more magnetising
   loss); option without hand winding: a multi-line common-mode choke with one winding used as a 1:1 sense winding
   (needs ≥ 1.5 A windings). Loaded by the diode pump the CT does not limit the common-mode current (≈ 60 mV reflected
-  into the leads). Ferrite or toroid around the three motor leads,
-  ≈ 20-turn secondary into the same diode pump; scope and V<sub>out</sub> released / touched; compare with B
+  into the leads). Ferrite or toroid around the three motor leads **and the housing's return wire** (user,
+  2026-12-08; the three-lead version is not ideal, "Not chosen"), the housing loaded with C0G 1 nF, then 4.7 nF,
+  to GND at the board end of that wire; ≈ 20-turn secondary into an amplifier (≈ 4–13 pC per V<sub>bus</sub> swing
+  on the secondary for a tap, too little for the diode pump). Measure: housing swing, residue with the housing
+  released (cancellation, against the wire's position in the core), tap and grip, hover; compare with B
 
 ## Verification
 

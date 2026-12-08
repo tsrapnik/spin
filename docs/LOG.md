@@ -1986,6 +1986,51 @@ the body as 1 kΩ in series with 36 pF for a tap and 125 pF for a grip). **Assum
 - **Live trial (user):** "works well now"; no counts taken.
 - **Next (user):** R_m 22 kΩ will be fitted; then record again and re-check thresholds and the 0.25 A gate.
 
+#### Loaded housing: four wires through one core (reasoning, 2026-12-08)
+
+Question (user): keep the present circuit, load the housing much more and add an op amp: can the housing's
+common-mode voltage come down and the touch stay usable, as with impedance matching? And the current that then
+flows: is it harmless if the return wire runs with the three motor leads? **Reasoning and estimates only, nothing
+built or measured.** Values as in "Grounding the housing" (C_wh 450 pF, C_s 26 pF, 24 V, tap 36 pF, grip 125 pF).
+
+- **Reading at the housing, the trade is fixed.** With Y_s the winding-to-housing admittance, Y_L the load and Y_t
+  the touch: housing voltage V = V_s · Y_s / (Y_s + Y_L + Y_t), touch contrast ΔV/V ≈ −Y_t / (Y_s + Y_L). Both go
+  as 1/(Y_s + Y_L): five times less housing voltage is five times less contrast. An op amp holding the housing at
+  virtual ground is the limit Y_L → ∞: no housing voltage, and the touch in parallel with a short.
+- **Impedance matching** maximises the absolute change of the load current (at Y_L = Y_s), with half the voltage and
+  half the contrast. Signal energy is not the limit here (volts and milliamps are available): the limit is what
+  moves the reading without a touch, so contrast counts and it is best at high impedance.
+- **A current transformer around the three motor leads** (PLAN.md, "Not chosen") reads the whole common-mode
+  current I = V_s · Y_s · Y_p / (Y_s + Y_p), Y_p = everything from the housing to GND. Lightly loaded the contrast is
+  ≈ Y_t / Y_p, better than the voltage reading by Y_s / Y_p; heavily loaded I → V_s · Y_s whatever the touch. Same
+  trade, steeper.
+- **With the housing's return wire through the same core the trade changes.** The load current goes out on the
+  three leads and back on the fourth wire and cancels. The core sees only what returns outside the cable: the touch
+  (body → earth → board GND) and the housing's stray capacitance, as in a residual-current device. Contrast is then
+  Y_t / Y_stray and does not depend on the load. The load still scales the amplitude: touch charge = housing swing
+  × body capacitance.
+- **Estimates per V_bus swing (three edges):** C_g 1 nF to GND, housing 7.3 Vpp: tap ≈ 260 pC, grip ≈ 840 pC.
+  C_g 4.7 nF, 2.1 Vpp: tap ≈ 75 pC, grip ≈ 255 pC. Baseline: at most C_s × swing (≈ 190 / 54 pC) if all of C_s
+  returns outside the core, so a tap more than doubles the reading (B: −7 %). On a 20-turn secondary a tap is
+  ≈ 13 / 4 pC: an amplifier is needed, the diode pump's 2 V_f is out of reach.
+- **Limits.** (1) Cancellation: ≈ 10.8 nC per swing goes out and back; a residue of 1 % (108 pC) is more than a tap
+  at 4.7 nF and 40 % of one at 1 nF, and it scales with the load. It depends on where the wires sit in the core,
+  most at the edge frequencies. (2) Stray capacitance to earth: a housing on or near earthed metal reads as a touch
+  (as in every method). (3) The touch current must close outside the core: the same AC earth path as B; floating on
+  a battery the signal shrinks. (4) Every other GND connection of the motor must go through the core too or be
+  removed: on the bench the AS5600 board (≈ 150 pF from the windings to GND). (5) A solid bond instead of C_g leaves
+  no housing voltage, so no touch current.
+- **EMC:** with the return wire in the motor cable the edge current (C_wh · dV/dt) returns in the same bundle: net
+  cable current and loop area near zero, as with the PE or shield of a drive cable. The return must reach the
+  bridge's GND with low inductance and not through the ADC's reference ground, and must be a low impedance at the
+  edge frequencies (C_g, not 22 kΩ).
+- **Decision (user, 2026-12-08):** the four-wire core is the only valid alternative to circuit B; reading at a
+  loaded housing (resistor or capacitor with an op amp, virtual ground) and the three-lead current transformer are
+  not ideal. This replaces the advice in "Grounding the housing" for a housing that must be held (separate
+  electrode, own excitation). FEATURES.md, Hardware; PLAN.md "Not chosen" and T6. Circuit B stays in the demo.
+- **Open:** first test as in T6 (existing core, return wire threaded through, C_g 1 nF then 4.7 nF, secondary on the
+  scope touched and released); patent check for this variant (PLAN.md, IP rule).
+
 ## Follow-up: HF angle correction and detent feedforward (P4.4, 2026-12-05)
 
 Goal: take out of the estimate what is repeatable (HF axis error) and then as much of the detent as the

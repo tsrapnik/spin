@@ -197,14 +197,30 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   bidirectional ESD diode at the pump input, no TVS on the housing. The thresholds must be re-recorded with R_m.
   Without R_m the pump output rises with the motor current (+8 % at 0.8 A, LOG.md v4, "Detector v2"); whether R_m
   removes that is the first thing to measure.
-- **Housing touch with a resistor from the housing to GND** (idea, user 2026-12-08; estimates, not measured):
+- **Housing touch with a loaded housing: four wires through one core** (user 2026-12-08; **the only valid
+  alternative to circuit B**, estimates, nothing built; LOG.md, v4, "Loaded housing: four wires through one core";
+  PLAN.md T6). For when the housing's common-mode voltage must come down (EMC). The housing is loaded with a C0G
+  capacitor C_g to board GND through a return wire that runs with the three motor leads, and all four wires pass
+  through one small core with a ≈ 20-turn sense winding. The load current goes out on the leads and back on the
+  return wire and cancels in the core; left is what returns outside the cable: the touch (body → earth → board GND)
+  and the housing's stray capacitance. Loading costs signal amplitude (the touch charge is housing swing × body
+  capacitance) but no longer contrast: a tap adds 36 pF to a baseline of ≤ ≈ 26 pF instead of changing a large
+  reading by a few percent. Estimates at 24 V per V_bus swing: C_g 1 nF (housing 7.3 Vpp) tap ≈ 260 pC, grip
+  ≈ 840 pC; 4.7 nF (2.1 Vpp) tap ≈ 75 pC, grip ≈ 255 pC. Needs: an amplifier on the sense winding (too little
+  charge for the diode pump), cancellation of the ≈ 10.8 nC load charge to well below 1 % (wire position in the
+  core), the same AC earth path as B, every other GND lead from the motor through the core too (bench: the AS5600
+  board), and a patent check for this variant. A solid bond (no C_g) leaves no housing voltage and no touch.
+- **Not ideal: housing touch with a resistor from the housing to GND** (idea, user 2026-12-08; estimates, not measured):
   modelled in LOG.md, v4, "Grounding the housing" (a capacitor to GND is the cleaner trade).
   ≥ ≈ 1 MΩ changes nothing (R·C ≫ PWM period; 220 kΩ already moves the reading 2.7 % with the motor voltage), defines the DC level and replaces the 10 MΩ bleeder: a sensible
   default footprint. Lowering it for EMC works only in part: at 1–50 kΩ the housing decays between the three leg
   edges, so the pump output depends on their spacing, i.e. on the motor voltage (≈ 5 % estimated, the size of a
   touch); below a few hundred ohms the spike height is set by R and the edge rate and a touch is invisible. Every
   edge moves the same charge (C_wh · V_bus / 3 ≈ 3.6 nC) through R touched or not: only the spike height carries the
-  touch. If the housing must be grounded solidly: a separate insulated electrode, or own excitation.
+  touch. If the housing must be grounded solidly: a separate insulated electrode, or own excitation. Also not ideal
+  (same reason: the touch is in parallel with the load, so every dB off the housing voltage is a dB off the touch):
+  a capacitor to GND read at the housing, an op amp holding the housing at virtual ground (transimpedance), and a
+  current transformer around the three motor leads only. Use the four-wire core above instead.
 - Single-shunt / 2-shunt topologies (mind patents)
 - Dual-ADC simultaneous sampling of 2 phase currents (C562+): no skew, shorter window → higher max duty
 - 3rd ADC (C5A3) for 3rd-current sum check / offset diagnostics or phase-voltage sampling
