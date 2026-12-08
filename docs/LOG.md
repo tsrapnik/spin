@@ -1818,6 +1818,71 @@ free on the IHM16M1 since R39 is not fitted), read as an aux channel in the 1 ms
   Every rest within 2° of a detent. Host check of `knob_step()`: ±2.5° noise on the midpoint, 20 000 steps, no
   detent change and a constant torque; NaN position → 0 Nm. Not yet on the bench.
 
+#### Grounding the housing: housing voltage against touch signal (model, 2026-12-08)
+
+Question (user): ground the housing through a resistor and read the voltage across it with an op amp. How accurate
+can that be, and what does lowering the housing's common-mode voltage cost? **Model only, nothing measured:**
+`scripts/housing_ground_model.py` (C_wh 450 pF, C_s 26 pF from r = 0.945, 24 V, 36 kHz, three V_bus/3 edges each way;
+the body as 1 kΩ in series with 36 pF for a tap and 125 pF for a grip). **Assumed: edge time 50 ns, body resistance
+1 kΩ.** Both decide the low-resistance rows and must be measured before anyone relies on them.
+
+- **The touch signal is the housing's common-mode voltage.** Windings → C_wh → housing → (C_s + body) is a capacitive
+  divider; a touch changes the housing voltage by ΔC/C_total. A resistor R to GND makes it a high-pass with corner
+  f_c = 1/(2π R C_total) (C_total ≈ 476 pF): below f_c the housing is held, and the touch is gone there too. Every dB
+  taken off the housing voltage at a frequency takes at least the same off the touch signal at that frequency.
+- **The charge through R carries no touch information:** each edge moves C_wh · V_bus/3 = 3.6 nC through R, touched
+  or not (≈ 72 mA peak at 50 ns). So an amplifier followed by averaging (a rectifier and low-pass, or the ADC mean)
+  reads a constant once R·C_total is below the edge spacing: 0.0 % for a tap from 2.2 kΩ down. Only the spike's
+  height and its decay time R·C_total still carry the touch, so the reading has to be a peak detector or timed.
+- **The amplifier is not the limit.** The present front end already resolves 0.05 % of the reading on a 20 ms mean
+  (1.1 of 2046 counts) against taps of 6–9 %. What grows with a lower R are errors no gain removes:
+
+| R to GND | f_c | Housing peak / rms (floating: 11.3 / 8.9 V) | Tap / grip, peak reading | Tap / grip, averaged reading | Peak reading moves without a touch |
+|---|---|---|---|---|---|
+| 1 MΩ | 0.33 kHz | 11.4 / 8.9 V | as now | −7 / −21 % | 0.6 % with the edge spacing |
+| 220 kΩ | 1.5 kHz | 11.8 / 8.9 V | as now | −7 / −21 % | 2.7 % |
+| 47 kΩ | 7 kHz | 13.0 / 8.7 V | as now | −7 / −20 % | 13 % |
+| 10 kΩ | 33 kHz | 13.0 / 6.6 V | −3.5 / −8 % | −4 / −13 % | 58 % |
+| 2.2 kΩ | 150 kHz | 7.8 / 2.6 V | −2.3 / −1.2 % | 0 | 137 % |
+| 470 Ω | 0.7 MHz | 6.8 / 1.1 V | −3.2 / −4.3 % | 0 | 58 % with the spacing, −4 % with the edge time |
+| 100 Ω | 3.3 MHz | 4.7 / 0.46 V | −2.6 / −3.6 % | 0 | −15 % with the edge time |
+| 33 Ω | 10 MHz | 2.3 / 0.21 V | −1.4 / −2.3 % | 0 | −26 % |
+| 10 Ω | 33 MHz | 0.72 / 0.07 V | −0.3 / −0.7 % | 0 | −29 % |
+
+  "Edge spacing": the three legs' edges 0.2 µs apart (holding) against 3 µs (running), i.e. the motor voltage.
+  "Edge time": 50 → 70 ns. The model's peak reading is an ideal peak detector and shows −4.7 / −10 % in the 1 MΩ row
+  where the bench has −7 / −19 % (the body's series resistance lets the housing overshoot for ≈ 40 ns, which the
+  real pump does not follow), so read the peak column as relative between rows.
+- **Three regimes.** (1) R ≥ 1 MΩ: nothing changes, the housing still swings ≈ 22 Vpp; the resistor only defines the
+  DC level. 220 kΩ already makes the reading follow the motor voltage by 2.7 %, a third of a tap: **this corrects
+  FEATURES.md ("≥ ≈ 220 kΩ changes nothing"): use ≥ 1 MΩ.** (2) 1–50 kΩ: the worst of both. The housing peak is not
+  lower (each edge still makes a full spike; peak-to-peak rises to 26 V), only the rms falls, and the reading depends
+  on the edge spacing by tens of percent. (3) ≤ ≈ 100 Ω, where the housing is finally held (< 5 V peak, < 0.5 V rms):
+  the spike height is R · C_wh · dV/dt, C_total cancels. What is left of the touch (−0.3 … −2.6 % for a tap) is the
+  body's resistance in parallel with R, ≈ −R/R_b, unmeasured and dependent on the skin contact, against −15 … −29 %
+  from a 40 % change of the edge time (which moves with phase current direction, temperature and V_bus). Against the
+  present circuit (tap 7 %, largest disturbance a hovering hand at 2 %) that is 30–100 times worse in signal over
+  systematic error, and not usable as a button. A reading timed after the edge has the same problem: 1 % needs the
+  edge time known to 0.01 · R·C_total (5 ns at 1 kΩ), and the edges move by the dead time with the current sign
+  (the reason the shunt-sum method failed, "Experiment: motor housing as a touch button").
+- **A capacitor to GND is the clean trade, not a resistor.** C_g from the housing to GND keeps the divider
+  capacitive at all frequencies: housing voltage and touch signal both scale by C_total/(C_total + C_g) and no
+  dependence on edge spacing or edge time appears (≤ 0.2 % in the model). 1 nF: 3.7 V peak (7.3 Vpp), tap −2.4 %,
+  grip −7.8 %. 4.7 nF: 1.0 V peak, tap −0.7 %, grip −2.3 %. 10 nF: 0.5 V peak, tap −0.34 %. Hover scales with the
+  tap; the 0.05 % noise, the V_bus normalisation and the diodes' 2 V_f (≈ 4 mV/K) do not. Estimate: ≈ 1 nF (10 dB
+  less housing voltage) still works with the present diode pump (V_out ≈ 0.5 V, tap ≈ 15 counts against 1.1 counts
+  of noise); 4.7–10 nF (21–27 dB) needs the op amp (buffer and precision rectifier, since 2 V_f is then a quarter to
+  half of the swing) and leaves the tap at 7–14 times the noise, with drift the open risk. C_g must be C0G, with
+  ≥ 1 MΩ in parallel for the DC level.
+- **For EMC:** grounding does not remove the common-mode current, it gives the 3.6 nC per edge a short known loop
+  (housing → bond → board GND → bridge) instead of a floating plate at 22 Vpp with a 450 pF source. Emission-relevant
+  content sits from 150 kHz up; holding the housing there needs f_c ≥ ≈ 30 MHz, R ≤ ≈ 10 Ω, where no touch is left.
+  If the housing must be bonded solidly: a separate insulated touch electrode, or own narrow-band excitation
+  (PLAN.md, "Not chosen").
+- **Open, to measure before a design decision:** edge time at the phase terminal, loaded and unloaded; the body's
+  series resistance (housing step response with and without a touch at ≤ 100 ns/div); one bench point each with
+  1 nF and 4.7 nF to GND (V_out, tap size, hover, noise); emissions with the housing floating against bonded.
+
 ## Follow-up: HF angle correction and detent feedforward (P4.4, 2026-12-05)
 
 Goal: take out of the estimate what is repeatable (HF axis error) and then as much of the detent as the
