@@ -2136,6 +2136,44 @@ built or measured.** Values as in "Grounding the housing" (C_wh 450 pF, C_s 26 p
   applications (ISR 20.5 µs) the ≈ 7 µs gap fits it every time, in the others (21.5 µs) only sometimes, and the
   command says so when no step was clean.
 
+#### T4.2 double taps in all five applications (2026-12-11)
+
+- **Setup:** firmware f279836, 24 V, charger plugged in, one person (user), `demo touch log` per application (a
+  double tap is only marked while it records, no switch). Taps on the rotor only: **the stator is not accessible
+  on this bench** (user), so the plan's "half on the stator" is not tested. The user did the taps and the light /
+  firm mix by feel; the counts below are the pairs visible in the recordings, checked against the user's count in
+  application 1 (17).
+- **Results** (host replay of each recording = the firmware event for event):
+
+  | Application | Double taps | Detected | Missed: why | False events |
+  |---|---|---|---|---|
+  | 1 speed | 17 (7 at 44 rad/s, 10 holding) | 16 | second tap held 211 ms (> 180 ms) | 0 |
+  | 2 position | 18 (16 holding, 2 in moves) | 17 | in a move: see below | 0 |
+  | 3 multiturn | 20 (holding) | 20 | — | 0 |
+  | 4 knob | 9 valid + ≈ 16 within 0.5 s of a knob turn | 9 of 9 | the others by design: see below | 0 |
+  | 5 zero friction | 20 (still, and coasting up to 64 rad/s) | 19 | started 0.49 s after a spin (quiet time 0.5 s) | 0 |
+
+  Taps 41–244 ms long (detector's measure), 3.2–11.7 % deep, 55–163 ms apart. A push of the rotor above 0.25 A
+  (multiturn 347 mA, knob turns 230–314 mA) never counted.
+- **Position moves shift the level.** At ≈ 100 rad/s (a position move) the released ratio drops by 3.5 %
+  (0.904 → 0.872) and comes back at the end of the move, no hand involved. The detector takes the drop as a touch
+  (≥ 230 ms: the new reference). A double tap in a move was missed once (the drop and the first tap merged into
+  one 352 ms touch) and found once (drop + first tap as one 149 ms tap, then the second). Suspected cause: at high
+  modulation a leg's down and up edges come within a few µs, near R_m·C_m (T2.2 had "check r against duty"). Not
+  seen at 44 rad/s (application 1) or 64 rad/s coasting (application 5). **User:** acceptable, "if we miss one so
+  what"; no change. Risk: a move start followed by a single tap within 190 ms could count as a double tap; not
+  seen.
+- **Knob: double tap right after a turn.** From 61 s the user went double tap, a knob turn ≈ 0.25 s later, the next
+  double tap 0.19–0.46 s after the turn. A turn is a touch over 180 ms or pushes above 0.25 A; either resets the
+  quiet time, and a first tap needs 0.5 s of it (0.35 s gave a false event on the hand-turning recording,
+  "Detector v2, third valid recording"). Every pair ≥ 0.5 s after the previous touch was found. **User:** count it
+  as 9 of 9, by design.
+- **Latency:** the event comes in the step where the detector sees the second tap released (by the −0.6 % level or
+  60 % recovery of the 20 ms mean), i.e. ≤ ≈ 20–30 ms after the finger lifts; not measured against the finger.
+- **Open for T4.2:** 5 min false-event runs per application (hover, grab, turning, app switches, pot sweeps),
+  12 / 30 V, battery. Recordings kept outside the repo (scratch), not added to `tests/touch` (the nucleo build of
+  that test already overflows flash).
+
 ## Follow-up: HF angle correction and detent feedforward (P4.4, 2026-12-05)
 
 Goal: take out of the estimate what is repeatable (HF axis error) and then as much of the detent as the
