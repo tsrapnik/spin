@@ -1,202 +1,128 @@
-# Touch on the motor housing — plan (v4)
+# Winding resistance and temperature — plan (v5)
 
-**Done 2026-12-11** with a reduced acceptance (user: the present circuit works; skip the rest of the plan and the
-alternatives). Goal, decisions and IP rows are in [DESIGN.md](DESIGN.md), "v4"; this file stays as the record until
-the next plan replaces it.
+Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked/needs decision.
 
-Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` skipped (user) · `[!]` blocked/needs decision.
-
-Living documents: this plan (current phase), [DESIGN.md](DESIGN.md) (binding decisions of v1–v3, module layout,
-power-stage contract), [LOG.md](LOG.md) (engineering log: append findings after every step, section v4),
+Living documents: this plan (current phase), [DESIGN.md](DESIGN.md) (binding decisions of v1–v4, module layout,
+power-stage contract), [LOG.md](LOG.md) (engineering log: append findings after every step, section v5),
 [FEATURES.md](FEATURES.md) (backlog), [HARDWARE.md](HARDWARE.md), [BRINGUP.md](BRINGUP.md). Anything not needed
-for the v4 goal goes to FEATURES.md. When v4 is done, its decisions move into DESIGN.md and this file is
+for the v5 goal goes to FEATURES.md. When v5 is done, its decisions move into DESIGN.md and this file is
 replaced by the next plan.
 
-## Goal (v4 done =)
+Reviewed with the user 2026-12-11. v4 (housing touch) is done (DESIGN.md, "v4").
 
-In `samples/motor_demo` on nucleo_c542rc + IHM16M1 + FIT1036, a **double tap on the motor** (rotor or stator, one
-hand, no second hand on GND) is detected reliably while the drive runs or holds, in all five applications. The
-sensor is the motor's own housing: the bridge's common-mode edges drive it through the winding-to-housing
-capacitance, a touch loads it, and a small add-on circuit on the devkit (a 47 pF tap and a diode charge pump into
-PA4) turns the change into a DC voltage read once per millisecond. The current loop, the HF injection, the ISR and
-the injected ADC sequence stay unchanged. The detector is plain C with host tests replaying recorded bench traces.
+## Goal (v5 done =)
 
-Background and first bench numbers: LOG.md, "Experiment: motor housing as a touch button" (the dropped shunt-sum
-method) and section v4 (housing swing 20.7 / 18.6 / 16.7 Vpp released / light / firm at 24 V). Circuit diagrams and
-the reasoning behind them: the "Housing touch front ends" page (artifact, private), circuit B.
+The drive knows its **phase resistance while it runs**, and from it the **average winding temperature**:
 
-Acceptance (bench, 24 V, laptop charger plugged in = board earthed through its Y-capacitor, unless stated):
+1. R̂ is estimated whenever the operating point carries information (current flowing), in every state the demo uses:
+   holding under load, slow moves under HFI, spinning on the back-EMF observer. No stop, no dedicated test cycle.
+2. Between estimates a thermal model carries T̂_w. When no estimate is possible, little current flows, so little
+   copper loss: exactly where the model is most accurate.
+3. `motor_status` reports R̂, T̂_w (and ψ̂ as a by-product); an optional over-temperature limit derates the current.
+4. R̂ feeds the observer and the current PI **only if** W2.2 shows a measurable gain (see "Sensorless benefit").
 
-| Test | Target |
+Background: FEATURES.md, "Winding temperature from resistance", "Thermal state estimator", and the identification
+item ("R not from the HF signal").
+
+Acceptance (24 V, FIT1036 + IHM16M1; reference: soaked ambient during development, climate chamber at the end, see "Reference temperature"):
+
+| Test | Target (user, 2026-12-11) |
 |---|---|
-| Double tap | 20 of 20 double taps detected in each application (speed, position, multiturn, knob, zero friction): 10 light, 10 firm, half on the rotor, half on the stator; motor at rest/holding and spinning up to 300 rpm |
-| False events | None in 5 min per application without a double tap: hands off; a hand hovering at 1 cm; one long grab; turning the rotor by hand, also fast back-and-forth swings; app switches with their sounds; pot sweeps |
-| Latency | Event ≤ 150 ms after the second tap is released |
-| Bus voltage | The same double taps detected at 12 V and 30 V without retuning (normalised by V<sub>bus</sub>) |
-| Earth | Laptop on battery (no earth): measured and documented (hum, touch size, detection rate); not a pass criterion |
-| Budget | ISR unchanged (`ps timing` within noise of the v3 numbers, < 80 %); the touch read and detector ≤ 10 µs per 1 ms step |
-| Sim | Detector ztests pass on native_sim and native_sim/native/64 (ASan/UBSan) from synthetic and recorded traces |
+| R accuracy, soaked | At each chamber step (e.g. 10 / 25 / 40 / 55 °C; motor alone, then with the board): T̂_w from R̂ within ±4 K (≈ ±1.5 % R) of the soak temperature in the first seconds of a run, holding under load and at 100 / 300 rpm under load |
+| Temperature track | Self-heating run from a soaked start (load, ≥ +30 K) and cool-down: T̂_w follows R̂ within ±5 K between estimates; steady state consistent with the chamber-calibrated R(T) |
+| Coverage | An estimate at least every 2 s whenever \|i\| ≥ 0.3 A; T̂_w continuous |
+| Cost to the drive | No added excitation in the default configuration: no extra loss, no new tone, position-hold error unchanged (v3 numbers) |
+| Sensorless benefit | Measured, not promised: hot motor (+40 K), R̂ on vs. fixed R, in the cases listed under "Sensorless benefit" |
+| Budget | ISR unchanged (`ps timing` within noise, < 80 %); estimator and thermal model in the 1 ms thread |
+| Sim | ztests on native_sim and native_sim/native/64 (ASan/UBSan): plant with R(T), dead time, bridge; R̂ converges; non-finite policy |
 
-Signal (bench 2026-12-08, 24 V, front end without R<sub>m</sub>; LOG.md, v4): V<sub>out</sub> 1.65 V released at the ADC
-(2046 counts, r ≈ 0.945), −8 % for a light touch (≈ −165 counts), −19 % firm (≈ −390 counts), −2.5 % with a hand
-next to the housing; noise 7.7 counts per sample, 1.1 counts on a 20 ms mean.
+## Physics (numbers for this motor)
+
+R_total = 2.53 Ω per phase = 1.93 Ω winding + ≈ 0.6 Ω bridge (STSPIN830 R_DS(on) + 0.33 Ω shunt; LOG.md, M5.2 dead
+time). Copper: +0.393 %/K, so 1 K = 0.30 % of R_total ≈ 7.6 mΩ. Dead-time error ≈ 40 mV per loaded leg at 20 kHz
+(M5.2), sign-dependent, larger at 36 kHz; against R·i = 1.27 V at 0.5 A that alone is 3 % ≈ 10 K. Current LSB
+≈ 1.6 mA. Copper loss P = 1.5·R·|i|² (amplitude-invariant): 0.15 W at 0.2 A, 0.95 W at 0.5 A, 3.8 W at 1 A.
 
 ## Decisions
 
-The v1–v3 decisions in [DESIGN.md](DESIGN.md) stay binding.
+The v1–v4 decisions in [DESIGN.md](DESIGN.md) stay binding.
 
 | Topic | Decision |
 |---|---|
-| Sensing principle (user, 2026-12-05: circuit B) | The housing is a floating electrode on a capacitive divider: C<sub>wh</sub> ≈ 450 pF to the windings, stray C<sub>s</sub> to board GND, the tap C<sub>m</sub>. The excitation is the drive's own common mode: with centre-aligned PWM every leg switches up and down once per period, so v<sub>cm</sub> moves by V<sub>bus</sub> in three V<sub>bus</sub>/3 steps each way at any duty and speed (no leg clamped at max duty 910 ‰). A touch adds the body's capacitance to earth (100–300 pF measured) and lowers the housing swing ΔV<sub>h</sub> = V<sub>bus</sub> · C<sub>wh</sub> / C<sub>total</sub>. No own excitation, no probe periods |
-| Measured quantity | The housing **voltage swing** through a tap, not a current in any ground path: then any return path (charger Y-capacitor, USB, earth wire, several at once) works and none can bypass the measurement |
-| Earth reference | Board GND needs an AC path to earth well above C<sub>body</sub> (≥ ≈ 1 nF). The laptop charger provides it through the USB ground and its Y-capacitor (bench: works without an earth wire; DC reading megaohms). Optional for battery use: a 4.7 nF Y-rated capacitor from board GND to the PSU's earth terminal. Without any path the touch still shows, with 50 Hz hum (T1.3) |
-| Front end | Stator → C<sub>m</sub> 47 pF C0G (≥ 2 kV in the final build, ≥ 250 V on the prototype) → R<sub>m</sub> 22 kΩ pulse-rated (R<sub>m</sub>·C<sub>m</sub> ≈ 1 µs: follows the settled housing voltage) → node P → BAT54S (D1 GND → P, D2 P → N) → node N: R<sub>L</sub> 47 kΩ ∥ C<sub>L</sub> 47 nF (τ ≈ 2 ms) → 1 kΩ → PA4. V<sub>out</sub> = k(ΔV<sub>h</sub> − 2V<sub>f</sub>)/(1 + k), k = R<sub>L</sub> f<sub>PWM</sub> C<sub>m</sub> ≈ 0.08. D1 is the charge pump's return path, not ESD protection. ESD (final build): no TVS on the housing (it swings ±10–15 V and a TVS would load the divider); C<sub>m</sub> ≥ 2 kV and R<sub>m</sub> are the barrier, a ≤ 15 pF ≈ 6 V bidirectional ESD diode at node P; optional 10 MΩ housing → GND bleeder. **Demo prototype: built without R<sub>m</sub> and without the ESD parts (user, 2026-12-08); R<sub>m</sub> fitted 2026-12-08 after the output turned out to depend on the motor current without it (LOG.md, v4).** Both are for a real implementation (HARDWARE.md, "Housing touch front end"; FEATURES.md, Hardware) |
-| MCU input | PA4 = ADC1_IN4, morpho CN7-32 (on the IHM16M1 only R39, not fitted: free). Regular conversion via `aux-adc-channels` (second entry after the pot) and `power_stage_stm32_read_aux()`, which injected conversions pre-empt: the current sampling keeps its timing. No change to the driver |
-| Normalisation | Invert the front end to the divider ratio r = ΔV<sub>h</sub>/V<sub>bus</sub>, with ΔV<sub>h</sub> = V<sub>out</sub>(1 + k)/k + 2V<sub>f</sub> and V<sub>bus</sub> from `motor_status`. r ≈ 0.86 released (bench, probe included); a touch lowers it by ≈ 10 % (light) to 19 % (firm). Independent of V<sub>bus</sub> and f<sub>PWM</sub> |
-| Gate | Evaluate only while the bridge switches (RUN, or STOP with excitation running). In STOP with the bridge off there are no edges: the baseline freezes and no event is possible |
-| Detector | Plain C (`samples/motor_demo/src/touch.c`, no Zephyr), stepped every loop period (≈ 1.2–1.3 ms on the bench): moving mean of r over 20 ms (one mains period; the sample count follows the mean step). **The released level is not constant** (LOG.md, v4, "Detector v2"): without R<sub>m</sub> it moved by 1.5–3 % with the rotor angle and the application and rose by 8 % at 0.8 A; with R<sub>m</sub> it stays within 0.3 %, but a hand near the housing still shifts it. So a touch is a dip against a local reference: the reference follows the mean within 0.15 s and stays while touched; touch at −1.25 %, release at −0.6 % or once 60 % of the dip is recovered; a touch longer than 230 ms becomes the reference (grab, level change). A touch of 20–180 ms is a tap; the first tap must start after 500 ms without a touch (300 ms after a double tap); the second, starting ≤ 190 ms after the first ended, reports **when it is released** (the latency target; waiting for a third tap would break it). Three or more taps are one event. Nothing is evaluated at \|i<sub>q</sub>\| ≥ 0.25 A (a hand forces the rotor), and a first tap needs the quiet time again afterwards. 100 ms settling after the bridge starts. Tuned on two recordings of one person with R<sub>m</sub> fitted (2026-12-08) |
-| Action (user, 2026-12-05) | A double tap switches to the next application, like B1. It replaces the triple twist, which is removed with its code (T4.1); B1 stays. Knock detection was removed already (LOG.md, "Experiment: motor housing as a touch button") |
-| Simulation | No housing model in the plant. native_sim gets the touch input from the application layer: shell `demo touch <permille>` sets the simulated drop of r (like `demo pot`). Detector tests replay recorded bench traces (CSV in the test, as for the twist) |
-| Prototype hardware | Built on the devkit without changes to either board: a small perfboard (or dead-bug) with the front end, two Dupont leads to the IHM16M1's stacking pins CN7-32 (PA4) and a GND pin, a ring lug under a stator mounting screw. See T1.1 |
-
-## IP / patents (checked 2026-12-05)
-
-Not legal advice: a patent attorney's FTO is needed before a product release. Nine web searches (USPTO full text,
-Google Patents pages), not a full search; claims read from search summaries, not verbatim.
-
-| Patent / prior art | Claims (essence) | Status | Rule for this project |
-|---|---|---|---|
-| US5730165A (Philipp, charge-transfer "QT" sensing), US6466036B1 (charge-transfer measurement circuit) | Charge an electrode, transfer the charge to a summing capacitor, measure it | Filed 1995 / 1998: expired | Free; prior art for transferring the electrode's charge into an integrating capacitor |
-| US5650597 (capacitive touch sensor) | Synchronous rectifier re-timed to the excitation signal | Filed ≈ 1995: expired | Prior art for demodulating in step with the excitation |
-| Diode-pump frequency/capacitance meters (textbook, 1960s) | Diode pair + integrating capacitor: average current = C·ΔV·f | Literature | Prior art for the front end |
-| US10146363 (charge pump synchronised to a touch drive signal) | A **supply-boosting** charge pump enabled in step with the touch panel's AC drive | Active | Not our technique: our diode pair is a passive rectifier of the sense signal, no supply boost. Keep it passive (no switched pump synchronised to the PWM) |
-| US10587213 (Fanuc, filed 2018), US10401415 | Leakage current of an inverter-driven motor, estimated from the DC-link and AC input voltages (US10587213, per database summary); determine and report an inverter with a large leakage current | Active | Different method and purpose (insulation / fault reporting from supply voltages). Neither B nor the CT fallback estimates leakage from supply voltages or reports a fault |
-| Summation (residual-current) transformers: EP1092160B1, EP1201015A1 (HF fault currents up to ≈ 20 kHz), DE3438818C2 / US4598331A | A core around all conductors senses the difference current | Expired | Prior art for the CT fallback: a core around the three motor leads that senses i<sub>a</sub> + i<sub>b</sub> + i<sub>c</sub> |
-| US6593751B2 (International Rectifier, filed 2001) | A small current transformer senses the common-mode leakage current of an inverter-driven motor (in the ground wire, or on the DC link) to detect insulation degradation | Filed 2001: expired by term (≈ 2021; legal status not confirmed) | Prior art for sensing the motor's common-mode current with a CT, the core of the CT fallback |
-| US11841403B2, US12523232B2 (Scott Fetzer, 2021–2026) | Polarity-independent leakage-current detector with a CT for (single-phase) motors, alerts on advance / imminent motor failure | Active | Different application (failure warning, line/neutral CT). Rule for the CT fallback: no motor-failure warning or alarm from the CT signal, use it only as a touch input |
-| US10213923 (Carbon Robotics, robotic arm object avoidance) | Electrodes on a robot arm; contact is told from proximity by the **rate of change** of the measured capacitance | Active | Our detector compares the level with a slow baseline (threshold, hysteresis, durations). **Do not classify contact vs proximity by the rate of change of capacitance** |
-| Touch panels avoiding common-mode edges (e.g. US9927925 timing-controlled touch sensor) | Sense between the display's common-voltage edges | Active (various) | Opposite idea (the edges are interference there); we use the edges as excitation on a motor housing. No match for "touch on a motor housing, excited by the inverter's common mode" found |
-
-Rule: if the design moves away from the passive tap + diode pump (synchronous switching demodulation, own
-excitation, a current transformer), search again first and record the result here. The four-wire core (T6) is the
-residual-current arrangement of the summation-transformer row (a core around all conductors, the return included);
-it was not searched again as a touch input: do that before building it.
+| Role of the HF injection (Q1, 2026-12-11) | **Not the R sensor.** In a half period (27.8 µs at 36 kHz) Δi = (V_h − R·ī)·T/L: R enters as a T/τ ≈ 0.1–0.15 curvature of the triangle, while 1 K is a 0.3 % change of R, so ≈ 0.04 % of the HF signal. ωL_d ≈ 53 Ω against 2.5 Ω. The in-phase HF component is not the copper DC resistance: eddy currents in the magnets and the rotor ring already show at 10 kHz (LOG.md, Z1.2), and the dead time eats V_h whenever the ripple crosses zero. **Its real role:** an angle that does not depend on R, so the fundamental voltage balance can be solved for R at standstill and low speed |
+| Estimator principle (Q2, 2026-12-11) | **Passive regression on the fundamental voltage balance**, low-passed (≤ 10 Hz, steady state only), in the estimated dq frame: v̄_d = R·ī_d − ωL_q·ī_q + u_dt,d; v̄_q = R·ī_q + ωL_d·ī_d + ωψ + u_dt,q (u_dt: dead-time/bridge drop after compensation). Under HFI (w = 1, angle independent of R): both axes, R = projection of (v̄ − jωLī − jωψ − u_dt) on ī. On the EMF observer (PLL forces ê_d = 0): only the q equation, ê_q = ωψ + ΔR·i_q; R and ψ by recursive least squares over the (ω, i_q) points the application visits, with forgetting and a covariance/excitation gate; frozen when the gate is closed. ψ̂ (magnet temperature) comes free. **No injected excitation by default**; a one-sign i_d excitation stays an option only if W4.3 shows gaps in coverage |
+| Sensorless benefit (Q3, 2026-12-11) | Expected to be **modest** on this motor; the main payoff is temperature. With i_d = 0 on the EMF observer ΔR·i_q lies along q with ωψ: no steady-state angle error, only a speed error ΔR·i_q/ψ. Cases where R does matter, to be quantified in W2.2 before wiring R̂ into the control: (1) the HFI schedule uses min(\|ω̂_f\|, \|ê\|/ψ): a hot motor holding 1 A (ΔR ≈ 0.3 Ω at +40 K) shows \|ê\| ≈ 0.3 V, i.e. ≈ 31 rad/s el (≈ 27 rpm mech) of false speed, which can push the blend towards an absent EMF; (2) any i_d ≠ 0 (POLARITY, a future −i_d) turns ΔR·i_d into an EMF angle error; (3) the I/f handover of non-HFI motors (ΔR·i_d reads as EMF, THEORY.md); (4) the observer's current prediction and the current-PI Ki: negligible |
+| Dead-time / bridge voltage error (user, 2026-12-11: part of v5) | Required: without it the targets are out of reach (3 % at 0.5 A). Per-leg compensation from the leg current (smooth around zero, width set by the HF ripple, which makes the dead time look like extra resistance at small currents), characteristic measured in W1.2; this also fixes the observer's 5th/7th error (LOG.md). Phase voltages through the IHM16M1 BEMF dividers (PC0/PC3/PC5) stay a backup: the injected sequence is full and the dividers are meant for 6-step |
+| Bridge share (user, 2026-12-11) | ≈ 24 % of R is bridge, with its own tempco (R_DS(on) +0.4…0.7 %/K, shunt ≈ 0). R_br(T_pcb) from the IHM16M1 PCB NTC (PC4, ADC1_IN2, needs the `in2` pin remap; shared with user-USB VBUS detection: check), characteristic from W1.2 |
+| Calibration | One point per unit: R_0 at T_0 = ambient after a long rest (power-up with T_pcb ≈ ambient), α_Cu = 0.393 %/K fixed and checked once in the chamber (W1C.1). Factory 4-wire value in DT as the alternative |
+| Temperature output | Thermal model C·dT/dt = P − (T − T_amb)/R_th (P from R̂·\|i\|², plus speed-dependent iron/friction loss), updated by R̂ through a scalar Kalman filter; T_amb as a slow random walk. One node first; a second (stator iron / housing) only if W1.3 needs it. Motor thread |
+| Use of R̂ in the control | Only after W2.2 shows a gain: observer (a, b recomputed in the thread, swapped atomically) and current-PI Ki; rate-limited, clamped to [0.7, 1.6]·R_DT, never from a non-finite or ungated estimate. Check the R̂ → observer → angle → R̂ loop in the sim |
+| Where the code lives | Plain C in `lib/foc` (compensation, estimator, thermal model; no Zephyr), wired in `subsys/motor` (status, DT, shell `motor temp`); plant gets R(T) with a thermal node, dead time per leg and a separate bridge resistance |
+| Reference temperature (user, 2026-12-11) | **Soaked ambient, then a climate chamber.** No sensor inside the motor and the FIT1036 is not opened (outrunner: the magnets pull the bell onto the stator; very thin enamel wire; bearings may be glued; the AS5600 magnet would need re-centring and `enc map` again). Development: every test starts with the motor off long enough to sit at room temperature (thermometer next to/taped on the housing), so T_w = T_amb at the start. Acceptance: climate chamber, soak → test → raise the temperature → repeat. Rules: (1) **self-heating** starts with the first current (rough guess: 1–4 K in 30 s at 0.5 A): score R̂ over the first seconds of each run, keep runs short (≤ 0.5 A, ≤ 30 s), log the time; (2) motor alone in the chamber first (R_0, α of the copper, no bridge tempco), then with the board inside (NTC bridge model, dead-time drift), board ≤ 60 °C, no condensation; (3) soak 1–2 h per step, or until two short runs 10 min apart agree; probe on the housing, not only the chamber air; (4) once R̂ is validated at uniform temperatures it is the reference for self-heating runs (thermal model C, R_th, behaviour between estimates). Bonus: ψ̂ against chamber temperature → magnet tempco |
+| IP | **Check before designing** (as in v4): online stator-resistance / winding-temperature estimation of PMSMs (d-axis DC/AC injection, MRAS/RLS/EKF on the voltage equation, R_DS(on) compensation with a board NTC) is a crowded field (automotive, compressors). Record claims and rules in an IP table here |
 
 ## Not chosen (recorded so they are not re-evaluated from scratch)
 
-- **Triple twist and double knock as gestures** (LOG.md, "Experiment: motor housing as a touch button", knock and
-  triple-twist entries): the knock is hidden in the position loop's i<sub>q</sub> activity; the twist works (9 of 10
-  from rest) but needed ever stricter rules against snap-back false triggers and occupies the rotor as an input.
-  Replaced by the housing touch (user, 2026-12-05).
-
-- **Shunt sum i0 sampled after a probe edge** (feature/touch, LOG.md "Experiment: motor housing as a touch
-  button"): the touch is ≈ 1.6 ADC counts in the ±3 A range, the sum depends on the phase currents (≈ −0.25 mA per
-  mA through the dead time), so taps that push the rotor hide the touch; needs probe periods and ISR time.
-- **Circuit A, hand on a pad** (through-body, mutual capacitance): zero baseline and the best accuracy, but needs the
-  second hand on a pad. Earthing the board (needed by B) also makes A leak through the feet.
-- **Sensor in the GND–PE bond**: the charger's Y-capacitor and the USB/PC are parallel earth paths that conduct from
-  0 V; a diode rectifier needs ≈ 0.3 V, so they take almost all of the touch current; also carries the PSU's and
-  PC's own common-mode noise.
-- **Rectifier straight from the housing to GND**: pins the housing near 0 V, a touch barely changes the current.
-- **Fourth shunt between the three shunts and GND**: by Kirchhoff it carries exactly the sum of the three shunt
-  currents, i.e. the old i0. During the zero vector V0 (all low sides on) the motor currents cancel in it and only
-  common-mode current remains, but in every active vector it carries the DC-link current (up to ≈ 1.4 A), and the
-  rising-edge common-mode charge never passes it (it comes from V<sub>bus</sub> through the high sides). The touch
-  is ≈ 3 nC per period against ≈ 10 µC of DC-link charge, and the same transistor edges create both, a few ns of
-  switching jitter × 1 A is already larger than the touch: no timing or matched filter separates them. A
-  high-gain amplifier on it saturates in the active vectors and does not recover within the ≈ 2 µs window.
-- **Synchronous sampling of the housing voltage** with an extra ADC trigger: the injected sequence is full (4 ranks)
-  and the ISR is at ≈ 80 %; the diode pump averages every edge without timing.
-- **Own excitation** (a timer pin driving the housing, lock-in at its frequency): independent of V<sub>bus</sub> and
-  duty, but has to compete with 20 V edges through 450 pF; not needed for a button.
-- **Higher gain on the three shunt amplifiers** (to revive the shunt sum): the drive is limited to 1.4 A, but the
-  range must hold the current limit plus HF-injection ripple and transients, so at most ≈ 2× (±1.55 A,
-  ≈ 0.8 mA per count, three resistor reworks on the IHM16M1). Earthed touch without the second hand is estimated
-  at ≈ 1.3 mA (firm) / 0.6 mA (light) at the probe sample: 0.8–1.6 counts. Gain does not fix what made the method
-  fail: the dependence on the phase currents through the dead time, three channels' gain/offset mismatch and their
-  ≈ 1 µs sampling skew (with 9 mA/µs HF-injection slope ≈ 9 mA), and the need for probe periods.
-- **Four wires through one core: the only valid alternative to B** (user, 2026-12-08; LOG.md, v4, "Loaded housing:
-  four wires through one core"; FEATURES.md, Hardware; T6). For a housing whose common-mode voltage must come down:
-  load the housing with a capacitor to GND through a return wire, and pass the three motor leads and that wire
-  through one core. The load current cancels in the core, the touch current returns outside it. Not chosen for the
-  demo because B works and needs no core and no amplifier. Estimates only, nothing built.
-- **Not ideal: loading the housing and reading at the housing** (resistor or capacitor to GND with an op amp, an
-  op amp holding the housing at virtual ground): housing voltage and touch signal fall together, because the touch
-  is in parallel with the load (LOG.md, v4, "Grounding the housing").
-- **Not ideal (superseded by the four-wire core above): current transformer around the three motor leads** (was the fallback if a wire to the housing is not possible): the
-  phase currents cancel magnetically, only i<sub>a</sub> + i<sub>b</sub> + i<sub>c</sub> (the common-mode current
-  out of the windings into the housing) remains, at every edge, whatever the return path. Ferrite toroid, the three
-  leads as one primary turn, ≈ 20 turns secondary straight into the same diode pump (R<sub>L</sub> ≈ 220 kΩ for
-  ≈ 1.2 V). Estimate: ≈ 1.1 nC per V<sub>bus</sub> swing released, 2–3 nC touched (C<sub>s</sub> ≈ 50 pF assumed),
-  a larger relative change than B, but C<sub>s</sub> and the AS5600 board's coupling set the baseline. Not chosen
-  because B needs no core in the motor leads; T6 if ever needed. Patent check done (2026-12-05, IP table): usable,
-  prior art expired; rules: no leakage/fault reporting, no rate-of-change contact classification. Cost: prototype
-  a clip-on EMI ferrite over the motor cable with 10–20 turns of thin wire (≈ €1–3); product ≈ €0.5–2 (toroid or
-  ready-made current-sense transformer plus winding/assembly) against ≈ €0.2 for B. Bench only: the AS5600 board's
-  ≈ 150 pF from the windings to GND adds ≈ 3.6 nC per edge to the CT's baseline.
+- **R from the HF injection response**: see the decision row (Q1). The HF response stays the inductance/angle sensor.
+- **Constant or periodic i_d excitation by default**: costs loss and shifts the HF saliency axis and polarity margin
+  (L_d depends on i_d, LOG.md, Z1.2); the passive estimator covers the loaded states, the thermal model the rest.
+  Option, not default.
+- **Opening the motor for an embedded sensor**: see "Reference temperature".
+- **Stop, disconnect, 4-wire with an external supply**: manual, breaks the run, and the motor cools while you
+  rewire (user, 2026-12-11).
+- **In-place reference** (Kelvin sense leads on the phase pads, RC-filtered DMM on V_ab while holding): works without
+  stopping, but needs leads on the motor and only covers standstill. Replaced by soak + climate chamber (user,
+  2026-12-11); keep it in mind if the chamber results need a dynamic cross-check.
 
 ## Milestones
 
-### T0 Plan
-- [x] T0.1 This plan; LOG.md section v4 (bench feasibility: housing swing, body capacitance, earth via the charger);
-  IP check (table above). User decisions 2026-12-05: circuit B; a double tap switches the application and replaces
-  the triple twist
+### W0 Plan and IP
+- [x] W0.1 This plan, reviewed with the user 2026-12-11: HF injection not the R sensor, passive estimator, R̂ into
+  the control only after W2.2, reference = soak + climate chamber, ±4 K, dead-time compensation and the PCB NTC in v5
+- [ ] W0.2 IP search; IP table and rules in this plan
 
-### T1 Prototype front end on the devkit
-- [x] T1.1 Done 2026-12-08 (user): built without R<sub>m</sub>, V<sub>out</sub> → PA4. Photo and wiring still to add. Original task: Build: perfboard 2 × 3 cm or dead-bug on a pin header. Parts on hand are fine for the prototype: C<sub>m</sub>
-  47 pF C0G ≥ 250 V; R<sub>m</sub> 22 kΩ; BAT54S on a SOT-23 adapter, or two through-hole Schottky diodes (BAT85,
-  BAT43; 1N4148 also works with 2V<sub>f</sub> ≈ 1.2 V); R<sub>L</sub> 47 kΩ; C<sub>L</sub> 47 nF; 1 kΩ. Housing:
-  ring lug under a stator mounting screw (check the FIT1036 mount), a short wire routed away from the phase leads.
-  Two Dupont leads: V<sub>out</sub> → CN7-32 (PA4) and GND → CN7-20 on the IHM16M1's stacking pins. ⚠ Check before
-  connecting: PA4 is free on MB2213 (UM3615 solder bridges; Arduino A2) and CN7-32 has no other load. Photo and
-  wiring in HARDWARE.md
-- [x] T1.2 Done as far as needed (2026-12-11, user: node P, ripple and the housing swing skipped). 2026-12-08 (LOG.md, v4): V<sub>out</sub> 1.56–1.62 V released on the scope, 1.65 V at the ADC; light −8.4 %, firm −19 %; node P, ripple and the housing swing with a trustworthy probe still open. Original task: Scope with the drive holding at 24 V: node P (−0.3 … ≈ 1.8 V clamp), V<sub>out</sub> released / light /
-  firm against the prediction (1.48 / 1.33 / 1.15 V), ripple (≈ 18 mV expected), settling after the steps. Then
-  the same with C<sub>m</sub> fitted but the scope probe removed from the housing (the probe's ≈ 15 pF was part of
-  the first measurement)
-- [-] T1.3 Skipped (user, 2026-12-11); only the charger case is tested. Earth cases: charger plugged in, laptop on battery, explicit 4.7 nF to PE. Hum amplitude on V<sub>out</sub>
-  and touch size each; decide whether the 4.7 nF goes into the documented setup
+### W1 Bench reference (no disassembly)
+- [ ] W1.1 Soaked-start procedure: room thermometer on the housing, minimum off time between runs (from W1.3), a
+  test script (`motor` shell) with short runs: hold under load, 100 / 300 rpm under load, ≤ 0.5 A, ≤ 30 s, logging
+  time, i, v, R̂, T_amb
+- [ ] W1.2 Bridge: R_DS(on) + shunt per leg against the PCB NTC (warm the board, not the motor); the dead-time
+  voltage per leg vs. current at 36 kHz with and without HF ripple (extends M5.2)
+- [ ] W1.3 Self-heating and cooling time constants from R̂ (after W3.2): how much a run warms the winding, how long
+  until it is back at ambient → run length and off time of W1.1
 
-### T2 Read path and recordings
-- [x] T2.1 Done 2026-12-08: `demo touch` (state, step time), `demo touch log <s>` (20 ms records with the raw count of every step; speed and i<sub>q</sub> as block means, the UART cannot carry more), `scripts/touch_log.py`. Read + detector 27 µs wall minimum (one PWM interrupt inside), `ps timing` not in this sample: T4.2. Original task: motor_demo overlay: `aux-adc-channels = <10 4>`, PA4 pinctrl; read every 1 ms next to the pot; time
-  cost of the second regular conversion in the loop. Shell `demo touch log <s>`: V<sub>out</sub>, V<sub>bus</sub>,
-  r, state, speed, i<sub>q</sub> per 1 ms (like `demo log`); `ps timing` unchanged
-- [x] T2.2 Done 2026-12-11 (the T4.2 recordings cover all five applications and spinning; stator, 12 / 30 V and battery skipped by the user). Recorded again with R<sub>m</sub> fitted 2026-12-08 (142 s of play, 122 s with 65 valid double taps; these are the traces in `tests/touch` now). Second and third recording 2026-12-08, all five applications switched with the button: 163 s of play without a double tap, 81 s with 38 valid double taps (`trace_play.h`, `trace_valid.h`). First recording 2026-12-08 (zero-friction demo, 24 V, charger: double taps, grab, hover, hand turning; `tests/touch/src/trace_taps1.h`). Still to record: the other applications, spinning, taps on the stator, app switches, pot sweeps, 12 / 30 V, battery. Original task: Recordings for the detector (CSV, with a known sequence): released, hover, light and firm taps and
-  double taps on rotor and stator, long grab, hand turning, triple twist, spinning 30–300 rpm, app switches with
-  sounds, pot sweeps, 12 / 24 / 30 V, charger and battery. Check r against V<sub>bus</sub> and duty (at high
-  modulation one leg's up and down edges come within ≈ 2.5 µs, close to R<sub>m</sub>C<sub>m</sub>)
+### W1C Climate chamber (acceptance, after W4.2)
+- [ ] W1C.1 Motor alone in the chamber, board outside: steps e.g. 10 / 25 / 40 / 55 °C, soak, W1.1 runs at each →
+  R_0, α, T̂_w error; ψ̂(T)
+- [ ] W1C.2 Board inside as well (≤ 60 °C): NTC bridge model and dead-time drift
+- [ ] W1C.3 Self-heating run with R̂ as the reference: thermal model C, R_th; T̂_w between estimates
 
-### T3 Detector (plain C, host-tested)
-- [x] T3.1 Detector v2 (local reference, current gate) 2026-12-08; with R<sub>m</sub> fitted, −1.25 % / −0.6 % and gap ≤ 190 ms: 65 of 65 valid double taps, no false event in 142 s of play (without R<sub>m</sub>, −2.5 %: 38 of 38 and 44 of 45, none in 163 s). Code done 2026-12-08 with thresholds from the first bench numbers; T2.2 confirms them. Original task: `src/touch.c` / `touch.h`: normalisation to r, gate, 20 ms blocks, baseline, hysteresis, double-tap
-  rules; non-finite inputs (NaN V<sub>bus</sub> or reading) → no event, baseline untouched. Thresholds from T2.2
-- [x] T3.2 Recorded traces replayed in `tests/touch` (14 cases, two traces with R<sub>m</sub>). `tests/touch` (10 synthetic cases, native_sim and ASan/UBSan) and the sample self-check done; recorded traces after T2.2. Original task: Host tests in the sample's native_sim self-check and/or a ztest suite: synthetic traces (steps, taps of
-  each length, hum, drift, gate off) and the recorded T2.2 traces replayed: all double taps found, no false event;
-  offline replay equals the C code (as for the twist)
+### W2 Sim
+- [ ] W2.1 Plant: R(T) with a thermal node (copper loss in), dead time per leg (sign of the leg current, with
+  ripple), bridge resistance separate from the winding
+- [ ] W2.2 Hot motor, cold R in the controller: the four cases of "Sensorless benefit" as the baseline; decide
+  whether R̂ goes into the control (W4.1)
 
-### T4 Integration and acceptance
-- [x] T4.1 Done: code, sample.yaml, README.rst and the guide text 2026-12-08; `doc/motor_demo.pdf` regenerated 2026-12-11. Original task: motor_demo: remove the triple twist (`src/twist.c` / `twist.h`, its hooks and self-check in `main.c`,
-  `CMakeLists.txt`, `sample.yaml`, README.rst, the guide); `demo log` stays as a diagnostic. The double-tap action
-  (decision row), its sound, `demo touch <permille>` on native_sim, the
-  guide PDF (`scripts/gen_demo_pdf.py`), README.rst of the sample; sample.yaml self-check
-- [x] T4.2 Done 2026-12-11 with the rows below; latency (not measured), 12 / 30 V and earth skipped by the user. Budget row passed 2026-12-11 (LOG.md, v4, "T4.2 preparation"): ISR 20.5–21.8 µs, 75–79 %, late 0, as v3; ADC read 4.7 µs + detector 5.2 µs ≤ 10 µs (`ps timing`, `demo touch`, `demo touch cost` in motor_demo). Double-tap row 2026-12-11 (LOG.md, v4, "T4.2 double taps in all five applications"): 16/17, 17/18, 20/20, 9/9, 19/20, no false event; rotor only (the stator is not accessible on this bench); misses accepted by the user (a tap held > 180 ms, a pair inside a position move, a pair < 0.5 s after a turn of the rotor). False-event row 2026-12-11: speed 164 s and position 91 s of hover, grab, hand turning, fast swings and pot sweeps, no event (with the 142 s play recording of 2026-12-08 in all five applications); the user closed it without the other three. Open: latency (estimated ≤ 30 ms, not measured), 12 / 30 V and earth rows; the 87 % peak during an application switch (not the touch). Original task: Bench acceptance runs (table above), `ps timing`, results in LOG.md
+### W3 Estimator (plain C, host-tested)
+- [ ] W3.1 Dead-time / bridge-drop compensation per leg
+- [ ] W3.2 R estimator under HFI (both axes) and on the EMF observer (RLS for R, ψ on the q equation); steady-state
+  and excitation gates, variance output
+- [ ] W3.3 Thermal model + scalar Kalman; T̂_w, T̂_amb
+- [ ] W3.4 `test_nonfinite.c` cases for every new API function
 
-### T5 Docs
-- [x] T5.1 Done 2026-12-11: DESIGN.md has the v4 goal, decisions and IP rows; photo and earth/ESD numbers dropped with T1.2/T1.3. Earlier, 2026-12-11: THEORY.md section + `img/housing-touch.svg` (README's signpost links there, as CLAUDE.md wants the README short), HARDWARE.md drawing with R<sub>m</sub>, BRINGUP stage 17, FEATURES (A, own excitation; the CT fallback was there), CHANGELOG. Left: DESIGN.md and the IP table when v4 is done (after T4.2); HARDWARE photo and the earth/ESD numbers after T1.2/T1.3. Original task: HARDWARE.md (add-on circuit, values, wiring, earth requirement, ESD for a demo build), BRINGUP stage
-  (scope checks of T1.2), README (the housing as a touch electrode: divider, common-mode excitation, diode pump;
-  one diagram), DESIGN.md gets the v4 decisions and IP table, FEATURES (A, CT fallback, own excitation), CHANGELOG
+### W4 Integration
+- [ ] W4.1 If W2.2 says so: feed R̂ to observer and current PI (rate-limited, clamped); loop stability in the sim
+- [ ] W4.2 `motor_status` R̂ / ψ̂ / T̂_w, DT (α, bridge model, thermal constants, limit), shell `motor temp`,
+  optional derating; motor_demo shows the temperature
+- [ ] W4.3 Acceptance (table above; chamber = W1C), `ps timing`, results in LOG.md
 
-### T6 Alternative, only if the housing voltage must come down: four wires through one core
-- [-] T6.1 Dropped (user, 2026-12-11: no alternative solutions, the present circuit works). (patent check done, IP table) Core: a small high-µ MnZn toroid is the cheapest right choice in volume
-  (≈ €0.05–0.3); a clip-on NiZn EMI ferrite works for the prototype with ≥ 20 turns (lower µ: more magnetising
-  loss); option without hand winding: a multi-line common-mode choke with one winding used as a 1:1 sense winding
-  (needs ≥ 1.5 A windings). Loaded by the diode pump the CT does not limit the common-mode current (≈ 60 mV reflected
-  into the leads). Ferrite or toroid around the three motor leads **and the housing's return wire** (user,
-  2026-12-08; the three-lead version is not ideal, "Not chosen"), the housing loaded with C0G 1 nF, then 4.7 nF,
-  to GND at the board end of that wire; ≈ 20-turn secondary into an amplifier (≈ 4–13 pC per V<sub>bus</sub> swing
-  on the secondary for a tap, too little for the diode pump). Measure: housing swing, residue with the housing
-  released (cancellation, against the wire's position in the core), tap and grip, hover; compare with B
+### W5 Docs
+- [ ] W5.1 THEORY.md section (voltage balance, observability, dead time, thermal model, one diagram), API.md,
+  INTEGRATION.md (calibration for an own motor), HARDWARE.md (chamber setup, NTC), BRINGUP stage, FEATURES.md
+  cleanup, CHANGELOG; DESIGN.md gets the v5 decisions when done
 
 ## Verification
 
 As in [DESIGN.md](DESIGN.md#verification) (twister on native_sim, native_sim/native/64 with ASan + UBSan,
-nucleo_c542rc builds; `scripts/lint.sh`), plus on target: the acceptance table above and the ISR budget.
+nucleo_c542rc builds; `scripts/lint.sh`), plus on target: the acceptance table above and the ISR budget. Note: this
+plan lives in the worktree `/workdir/spin-v5` (branch `v5-winding-resistance`); the west manifest points at
+`/workdir/spin`, so builds of this branch need `-DZEPHYR_EXTRA_MODULES=/workdir/spin-v5` or a switched manifest path.

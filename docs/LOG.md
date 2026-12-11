@@ -2470,3 +2470,12 @@ detent; flick = 60 mNm for 150 ms to the next detent):
   at boot the axis was electrical 0 + 30°, an arbitrary angle from the rotor's d axis. Bench boot log: motor start
   (offset calibration) at 9 ms, sound at 181 ms (brief run ≈ 170 ms, as estimated), restart at 795 ms; no
   "not played". Before that all twelve tunes played once at 30° / 300 mA in motor_basic, each after a hold + stop.
+
+## v5: winding resistance and temperature (2026-12-11)
+
+- 2026-12-11 (W0.1): Plan reviewed with the user (PLAN.md). The square-wave HF response is not used as the R
+  sensor: 1 K is ≈ 0.04 % of the HF signal, and the in-phase HF part includes eddy currents (Z1.2) and dead time. R
+  comes from the low-passed fundamental voltage balance, with the HFI angle (independent of R) at standstill and RLS
+  for R and ψ on the EMF observer. Reference: soaked ambient during development, climate chamber for acceptance.
+- 2026-12-11: AS5600 re-mounted and `enc map` at 1 A redone by the user (`samples/hfi_bench/src/enc_cal.h`): offset
+  29.186° → 32.409°, the second-harmonic cosine term 3.844° → −0.353°; all other terms ≤ 0.63°.
