@@ -30,7 +30,7 @@ housing ([docs/PLAN.md](docs/PLAN.md)). Most of the code is not yet human-review
 | You want to… | Read |
 |---|---|
 | Use the API | [docs/API.md](docs/API.md) (map of headers, contexts, devicetree, Kconfig, shell); reference: Doxygen in [include/pmsm/](include/pmsm/), `doxygen docs/Doxyfile` |
-| Understand the physics and maths | [docs/THEORY.md](docs/THEORY.md): frames, motor model, loops and gains, observer and PLL, HF injection, position control, timing, diagrams |
+| Understand the physics and maths | [docs/THEORY.md](docs/THEORY.md): frames, motor model, loops and gains, observer and PLL, HF injection, position control, timing, the housing touch, diagrams |
 | Run your own motor | [docs/INTEGRATION.md](docs/INTEGRATION.md), then [docs/BRINGUP.md](docs/BRINGUP.md) (staged bring-up with the measurements) |
 | Play with the example board | [docs/EXAMPLE_BOARD.md](docs/EXAMPLE_BOARD.md), [docs/HARDWARE.md](docs/HARDWARE.md) and the samples ([motor_basic](samples/motor_basic/README.rst), [motor_demo](samples/motor_demo/README.rst)) |
 | Know why it is built this way | [docs/DESIGN.md](docs/DESIGN.md) (binding decisions, rejected alternatives, patents), [docs/LOG.md](docs/LOG.md) (engineering log) |

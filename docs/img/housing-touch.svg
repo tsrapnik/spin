@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 350" width="800" height="350" font-family="Helvetica, Arial, sans-serif" font-size="13">
+  <!-- SPDX-License-Identifier: MIT -->
+  <title>Housing touch: the housing on a capacitive divider driven by the bridge's common mode, read through a diode charge pump</title>
+  <style>
+    .bg { fill: #ffffff; } .fg { fill: #24292f; } .mut { fill: #57606a; } .tch { fill: #cf222e; }
+    .ln { stroke: #24292f; stroke-width: 1.4; fill: none; }
+    .lt { stroke: #cf222e; stroke-width: 1.4; fill: none; stroke-dasharray: 5 3; }
+    .pl { stroke: #24292f; stroke-width: 2.4; fill: none; }
+    .plt { stroke: #cf222e; stroke-width: 2.4; fill: none; }
+    .box { stroke: #24292f; stroke-width: 1.3; fill: #ffffff; }
+    .di { stroke: #24292f; stroke-width: 1.3; fill: #24292f; }
+    .jn { fill: #24292f; } .ah { fill: #24292f; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; } .fg { fill: #e6edf3; } .mut { fill: #8b949e; } .tch { fill: #ff7b72; }
+      .ln, .pl { stroke: #e6edf3; } .lt, .plt { stroke: #ff7b72; }
+      .box { stroke: #e6edf3; fill: #0d1117; } .di { stroke: #e6edf3; fill: #e6edf3; }
+      .jn, .ah { fill: #e6edf3; }
+    }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0 L10 5 L0 10 z"/></marker>
+    <g id="gnd"><path class="ln" d="M-10 0 H10 M-6 4 H6 M-2 8 H2"/></g>
+    <g id="earth"><path class="ln" d="M-10 0 H10 M-10 0 L-14 7 M-3 0 L-7 7 M4 0 L0 7 M10 0 L6 7"/></g>
+  </defs>
+  <rect class="bg" width="800" height="350"/>
+
+  <!-- common-mode source: the windings -->
+  <circle class="box" cx="55" cy="110" r="22"/>
+  <path class="ln" d="M37 120 H41 V113 H45 V106 H49 V99 H61 V106 H65 V113 H69 V120 H73"/>
+  <text class="fg" x="55" y="56" text-anchor="middle">windings</text>
+  <text class="mut" x="55" y="72" text-anchor="middle" font-size="11">v_cm: 3 × V_bus/3</text>
+  <line class="ln" x1="55" y1="132" x2="55" y2="200"/>
+  <use href="#gnd" x="55" y="200"/>
+
+  <!-- C_wh -->
+  <line class="ln" x1="77" y1="110" x2="126" y2="110"/>
+  <path class="pl" d="M126 98 V122 M134 98 V122"/>
+  <line class="ln" x1="134" y1="110" x2="220" y2="110"/>
+  <text class="fg" x="130" y="88" text-anchor="middle">C_wh</text>
+  <text class="mut" x="130" y="140" text-anchor="middle" font-size="11">≈ 450 pF</text>
+
+  <!-- housing node -->
+  <circle class="jn" cx="220" cy="110" r="3"/>
+  <text class="fg" x="220" y="96" text-anchor="middle" font-weight="bold">housing</text>
+  <line class="ln" x1="220" y1="110" x2="220" y2="140"/>
+  <line class="ln" x1="185" y1="140" x2="220" y2="140"/>
+  <line class="lt" x1="220" y1="140" x2="255" y2="140"/>
+  <!-- stray C_s -->
+  <line class="ln" x1="185" y1="140" x2="185" y2="166"/>
+  <path class="pl" d="M173 166 H197 M173 174 H197"/>
+  <line class="ln" x1="185" y1="174" x2="185" y2="200"/>
+  <use href="#gnd" x="185" y="200"/>
+  <text class="fg" x="168" y="174" text-anchor="end">C_s</text>
+  <!-- touch -->
+  <line class="lt" x1="255" y1="140" x2="255" y2="166"/>
+  <path class="plt" d="M243 166 H267 M243 174 H267"/>
+  <line class="lt" x1="255" y1="174" x2="255" y2="200"/>
+  <use href="#earth" x="255" y="200"/>
+  <text class="tch" x="272" y="168">touch</text>
+  <text class="tch" x="272" y="182" font-size="11">C_body 100–300 pF</text>
+  <text class="mut" x="255" y="226" text-anchor="middle" font-size="11">earth</text>
+
+  <!-- earth to board GND -->
+  <use href="#earth" x="55" y="262"/>
+  <line class="ln" x1="55" y1="262" x2="55" y2="250"/>
+  <line class="ln" x1="55" y1="250" x2="86" y2="250"/>
+  <path class="pl" d="M86 238 V262 M94 238 V262"/>
+  <line class="ln" x1="94" y1="250" x2="125" y2="250"/>
+  <line class="ln" x1="125" y1="250" x2="125" y2="262"/>
+  <use href="#gnd" x="125" y="262"/>
+  <text class="mut" x="145" y="248" font-size="11">earth ↔ board GND: ≥ 1 nF AC path</text>
+  <text class="mut" x="145" y="262" font-size="11">(laptop charger's Y-capacitor via USB)</text>
+
+  <!-- tap C_m and R_m -->
+  <line class="ln" x1="220" y1="110" x2="296" y2="110"/>
+  <path class="pl" d="M296 98 V122 M304 98 V122"/>
+  <text class="fg" x="300" y="88" text-anchor="middle">C_m</text>
+  <text class="mut" x="300" y="140" text-anchor="middle" font-size="11">47 pF</text>
+  <line class="ln" x1="304" y1="110" x2="340" y2="110"/>
+  <rect class="box" x="340" y="104" width="40" height="12"/>
+  <text class="fg" x="360" y="88" text-anchor="middle">R_m</text>
+  <text class="mut" x="360" y="134" text-anchor="middle" font-size="11">22 kΩ</text>
+  <line class="ln" x1="380" y1="110" x2="430" y2="110"/>
+
+  <!-- node P, D1 from GND to P -->
+  <circle class="jn" cx="430" cy="110" r="3"/>
+  <text class="fg" x="430" y="96" text-anchor="middle">P</text>
+  <line class="ln" x1="430" y1="110" x2="430" y2="152"/>
+  <path class="di" d="M422 166 L438 166 L430 152 Z"/>
+  <line class="pl" x1="421" y1="152" x2="439" y2="152"/>
+  <line class="ln" x1="430" y1="166" x2="430" y2="200"/>
+  <use href="#gnd" x="430" y="200"/>
+  <text class="fg" x="414" y="164" text-anchor="end">D1</text>
+
+  <!-- D2 from P to N -->
+  <line class="ln" x1="430" y1="110" x2="484" y2="110"/>
+  <path class="di" d="M484 102 L484 118 L498 110 Z"/>
+  <line class="pl" x1="498" y1="101" x2="498" y2="119"/>
+  <line class="ln" x1="498" y1="110" x2="565" y2="110"/>
+  <text class="fg" x="491" y="94" text-anchor="middle">D2</text>
+  <text class="mut" x="465" y="140" text-anchor="middle" font-size="11">BAT54S</text>
+
+  <!-- node N, R_L ∥ C_L -->
+  <circle class="jn" cx="565" cy="110" r="3"/>
+  <text class="fg" x="565" y="96" text-anchor="middle">N</text>
+  <line class="ln" x1="565" y1="110" x2="565" y2="135"/>
+  <line class="ln" x1="535" y1="135" x2="595" y2="135"/>
+  <line class="ln" x1="535" y1="135" x2="535" y2="150"/>
+  <rect class="box" x="529" y="150" width="12" height="36"/>
+  <line class="ln" x1="535" y1="186" x2="535" y2="200"/>
+  <line class="ln" x1="595" y1="135" x2="595" y2="164"/>
+  <path class="pl" d="M583 164 H607 M583 172 H607"/>
+  <line class="ln" x1="595" y1="172" x2="595" y2="200"/>
+  <line class="ln" x1="535" y1="200" x2="595" y2="200"/>
+  <use href="#gnd" x="565" y="200"/>
+  <text class="fg" x="522" y="166" text-anchor="end">R_L</text>
+  <text class="mut" x="522" y="180" text-anchor="end" font-size="11">47 kΩ</text>
+  <text class="fg" x="614" y="166">C_L</text>
+  <text class="mut" x="614" y="180" font-size="11">47 nF</text>
+
+  <!-- 1k to PA4 -->
+  <line class="ln" x1="565" y1="110" x2="630" y2="110"/>
+  <rect class="box" x="630" y="104" width="40" height="12"/>
+  <text class="fg" x="650" y="88" text-anchor="middle">1 kΩ</text>
+  <line class="ln" x1="670" y1="110" x2="690" y2="110" marker-end="url(#a)"/>
+  <rect class="box" x="690" y="92" width="100" height="36" rx="4"/>
+  <text class="fg" x="740" y="108" text-anchor="middle">PA4</text>
+  <text class="mut" x="740" y="122" text-anchor="middle" font-size="11">ADC, 1 per step</text>
+
+  <!-- equations -->
+  <text class="fg" x="20" y="300">ΔV_h = V_bus · C_wh / (C_wh + C_s + C_m + C_body): a touch adds C_body and lowers the swing (−1.6 … −19 %).</text>
+  <text class="fg" x="20" y="320">Falling edge: C_m charges through D1. Rising edge: it empties through D2 into N.  V_out = k (ΔV_h − 2V_f) / (1 + k),</text>
+  <text class="fg" x="20" y="340">k = R_L · f_PWM · C_m ≈ 0.08.  Firmware inverts this to r = ΔV_h / V_bus: independent of V_bus and f_PWM.</text>
+</svg>

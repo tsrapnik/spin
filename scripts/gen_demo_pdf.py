@@ -197,6 +197,43 @@ def hand(c, x, y, ang, col=INK, k=1.0):
     c.restoreState()
 
 
+def double_tap(c, x, y, w, h):
+    """Header picture: a finger taps the motor twice, the touch signal dips twice -> next demo."""
+    frame_box(c, x, y, w, h)
+    small(c, x + 2, y + h - 3.6, "Double tap = next demo", size=7.2, col=INK, bold=True)
+    r = 4.6
+    cy = y + h / 2 - 2.2
+    for k, cx in enumerate((x + 9, x + 27)):
+        rotor(c, cx, cy, r, 0, GREY)
+        tx, ty = (v / mm for v in pol(cx, cy, r, 45))
+        hand(c, tx, ty, 225, k=0.8)
+        c.setStrokeColor(INK)
+        c.setLineWidth(0.5)
+        for a in (-40, 130):  # impact marks beside the fingertip
+            x1, y1 = pol(tx, ty, 1.4, a)
+            x2, y2 = pol(tx, ty, 2.6, a)
+            c.line(x1, y1, x2, y2)
+        small(c, cx, y + 2.2, f"tap {k + 1}", center=True, size=6.4, col=INK)
+    small(c, x + 18, cy - 0.8, "quick", center=True, size=5.6)
+    # Touch signal: level, two short dips, back.
+    sx, sw, top, dip = x + 40, w - 43, cy + 3.5, cy - 2.5
+    c.setStrokeColor(INK)
+    c.setLineWidth(0.9)
+    pts = [(0, top), (0.18, top), (0.22, dip), (0.36, dip), (0.40, top), (0.52, top),
+           (0.56, dip), (0.70, dip), (0.74, top), (1.0, top)]
+    p = c.beginPath()
+    for k, (u, v) in enumerate(pts):
+        (p.moveTo if k == 0 else p.lineTo)((sx + u * sw) * mm, v * mm)
+    c.drawPath(p, stroke=1, fill=0)
+    small(c, sx, top + 1.6, "touch signal", size=5.6)
+    small(c, sx + 0.29 * sw, dip - 3, "< 0.2 s", center=True, size=5.6)
+    small(c, sx + 0.46 * sw, top + 1.4, "< 0.2 s", center=True, size=5.6)
+    small(c, sx + 0.63 * sw, dip - 3, "< 0.2 s", center=True, size=5.6)
+    small(c, sx + sw - 7, dip - 3, "→ next", size=5.6, col=INK, bold=True)
+    small(c, x + 2, y - 3.4, "One finger on the rotor or the housing. Holding or turning it does nothing.",
+          size=5.6)
+
+
 # ---------------------------------------------------------------- sound pictures
 
 
@@ -591,10 +628,11 @@ def main():
         "<b>No position sensor</b>: angle and sound both come from the motor itself",
     ):
         para = Paragraph(line, bul, bulletText="•")
-        _, ih = para.wrap((W - 2 * m) * mm, 30 * mm)
+        _, ih = para.wrap(105 * mm, 30 * mm)
         para.drawOn(c, m * mm, top - ih)
         top -= ih
     top = top / mm - 3
+    double_tap(c, W - m - 80, top + 6.5, 80, 22)
 
     rows = len(DEMOS)
     bottom = m + 4

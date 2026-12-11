@@ -11,7 +11,8 @@ All notable changes to this project are documented here. The format follows
 - `samples/motor_demo`: a double tap on the motor housing switches the application, like the button. Needs the
   housing touch front end on PA4 (`docs/HARDWARE.md`); detector in `src/touch.c`, tests in `tests/touch`. Shell
   `demo touch` (state), `demo touch log <s>` (1 ms recording, `scripts/touch_log.py`), `demo touch <permille>`
-  (simulated touch without the front end, native_sim).
+  (simulated touch without the front end, native_sim). Principle in `docs/THEORY.md` (diagram
+  `docs/img/housing-touch.svg`), bring-up in `docs/BRINGUP.md` stage 17; the printable guide shows the double tap in a picture.
 
 - Docs: the README is a short signpost; its physics and control sections moved to `docs/THEORY.md`, the
   integration guide to `docs/INTEGRATION.md`. New: `docs/API.md` (map of the API, contexts, devicetree, Kconfig,

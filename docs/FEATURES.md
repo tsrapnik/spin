@@ -220,6 +220,12 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   (same reason: the touch is in parallel with the load, so every dB off the housing voltage is a dB off the touch):
   a capacitor to GND read at the housing, an op amp holding the housing at virtual ground (transimpedance), and a
   current transformer around the three motor leads only. Use the four-wire core above instead.
+- **Housing touch with a second hand on a pad (circuit A)** (PLAN.md v4, "Not chosen"): the body closes the loop
+  from the housing to a pad on the board, so the reading starts at zero and needs no earth; costs a second hand and
+  leaks through the feet once the board is earthed (which B needs). For a device used on a battery without earth.
+- **Housing touch with own excitation** (PLAN.md v4, "Not chosen"): a timer pin drives the housing or an electrode
+  and the read-out locks in at that frequency. Independent of V_bus, the duty and whether the bridge switches (B is
+  blind with the bridge off), but competes with ≈ 20 V edges through 450 pF. Patent search first (IP rule).
 - Single-shunt / 2-shunt topologies (mind patents)
 - Dual-ADC simultaneous sampling of 2 phase currents (C562+): no skew, shorter window → higher max duty
 - 3rd ADC (C5A3) for 3rd-current sum check / offset diagnostics or phase-voltage sampling

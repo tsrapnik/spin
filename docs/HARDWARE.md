@@ -134,27 +134,31 @@ The motor housing as a touch button for `samples/motor_demo` (principle and deci
 add-on on perfboard, no change to either board:
 
 ```
-housing ──47 pF──●──▶|──●──1 kΩ── PA4 (CN7-32)
-                 │  D2  │
-            D1  ─┴─    ┌┴─────┐
-            (▲) GND  47 kΩ  47 nF
-                       │      │
-                      GND    GND (CN7-20)
+housing ──47 pF──22 kΩ──● P ──▶|── N ●──1 kΩ── PA4 (CN7-32)
+                        │    D2      │
+                       ─┴─ D1      ┌─┴──────┐
+                       ─▲─        47 kΩ   47 nF
+                        │          │      │
+                       GND        GND    GND (CN7-20)
 ```
+
+D1 conducts from GND into P, D2 from P into N (one BAT54S). Principle and diagram:
+[THEORY.md](THEORY.md#touch-on-the-motor-housing).
 
 | Part | Value | Note |
 |---|---|---|
 | Tap capacitor | 47 pF C0G, ≥ 250 V | From a ring lug under a stator screw, wire away from the phase leads |
+| Series resistor R_m | 22 kΩ | Between the tap capacitor and the diodes; R_m·C_m ≈ 1 µs |
 | D1, D2 | Schottky (BAT54S or two BAT85/BAT43) | D1 from GND to the tap, D2 from the tap to the output |
 | Load | 47 kΩ ∥ 47 nF | Output ≈ 2 ms time constant |
-| Series resistor | 1 kΩ | Protects PA4 while the MCU is unpowered |
+| Output resistor | 1 kΩ | Protects PA4 while the MCU is unpowered |
 
 - Output at 24 V with the 22 kΩ fitted: ≈ 1.58 V released (LOG.md, v4, 2026-12-08); without it ≈ 1.65 V, −8 % light touch,
   −19 % firm grip, and a rise of 8 % at 0.8 A motor current.
 - **Earth:** board GND needs an AC path to earth (≥ ≈ 1 nF). A laptop charger on the USB side provides it; on
   battery the touch still shows, with mains hum (not measured yet).
-- **22 kΩ in series with the tap capacitor** (between the capacitor and the diodes; fitted 2026-12-08, not in the
-  drawing above): without it the pump rectifies edge ringing and the output depends on the motor current.
+- **22 kΩ in series with the tap capacitor** (fitted 2026-12-08): without it the pump rectifies edge ringing and
+  the output depends on the motor current and the rotor angle.
 - **Not in the demo prototype, needed in a real implementation** (user decision 2026-12-08): the 22 kΩ pulse-rated;
   tap capacitor ≥ 2 kV; a ≤ 15 pF ≈ 6 V bidirectional ESD diode at the diode node;
   no TVS on the housing. See FEATURES.md, Hardware.

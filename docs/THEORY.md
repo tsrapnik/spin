@@ -11,7 +11,8 @@ the alternatives were rejected see [DESIGN.md](DESIGN.md), for the measurements 
 Contents: [Control loop](#control-loop) · [Signal flow](#signal-flow) · [Startup and faults](#startup-and-faults) ·
 [Reference frames](#reference-frames) · [Motor model](#motor-model) · [Timing](#timing) · [Gains](#gains) ·
 [Observer](#observer) · [Zero speed: HF injection](#zero-speed-hf-injection) ·
-[Position control](#position-control) · [Excitation with the motor stopped](#excitation-with-the-motor-stopped)
+[Position control](#position-control) · [Excitation with the motor stopped](#excitation-with-the-motor-stopped) ·
+[Touch on the motor housing](#touch-on-the-motor-housing)
 
 ## Control loop
 
@@ -442,3 +443,31 @@ used only while the drive is in STOP; the startup, speed and position control ar
 - Over-current, bus voltage out of range and the break input end it (`motor_status.excite_faults`).
 
 The tunes themselves (a square-wave synthesiser) live in the samples, [samples/common/sound](../samples/common/sound/).
+
+## Touch on the motor housing
+
+`samples/motor_demo` uses the motor's own housing as a touch button (v4, [PLAN.md](PLAN.md); hardware in
+[HARDWARE.md](HARDWARE.md#housing-touch-front-end-v4-prototype)). Nothing in the drive changes: the excitation is the
+bridge's common mode, the read-out a regular ADC conversion in the application's loop.
+
+![Housing touch](img/housing-touch.svg)
+
+- **Excitation.** With centre-aligned PWM every leg switches up and down once per period, so the common-mode voltage
+  of the windings, v_cm = (v_a + v_b + v_c)/3, climbs by V_bus in three V_bus/3 steps and falls the same way, at any
+  duty and speed. No probe periods, no own signal.
+- **Divider.** The housing floats between the windings (C_wh ≈ 450 pF) and everything else: its stray capacitance
+  to board GND, the tap C_m, and a hand. Its swing is ΔV_h = V_bus · C_wh / C_total, ≈ 0.86–0.9 V_bus released. A
+  hand adds the body's capacitance to earth (100–300 pF, in series with the skin contact, so it depends on the
+  pressure) and lowers it: −1.6 … −2.5 % for the lightest taps, −8 … −13 % for firm ones, −19 % for a grip. It works
+  only if earth reaches board GND for AC (≥ ≈ 1 nF; a laptop charger's Y-capacitor is enough).
+- **Diode pump.** On every falling edge C_m charges through D1, on every rising edge it delivers the charge through
+  D2 into R_L ∥ C_L: a mean current C_m (ΔV_h − 2V_f) f_PWM, smoothed to a DC level (τ ≈ 2 ms) with
+  V_out = k (ΔV_h − 2V_f) / (1 + k), k = R_L f_PWM C_m. R_m (R_m C_m ≈ 1 µs) lets the pump see the settled housing
+  voltage, not the ringing of the edges, which otherwise made the level depend on the motor current.
+- **Normalisation.** The firmware inverts the pump to r = ΔV_h / V_bus with V_bus from `motor_status`: independent
+  of the supply and the PWM frequency.
+- **Detector** (`samples/motor_demo/src/touch.c`, plain C): 20 ms moving mean of r (one mains period, against hum),
+  a touch is a dip against a local reference that follows the mean within 0.15 s, so slow shifts (a hand nearby,
+  the operating point) do not count; a dip longer than 230 ms becomes the reference. Two taps of 20–180 ms, ≤ 190 ms
+  apart, after 500 ms without a touch, give one event at the release of the second. While |i_q| ≥ 0.25 A (a hand
+  forcing the rotor) nothing is evaluated. The thresholds come from bench recordings (LOG.md, v4).

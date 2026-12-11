@@ -2090,6 +2090,17 @@ built or measured.** Values as in "Grounding the housing" (C_wh 450 pF, C_s 26 p
 - **Open:** first test as in T6 (existing core, return wire threaded through, C_g 1 nF then 4.7 nF, secondary on the
   scope touched and released); patent check for this variant (PLAN.md, IP rule).
 
+#### T4.1 guide PDF, T5.1 docs (2026-12-11)
+
+- **Guide PDF regenerated** (`scripts/gen_demo_pdf.py`, reportlab installed outside the repo): one page, the
+  double tap is in, the twist is gone (checked in the PDF's text).
+- **Docs:** THEORY.md "Touch on the motor housing" with `img/housing-touch.svg` (divider, common-mode excitation,
+  diode pump, normalisation, detector rules as in `touch.h`); HARDWARE.md drawing now shows R_m; BRINGUP.md stage
+  17 (scope on N, ADC level, with and without R_m, record before tuning); FEATURES.md: circuit A and own excitation.
+- **Left for the bench:** T1.2 (node P, ripple, housing swing with a checked probe), T1.3 (earth cases), T2.2
+  recordings (spinning, stator taps, 12 / 30 V, battery), T4.2 acceptance and `ps timing`. DESIGN.md gets the v4
+  decisions after that.
+
 ## Follow-up: HF angle correction and detent feedforward (P4.4, 2026-12-05)
 
 Goal: take out of the estimate what is repeatable (HF axis error) and then as much of the detent as the

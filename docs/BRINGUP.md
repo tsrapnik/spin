@@ -434,6 +434,29 @@ nominal bandwidth; tuning on top of that hid the error, and correcting J later m
 Check the supply and the encoder before each session: an under-voltage fault at the first start (bus 0 V) and "I2C
 error" on every encoder read both happened here and looked like software problems at first.
 
+## Stage 17: housing touch front end (v4, T1–T3)
+
+**Setup:** `samples/motor_demo` running, the add-on front end on PA4 ([HARDWARE.md](HARDWARE.md#housing-touch-front-end-v4-prototype)),
+24 V, laptop charger plugged in (earth for AC through its Y-capacitor), drive holding.
+
+1. **Before connecting:** PA4 free on both boards (CN7-32, R39 on the IHM16M1 not fitted), no other load on the pin.
+2. **Scope on N, then on P.** N must be a flat DC level (predicted from V_out = k(ΔV_h − 2V_f)/(1 + k)); a copy of
+   the housing steps at N means C_L or D2 is not connected. Here: 1.56–1.62 V released, ±2 mV over 60 s; light
+   touch −8 %, grip −19 %, a hand nearby −2.5 %. A ×1 probe (1 MΩ) on N lowers it by ≈ 4 %; a probe on the housing
+   adds ≈ 15 pF to the divider, so measure the swing once and then take the probe off.
+3. **At the ADC** (`demo touch`): level, noise per sample and on the 20 ms mean, the loop's real step time (here
+   1.21–1.32 ms, not 1 ms: size the mean in time, not samples).
+4. **Without R_m first, then with it** if the level moves with the motor: without R_m the level depended on the
+   rotor angle (1.5 % at a 69 ms period) and rose 8 % at 0.8 A, because the pump rectified the edge ringing; with
+   22 kΩ the spread fell to 0.3 % and the noise per sample to a quarter. Check with sounds up to the current limit
+   (motor stopped, no hand) and speed steps.
+5. **Record before tuning** (`demo touch log <s>`, `scripts/touch_log.py`): a play recording without the gesture
+   (all applications, hands on and around the motor, the rotor turned by hand) and one with valid gestures, counted
+   by the user. Tune on both and replay them as tests (`tests/touch`); the false events came from a hand turning
+   the rotor (rhythmic grips 195–400 ms apart), not from noise: timing and the i_q gate separated them, not depth.
+6. Rebuild the host replay from the sources before comparing it with the firmware: a stale build showed 43 events
+   against the firmware's 57 and cost a detour.
+
 ## Checklist for the next project
 
 | # | Stage | Power | Go/no-go |
@@ -455,6 +478,7 @@ error" on every encoder read both happened here and looked like software problem
 | 14 | V_h by ear and noise; timing with HFI | Running | Angle noise acceptable, tone tolerable; `late` = 0, max run < 80 % |
 | 15 | Inertia from torque steps (ω² vs angle, two currents) | 24 V, rotor free | J and friction consistent over currents and directions; in DT before tuning |
 | 16 | Position loop: gains by ear, steps, repeatability, hand test, low speed | 24 V, rotor free | Quiet at hold; returns to the same place; snap back from turns |
+| 17 | Housing touch: scope on N, level at the ADC, against current and angle; recordings | 24 V, earth for AC | Flat level, touch ≫ noise; no change with current; tuned on recordings with and without the gesture |
 
 Firmware instruments worth having from day one: a debug pin per cycle, the per-cycle timing counters, a trace
 buffer readable over SWD, a status command showing both raw and filtered estimates, and a built-in check of

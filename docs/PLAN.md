@@ -170,14 +170,14 @@ it was not searched again as a touch input: do that before building it.
   offline replay equals the C code (as for the twist)
 
 ### T4 Integration and acceptance
-- [~] T4.1 Code, sample.yaml, README.rst and the guide text done 2026-12-08; `doc/motor_demo.pdf` not regenerated (reportlab missing in the container). Original task: motor_demo: remove the triple twist (`src/twist.c` / `twist.h`, its hooks and self-check in `main.c`,
+- [x] T4.1 Done: code, sample.yaml, README.rst and the guide text 2026-12-08; `doc/motor_demo.pdf` regenerated 2026-12-11. Original task: motor_demo: remove the triple twist (`src/twist.c` / `twist.h`, its hooks and self-check in `main.c`,
   `CMakeLists.txt`, `sample.yaml`, README.rst, the guide); `demo log` stays as a diagnostic. The double-tap action
   (decision row), its sound, `demo touch <permille>` on native_sim, the
   guide PDF (`scripts/gen_demo_pdf.py`), README.rst of the sample; sample.yaml self-check
 - [ ] T4.2 Bench acceptance runs (table above), `ps timing`, results in LOG.md
 
 ### T5 Docs
-- [ ] T5.1 HARDWARE.md (add-on circuit, values, wiring, earth requirement, ESD for a demo build), BRINGUP stage
+- [~] T5.1 2026-12-11: THEORY.md section + `img/housing-touch.svg` (README's signpost links there, as CLAUDE.md wants the README short), HARDWARE.md drawing with R<sub>m</sub>, BRINGUP stage 17, FEATURES (A, own excitation; the CT fallback was there), CHANGELOG. Left: DESIGN.md and the IP table when v4 is done (after T4.2); HARDWARE photo and the earth/ESD numbers after T1.2/T1.3. Original task: HARDWARE.md (add-on circuit, values, wiring, earth requirement, ESD for a demo build), BRINGUP stage
   (scope checks of T1.2), README (the housing as a touch electrode: divider, common-mode excitation, diode pump;
   one diagram), DESIGN.md gets the v4 decisions and IP table, FEATURES (A, CT fallback, own excitation), CHANGELOG
 
