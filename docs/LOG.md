@@ -2174,6 +2174,27 @@ built or measured.** Values as in "Grounding the housing" (C_wh 450 pF, C_s 26 p
   12 / 30 V, battery. Recordings kept outside the repo (scratch), not added to `tests/touch` (the nucleo build of
   that test already overflows flash).
 
+#### T4.2 false events: speed and position (2026-12-11)
+
+- **Runs** (`demo touch log`, no double tap, no button; hands off, hover at 1 cm, a long grab, turning the rotor by
+  hand with fast swings, pot sweeps): application 1 164 s until a fault (126 s evaluated, 3 touches), application
+  2 91 s (67 s evaluated, 11 touches, i_q up to the 0.8 A limit, 47 rad/s). **No event** in either, firmware and
+  host replay alike. The rest of the evaluation time is the 0.25 A gate while the hand turns the rotor.
+- **User:** the other three applications are not run, "feels reliable enough already"; with the play recordings
+  of 2026-12-08 (142 s in all five applications, no event) this closes the false-event row for the demo.
+- **Under-voltage fault after a fast swing (application 1, not the touch).** The hand drove the rotor backwards
+  against the speed loop at its 0.8 A limit; the motor fed back into the bus: 20 ms mean 27.3 V, then down below
+  the 20 V limit when the swing reversed (mean 21.8 V; the dip itself is shorter than a record), `motor status`
+  fault 0x4 under-voltage. Restarted with `demo app 1`. The bench supply does not sink current and the bridge has
+  no brake chopper: FEATURES.md, "Regenerative braking / DC-bus over-voltage chopper control". Motor-thread `late`
+  398 at that point: ≈ 6 per start (known, the start holds the motor lock), over the many switches of the day.
+
+#### v4 closed (2026-12-11)
+
+- **User:** skip the unnecessary parts of the plan and the alternatives, the present circuit works. Skipped: T1.3
+  (earth cases), the rest of T1.2 (node P, ripple, housing swing), the stator, 12 / 30 V, battery and latency rows of
+  T4.2; T6 (four wires through one core) dropped. Goal, decisions and IP rows moved to DESIGN.md, "v4".
+
 ## Follow-up: HF angle correction and detent feedforward (P4.4, 2026-12-05)
 
 Goal: take out of the estimate what is repeatable (HF axis error) and then as much of the detent as the

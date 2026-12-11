@@ -1,6 +1,10 @@
 # Touch on the motor housing — plan (v4)
 
-Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked/needs decision.
+**Done 2026-12-11** with a reduced acceptance (user: the present circuit works; skip the rest of the plan and the
+alternatives). Goal, decisions and IP rows are in [DESIGN.md](DESIGN.md), "v4"; this file stays as the record until
+the next plan replaces it.
+
+Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` skipped (user) · `[!]` blocked/needs decision.
 
 Living documents: this plan (current phase), [DESIGN.md](DESIGN.md) (binding decisions of v1–v3, module layout,
 power-stage contract), [LOG.md](LOG.md) (engineering log: append findings after every step, section v4),
@@ -146,26 +150,26 @@ it was not searched again as a touch input: do that before building it.
   Two Dupont leads: V<sub>out</sub> → CN7-32 (PA4) and GND → CN7-20 on the IHM16M1's stacking pins. ⚠ Check before
   connecting: PA4 is free on MB2213 (UM3615 solder bridges; Arduino A2) and CN7-32 has no other load. Photo and
   wiring in HARDWARE.md
-- [~] T1.2 2026-12-08 (LOG.md, v4): V<sub>out</sub> 1.56–1.62 V released on the scope, 1.65 V at the ADC; light −8.4 %, firm −19 %; node P, ripple and the housing swing with a trustworthy probe still open. Original task: Scope with the drive holding at 24 V: node P (−0.3 … ≈ 1.8 V clamp), V<sub>out</sub> released / light /
+- [x] T1.2 Done as far as needed (2026-12-11, user: node P, ripple and the housing swing skipped). 2026-12-08 (LOG.md, v4): V<sub>out</sub> 1.56–1.62 V released on the scope, 1.65 V at the ADC; light −8.4 %, firm −19 %; node P, ripple and the housing swing with a trustworthy probe still open. Original task: Scope with the drive holding at 24 V: node P (−0.3 … ≈ 1.8 V clamp), V<sub>out</sub> released / light /
   firm against the prediction (1.48 / 1.33 / 1.15 V), ripple (≈ 18 mV expected), settling after the steps. Then
   the same with C<sub>m</sub> fitted but the scope probe removed from the housing (the probe's ≈ 15 pF was part of
   the first measurement)
-- [ ] T1.3 Earth cases: charger plugged in, laptop on battery, explicit 4.7 nF to PE. Hum amplitude on V<sub>out</sub>
+- [-] T1.3 Skipped (user, 2026-12-11); only the charger case is tested. Earth cases: charger plugged in, laptop on battery, explicit 4.7 nF to PE. Hum amplitude on V<sub>out</sub>
   and touch size each; decide whether the 4.7 nF goes into the documented setup
 
 ### T2 Read path and recordings
 - [x] T2.1 Done 2026-12-08: `demo touch` (state, step time), `demo touch log <s>` (20 ms records with the raw count of every step; speed and i<sub>q</sub> as block means, the UART cannot carry more), `scripts/touch_log.py`. Read + detector 27 µs wall minimum (one PWM interrupt inside), `ps timing` not in this sample: T4.2. Original task: motor_demo overlay: `aux-adc-channels = <10 4>`, PA4 pinctrl; read every 1 ms next to the pot; time
   cost of the second regular conversion in the loop. Shell `demo touch log <s>`: V<sub>out</sub>, V<sub>bus</sub>,
   r, state, speed, i<sub>q</sub> per 1 ms (like `demo log`); `ps timing` unchanged
-- [~] T2.2 Recorded again with R<sub>m</sub> fitted 2026-12-08 (142 s of play, 122 s with 65 valid double taps; these are the traces in `tests/touch` now). Second and third recording 2026-12-08, all five applications switched with the button: 163 s of play without a double tap, 81 s with 38 valid double taps (`trace_play.h`, `trace_valid.h`). First recording 2026-12-08 (zero-friction demo, 24 V, charger: double taps, grab, hover, hand turning; `tests/touch/src/trace_taps1.h`). Still to record: the other applications, spinning, taps on the stator, app switches, pot sweeps, 12 / 30 V, battery. Original task: Recordings for the detector (CSV, with a known sequence): released, hover, light and firm taps and
+- [x] T2.2 Done 2026-12-11 (the T4.2 recordings cover all five applications and spinning; stator, 12 / 30 V and battery skipped by the user). Recorded again with R<sub>m</sub> fitted 2026-12-08 (142 s of play, 122 s with 65 valid double taps; these are the traces in `tests/touch` now). Second and third recording 2026-12-08, all five applications switched with the button: 163 s of play without a double tap, 81 s with 38 valid double taps (`trace_play.h`, `trace_valid.h`). First recording 2026-12-08 (zero-friction demo, 24 V, charger: double taps, grab, hover, hand turning; `tests/touch/src/trace_taps1.h`). Still to record: the other applications, spinning, taps on the stator, app switches, pot sweeps, 12 / 30 V, battery. Original task: Recordings for the detector (CSV, with a known sequence): released, hover, light and firm taps and
   double taps on rotor and stator, long grab, hand turning, triple twist, spinning 30–300 rpm, app switches with
   sounds, pot sweeps, 12 / 24 / 30 V, charger and battery. Check r against V<sub>bus</sub> and duty (at high
   modulation one leg's up and down edges come within ≈ 2.5 µs, close to R<sub>m</sub>C<sub>m</sub>)
 
 ### T3 Detector (plain C, host-tested)
-- [~] T3.1 Detector v2 (local reference, current gate) 2026-12-08; with R<sub>m</sub> fitted, −1.25 % / −0.6 % and gap ≤ 190 ms: 65 of 65 valid double taps, no false event in 142 s of play (without R<sub>m</sub>, −2.5 %: 38 of 38 and 44 of 45, none in 163 s). Code done 2026-12-08 with thresholds from the first bench numbers; T2.2 confirms them. Original task: `src/touch.c` / `touch.h`: normalisation to r, gate, 20 ms blocks, baseline, hysteresis, double-tap
+- [x] T3.1 Detector v2 (local reference, current gate) 2026-12-08; with R<sub>m</sub> fitted, −1.25 % / −0.6 % and gap ≤ 190 ms: 65 of 65 valid double taps, no false event in 142 s of play (without R<sub>m</sub>, −2.5 %: 38 of 38 and 44 of 45, none in 163 s). Code done 2026-12-08 with thresholds from the first bench numbers; T2.2 confirms them. Original task: `src/touch.c` / `touch.h`: normalisation to r, gate, 20 ms blocks, baseline, hysteresis, double-tap
   rules; non-finite inputs (NaN V<sub>bus</sub> or reading) → no event, baseline untouched. Thresholds from T2.2
-- [~] T3.2 Recorded traces replayed in `tests/touch` (14 cases, two traces with R<sub>m</sub>). `tests/touch` (10 synthetic cases, native_sim and ASan/UBSan) and the sample self-check done; recorded traces after T2.2. Original task: Host tests in the sample's native_sim self-check and/or a ztest suite: synthetic traces (steps, taps of
+- [x] T3.2 Recorded traces replayed in `tests/touch` (14 cases, two traces with R<sub>m</sub>). `tests/touch` (10 synthetic cases, native_sim and ASan/UBSan) and the sample self-check done; recorded traces after T2.2. Original task: Host tests in the sample's native_sim self-check and/or a ztest suite: synthetic traces (steps, taps of
   each length, hum, drift, gate off) and the recorded T2.2 traces replayed: all double taps found, no false event;
   offline replay equals the C code (as for the twist)
 
@@ -174,15 +178,15 @@ it was not searched again as a touch input: do that before building it.
   `CMakeLists.txt`, `sample.yaml`, README.rst, the guide); `demo log` stays as a diagnostic. The double-tap action
   (decision row), its sound, `demo touch <permille>` on native_sim, the
   guide PDF (`scripts/gen_demo_pdf.py`), README.rst of the sample; sample.yaml self-check
-- [~] T4.2 Budget row passed 2026-12-11 (LOG.md, v4, "T4.2 preparation"): ISR 20.5–21.8 µs, 75–79 %, late 0, as v3; ADC read 4.7 µs + detector 5.2 µs ≤ 10 µs (`ps timing`, `demo touch`, `demo touch cost` in motor_demo). Double-tap row 2026-12-11 (LOG.md, v4, "T4.2 double taps in all five applications"): 16/17, 17/18, 20/20, 9/9, 19/20, no false event; rotor only (the stator is not accessible on this bench); misses accepted by the user (a tap held > 180 ms, a pair inside a position move, a pair < 0.5 s after a turn of the rotor). Open: the false-event, latency (estimated ≤ 30 ms, not measured), 12 / 30 V and earth rows; the 87 % peak during an application switch (not the touch). Original task: Bench acceptance runs (table above), `ps timing`, results in LOG.md
+- [x] T4.2 Done 2026-12-11 with the rows below; latency (not measured), 12 / 30 V and earth skipped by the user. Budget row passed 2026-12-11 (LOG.md, v4, "T4.2 preparation"): ISR 20.5–21.8 µs, 75–79 %, late 0, as v3; ADC read 4.7 µs + detector 5.2 µs ≤ 10 µs (`ps timing`, `demo touch`, `demo touch cost` in motor_demo). Double-tap row 2026-12-11 (LOG.md, v4, "T4.2 double taps in all five applications"): 16/17, 17/18, 20/20, 9/9, 19/20, no false event; rotor only (the stator is not accessible on this bench); misses accepted by the user (a tap held > 180 ms, a pair inside a position move, a pair < 0.5 s after a turn of the rotor). False-event row 2026-12-11: speed 164 s and position 91 s of hover, grab, hand turning, fast swings and pot sweeps, no event (with the 142 s play recording of 2026-12-08 in all five applications); the user closed it without the other three. Open: latency (estimated ≤ 30 ms, not measured), 12 / 30 V and earth rows; the 87 % peak during an application switch (not the touch). Original task: Bench acceptance runs (table above), `ps timing`, results in LOG.md
 
 ### T5 Docs
-- [~] T5.1 2026-12-11: THEORY.md section + `img/housing-touch.svg` (README's signpost links there, as CLAUDE.md wants the README short), HARDWARE.md drawing with R<sub>m</sub>, BRINGUP stage 17, FEATURES (A, own excitation; the CT fallback was there), CHANGELOG. Left: DESIGN.md and the IP table when v4 is done (after T4.2); HARDWARE photo and the earth/ESD numbers after T1.2/T1.3. Original task: HARDWARE.md (add-on circuit, values, wiring, earth requirement, ESD for a demo build), BRINGUP stage
+- [x] T5.1 Done 2026-12-11: DESIGN.md has the v4 goal, decisions and IP rows; photo and earth/ESD numbers dropped with T1.2/T1.3. Earlier, 2026-12-11: THEORY.md section + `img/housing-touch.svg` (README's signpost links there, as CLAUDE.md wants the README short), HARDWARE.md drawing with R<sub>m</sub>, BRINGUP stage 17, FEATURES (A, own excitation; the CT fallback was there), CHANGELOG. Left: DESIGN.md and the IP table when v4 is done (after T4.2); HARDWARE photo and the earth/ESD numbers after T1.2/T1.3. Original task: HARDWARE.md (add-on circuit, values, wiring, earth requirement, ESD for a demo build), BRINGUP stage
   (scope checks of T1.2), README (the housing as a touch electrode: divider, common-mode excitation, diode pump;
   one diagram), DESIGN.md gets the v4 decisions and IP table, FEATURES (A, CT fallback, own excitation), CHANGELOG
 
 ### T6 Alternative, only if the housing voltage must come down: four wires through one core
-- [ ] T6.1 (patent check done, IP table) Core: a small high-µ MnZn toroid is the cheapest right choice in volume
+- [-] T6.1 Dropped (user, 2026-12-11: no alternative solutions, the present circuit works). (patent check done, IP table) Core: a small high-µ MnZn toroid is the cheapest right choice in volume
   (≈ €0.05–0.3); a clip-on NiZn EMI ferrite works for the prototype with ≥ 20 turns (lower µ: more magnetising
   loss); option without hand winding: a multi-line common-mode choke with one winding used as a 1:1 sense winding
   (needs ≥ 1.5 A windings). Loaded by the diode pump the CT does not limit the common-mode current (≈ 60 mV reflected

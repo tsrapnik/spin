@@ -20,9 +20,9 @@ module. Textbook algorithms, float32, MCU-agnostic except for one power-stage dr
 **Runs on** a NUCLEO-C542RC + X-NUCLEO-IHM16M1 + DFRobot FIT1036 (STM32 TIM1 + ADC1 power stage, three low-side
 shunts), and on `native_sim` against a motor model in CI.
 
-**Status:** v1 (sensorless speed control, 2026-11-29), v2 (zero speed, 2026-12-01) and v3 (position control,
-2026-12-02; low-speed accuracy target missed) are done, followed by bench tuning. Current phase: touch on the motor
-housing ([docs/PLAN.md](docs/PLAN.md)). Most of the code is not yet human-reviewed: see
+**Status:** v1 (sensorless speed control, 2026-11-29), v2 (zero speed, 2026-12-01), v3 (position control,
+2026-12-02; low-speed accuracy target missed) and v4 (touch on the motor housing, 2026-12-11) are done, with bench
+tuning in between ([docs/DESIGN.md](docs/DESIGN.md)). Most of the code is not yet human-reviewed: see
 [docs/REVIEW_GUIDE.md](docs/REVIEW_GUIDE.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Where to read on

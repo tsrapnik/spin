@@ -91,7 +91,9 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   systematic error of z (bridge, dead time): that bias sets the accuracy floor. Gives the average winding
   temperature, not the hot spot. Use: derating, overtemperature fault, Rs feed to the observer
 - Torque mode, Zephyr `sensor`-based encoder/Hall fallback (position control: done in v3, DESIGN.md)
-- Regenerative braking / DC-bus over-voltage chopper control
+- Regenerative braking / DC-bus over-voltage chopper control. Seen on the bench (2026-12-11, LOG.md, v4, "T4.2
+  false events"): a hand swinging the rotor against the speed loop at its current limit pumped the bus to 27.3 V,
+  then it fell below 20 V: under-voltage fault, demo stopped.
 
 ## Position control: beyond v3
 

@@ -2,7 +2,8 @@
 
 Binding design decisions of the finished phases, with the module layout and the power-stage contract. Read the
 decisions table before designing anything; a change to a decision is a decision of its own (record it here and
-in [LOG.md](LOG.md)). The current phase is planned in [PLAN.md](PLAN.md); its decisions move here when it is done.
+in [LOG.md](LOG.md)). The current phase is planned in [PLAN.md](PLAN.md); its decisions move here when it is done
+(v4 moved 2026-12-11).
 
 ## v1 goal (reached 2026-11-29)
 
@@ -128,6 +129,42 @@ entry that has the reasons. Review them like decisions (docs/REVIEW_GUIDE.md).
 | PWM and interrupt | Nucleo samples at 36 kHz (HF tone at 18 kHz), zero-latency ADC interrupt (`CONFIG_PMSM_POWER_STAGE_STM32_ZLI`), ISR budget < 80 % | In v1 "PWM" and v2 "ISR budget" rows | PWM 36 kHz |
 | Aux ADC inputs | `aux-adc-channels`, `power_stage_stm32_read_aux()`: software-started regular conversions pre-empted by the injected current sampling | New | Demo applications |
 
+## v4 goal (reached 2026-12-11, reduced acceptance)
+
+In `samples/motor_demo` a **double tap on the motor** switches the application, like the button B1; it replaced the
+triple twist. The sensor is the motor's own housing, driven by the bridge's common-mode edges through the
+winding-to-housing capacitance and read by a small add-on on PA4 (47 pF tap, 22 kΩ, diode charge pump). The current
+loop, the HF injection, the ISR and the injected ADC sequence are unchanged. Bench (LOG.md, v4, T4.2): 81 of 84
+double taps in the five applications, the misses accepted by the user; no false event in 142 s of play in all five
+applications and 255 s of hover, grab, hand turning and pot sweeps in speed and position; ISR 75–79 %, late 0, as
+v3; touch read 4.7 µs + detector 5.2 µs per step. **Not tested** (user, 2026-12-11: works fine, skip the rest): taps
+on the stator (not accessible on the bench), 12 / 30 V, laptop on battery, latency against the finger (estimated
+≤ 30 ms), the remaining scope checks of the front end.
+
+## Decisions (v4: touch on the motor housing)
+
+The v1–v3 decisions stay binding.
+
+| Topic | Decision |
+|---|---|
+| Sensing principle (user, 2026-12-05: "circuit B") | The housing is a floating electrode on a capacitive divider: C_wh ≈ 450 pF to the windings, stray C_s to board GND, the tap C_m. Excitation: the drive's own common mode (centre-aligned PWM: v_cm moves by V_bus in three V_bus/3 steps each way per period at any duty). A hand adds the body's capacitance to earth (100–300 pF) and lowers the housing swing. No own excitation, no probe periods |
+| Measured quantity | The housing **voltage swing** through a tap, not a current in a ground path: any return path works and none can bypass the measurement |
+| Earth | Board GND needs an AC path to earth ≥ ≈ 1 nF; a laptop charger's Y-capacitor through USB is enough. Without one: not tested |
+| Front end (demo) | Housing → 47 pF C0G → 22 kΩ → BAT54S charge pump (D1 GND → P, D2 P → N) → 47 kΩ ∥ 47 nF → 1 kΩ → PA4. R_m·C_m ≈ 1 µs: without R_m the pump rectified edge ringing and the level followed the motor current. Built on perfboard, no change to either board (HARDWARE.md). A product also needs R_m pulse-rated, C_m ≥ 2 kV, a ≤ 15 pF ESD diode at P, no TVS on the housing (FEATURES.md, Hardware) |
+| MCU input | PA4 = ADC1_IN4, second `aux-adc-channels` entry, `power_stage_stm32_read_aux()` once per loop step; injected conversions pre-empt it. No driver change |
+| Normalisation | The pump inverted to r = ΔV_h / V_bus (V_out = k(ΔV_h − 2V_f)/(1 + k), k = R_L f_PWM C_m); independent of V_bus and f_PWM |
+| Detector | Plain C, `samples/motor_demo/src/touch.c`, host-tested (`tests/touch`, synthetic and recorded traces). 20 ms moving mean of r; a dip against a local reference that follows within 0.15 s; touch at −1.25 %, release at −0.6 % or 60 % recovery; longer than 230 ms becomes the reference. Tap 20–180 ms; the first after 0.5 s without a touch (0.3 s after a double tap); the second ≤ 190 ms after the first ends; the event at its release. Not evaluated at \|i_q\| ≥ 0.25 A (a hand forcing the rotor), with the bridge off, or in the first 100 ms. Thresholds from bench recordings of one person |
+| Known limits (accepted, user 2026-12-11) | A double tap within 0.5 s of a turn of the rotor or a push above 0.25 A is ignored (the quiet time against hand-turning false events); a tap held > 180 ms is not a tap; in a position move at ≈ 100 rad/s the level drops 3.5 % and a pair may be missed |
+| Action | A double tap = button B1 (next application, its sound). While `demo touch log` records it is only marked. The triple twist and its code are removed |
+| Simulation | No housing in the plant; on native_sim `demo touch <permille>` sets the simulated drop of r |
+| Diagnostics | `demo touch` (state, read and detector cost), `demo touch cost`, `demo touch log <s>` + `scripts/touch_log.py`, `ps timing` (nucleo) |
+
+Not chosen (LOG.md, v4, and "Experiment: motor housing as a touch button"): triple twist and double knock as
+gestures; the shunt sum after a probe edge; a second hand on a pad; a sensor in the GND–PE bond; a rectifier from
+the housing to GND; a fourth shunt; synchronous sampling of the housing; own excitation; higher shunt gain;
+loading the housing (resistor, capacitor, op amp); a current transformer around the motor leads, also with the
+housing's return wire (user, 2026-12-11: the present circuit works, no alternative is pursued).
+
 ## IP / patents
 
 All used techniques are textbook and decades old. Avoid: vendor-branded observers, single-shunt
@@ -179,6 +216,11 @@ not verbatim; not legal advice):
 | US9205556B1 (Redwood Robotics / X, 2013) | Cogging profile from the winding current at encoder positions in both directions, the difference stored | Expired (fees) | Free |
 | US8541968B2 (= US20110084636A1; NOV / Grant Prideco, 2008) | Two test runs with different compensation signals, vibration/speed response of each, a closed-form complex compensation amplitude from the pair | Active to ~2030 | **No identification from paired compensation trials** (no a/b test with the response ratio formula). Identify the detent from i_q at constant slow speed instead |
 | US10333445B2 (Steering Solutions / Nexteer, 2017) | Feedforward controller: a ripple current command plus the base one turned into a **voltage command** from R, L, speed and back-EMF | Active to ~2037 | **No voltage feedforward computed from the ripple current**: the detent current is added to the current PI reference only; the current loop stays closed |
+| US5730165A, US6466036B1 (charge-transfer sensing), US5650597 (synchronous rectifier), diode-pump capacitance meters (1960s) | Electrode charge into an integrating capacitor; demodulation in step with the excitation; diode pair + capacitor: mean current = C·ΔV·f | Expired / literature | Prior art for the housing front end (v4) |
+| US10146363 | A supply-boosting charge pump enabled in step with a touch panel's drive | Active | **Keep the pump passive**: a rectifier of the sense signal, no switched pump synchronised to the PWM |
+| US10213923 (Carbon Robotics) | Contact told from proximity by the rate of change of the measured capacitance | Active | **Do not classify contact vs proximity by the rate of change**: the detector compares the level with a reference |
+| US10587213 (Fanuc), US10401415; US11841403B2, US12523232B2 (Scott Fetzer) | Leakage current of an inverter-driven motor from supply voltages; leakage-current CT for motor-failure warnings | Active | Different method and purpose: **no leakage or failure reporting** from the touch signal |
+| Touch panels avoiding common-mode edges (e.g. US9927925) | Sense between the display's common-voltage edges | Active (various) | Opposite idea; no match for a touch on a motor housing excited by the inverter's common mode (search 2026-12-05, not an FTO). If the front end moves away from the passive tap + diode pump, search again |
 
 ## Module layout
 
@@ -208,7 +250,7 @@ tests/lib/foc/                  # unit tests, test_nonfinite.c for every API fun
 tests/sim/                      # closed-loop scenarios on the plant (no devices); test_hfi_{cycle,start,robust}.c,
                                 # test_low_speed.c (v2 baseline), test_position.c (v3 acceptance)
 tests/power_stage/              # sim power-stage driver: API contract + closed loop through the API
-tests/touch/                    # double-tap detector of samples/motor_demo on synthetic traces
+tests/touch/                    # double-tap detector of samples/motor_demo on synthetic and recorded bench traces
 tests/motor/                    # device layer on sim power stage; hfi.overlay + test_hfi.c, test_position.c (pmsm.motor.hfi),
                                 # test_excite.c, test_shell.c, test_trace.c
 samples/motor_basic/            # shell sample (native_sim: align + I/f; nucleo: HFI, sounds, ps timing, trace)
