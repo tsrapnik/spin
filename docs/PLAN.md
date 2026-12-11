@@ -174,7 +174,7 @@ it was not searched again as a touch input: do that before building it.
   `CMakeLists.txt`, `sample.yaml`, README.rst, the guide); `demo log` stays as a diagnostic. The double-tap action
   (decision row), its sound, `demo touch <permille>` on native_sim, the
   guide PDF (`scripts/gen_demo_pdf.py`), README.rst of the sample; sample.yaml self-check
-- [ ] T4.2 Bench acceptance runs (table above), `ps timing`, results in LOG.md
+- [~] T4.2 Budget row passed 2026-12-11 (LOG.md, v4, "T4.2 preparation"): ISR 20.5–21.8 µs, 75–79 %, late 0, as v3; ADC read 4.7 µs + detector 5.2 µs ≤ 10 µs (`ps timing`, `demo touch`, `demo touch cost` in motor_demo). Open: the double-tap, false-event, latency, 12 / 30 V and earth rows; the 87 % peak during an application switch (not the touch). Original task: Bench acceptance runs (table above), `ps timing`, results in LOG.md
 
 ### T5 Docs
 - [~] T5.1 2026-12-11: THEORY.md section + `img/housing-touch.svg` (README's signpost links there, as CLAUDE.md wants the README short), HARDWARE.md drawing with R<sub>m</sub>, BRINGUP stage 17, FEATURES (A, own excitation; the CT fallback was there), CHANGELOG. Left: DESIGN.md and the IP table when v4 is done (after T4.2); HARDWARE photo and the earth/ESD numbers after T1.2/T1.3. Original task: HARDWARE.md (add-on circuit, values, wiring, earth requirement, ESD for a demo build), BRINGUP stage

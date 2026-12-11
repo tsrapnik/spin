@@ -2101,6 +2101,41 @@ built or measured.** Values as in "Grounding the housing" (C_wh 450 pF, C_s 26 p
   recordings (spinning, stator taps, 12 / 30 V, battery), T4.2 acceptance and `ps timing`. DESIGN.md gets the v4
   decisions after that.
 
+#### T4.2 preparation: ISR timing and the touch cost in motor_demo (2026-12-11)
+
+- **Why:** the budget criterion is the ISR (`ps timing`, < 80 %) and ≤ 10 µs for the touch read and detector per
+  step. motor_demo had no `ps timing`, and the touch cost was one wall-time figure for read + detector: its
+  minimum of 27 µs always held a PWM interrupt (≈ 21 µs of a 28 µs period), so it said nothing about the thread
+  cost.
+- **Change (sample only, driver and ISR untouched):** `CONFIG_PMSM_POWER_STAGE_STM32_TIMING` in the nucleo
+  board conf, `ps timing` as in motor_basic. `demo touch` times the ADC read and the detector step separately
+  (`k_cycle_get_32`), last / min / max since the previous call; each is shorter than the ≈ 7 µs gap between two
+  interrupts, so its minimum is the uninterrupted cost. The loop resets the statistics itself on a flag from the
+  shell (single writer).
+- **Checked:** motor_demo on native_sim and touch tests (also ASan/UBSan) pass, nucleo build ok, format /
+  checkpatch / GCC analyzer clean. `pmsm.touch.build` on nucleo stays skipped (flash overflow from the trace
+  headers, as before).
+- **Bench (24 V, charger, hands off, 5 s windows per application):**
+
+  | | speed | position | multiturn | knob | zero friction |
+  |---|---|---|---|---|---|
+  | ISR run mean / max, µs | 20.5 / 20.8 | 21.5 / 21.8 | 21.5 / 21.8 | 21.5 / 21.8 | 21.5 / 21.8 |
+  | share of the period (max) | 75 % | 78 % | 78 % | 78 % | 79 % |
+  | end max after the peak, µs | 22.6 | 23.6 | 23.7 | 23.6 | 23.6 |
+
+  `late` 0 everywhere. v3 (LOG.md, "Rebased on feature/sound") was 21.2 / 21.7 µs (78 %) at 0 rpm: unchanged, as
+  expected (the touch runs in the thread). Windows that contain an application switch (stop, sound, restart)
+  reach 24.1–24.2 µs (87 %), end 26.0 µs (94 %), late 0: the switch, not the touch, and above the 80 % rule. Open:
+  which part of the switch (offset calibration, excitation, HFI lock); check in motor_basic.
+- **Touch cost:** ADC read 4.6–4.7 µs (min; mostly waiting for the conversion), detector step 5.0–5.2 µs. Total
+  ≈ 9.8 µs: within the 10 µs budget, with little margin. The step is ≈ 200 instructions (6 float divisions, the
+  16-sample mean with a modulo); warm (called twice in a row) 4.4 µs, so it is not the cache.
+- **Measuring it:** the real step's wall minimum is ≈ 27 µs: the ADC read ends next to the PWM interrupt, so the
+  step right after it always holds one. `irq_lock()` does not help: the ADC interrupt is zero-latency. `demo touch
+  cost` runs the step on a copy of the state for 200 loop steps and takes the minimum; in the speed and position
+  applications (ISR 20.5 µs) the ≈ 7 µs gap fits it every time, in the others (21.5 µs) only sometimes, and the
+  command says so when no step was clean.
+
 ## Follow-up: HF angle correction and detent feedforward (P4.4, 2026-12-05)
 
 Goal: take out of the estimate what is repeatable (HF axis error) and then as much of the detent as the

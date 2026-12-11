@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
   `demo touch` (state), `demo touch log <s>` (1 ms recording, `scripts/touch_log.py`), `demo touch <permille>`
   (simulated touch without the front end, native_sim). Principle in `docs/THEORY.md` (diagram
   `docs/img/housing-touch.svg`), bring-up in `docs/BRINGUP.md` stage 17; the printable guide shows the double tap in a picture.
+  On the nucleo, `ps timing`; `demo touch` shows the cost of the ADC read and of the detector step separately,
+  `demo touch cost` the detector step without the PWM interrupt.
 
 - Docs: the README is a short signpost; its physics and control sections moved to `docs/THEORY.md`, the
   integration guide to `docs/INTEGRATION.md`. New: `docs/API.md` (map of the API, contexts, devicetree, Kconfig,

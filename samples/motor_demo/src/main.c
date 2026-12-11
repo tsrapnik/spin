@@ -19,6 +19,7 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/util.h>
 #include <pmsm/motor.h>
+#include <pmsm/power_stage.h>
 #include <pmsm/motors/fit1036.h>
 
 #include "demos.h"
@@ -31,7 +32,7 @@
 /* The pot is the first aux-adc-channels input of the STM32 power stage. */
 #define HAS_POT_ADC                                                                                \
 	(IS_ENABLED(CONFIG_PMSM_POWER_STAGE_STM32) && DT_NODE_HAS_PROP(PS_NODE, aux_adc_channels))
-#if HAS_POT_ADC
+#if HAS_POT_ADC || defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
 #include <pmsm/power_stage_stm32.h>
 #endif
 
@@ -153,8 +154,37 @@ static struct touch tc;
 static atomic_t touch_drop;
 static atomic_t touch_events;
 static float touch_iq; /* Smoothed i_q for the detector, A. */
-/* Cost of the touch read and detector step, hardware cycles: last and largest. */
-static uint32_t touch_cyc, touch_cyc_max, touch_cyc_min = UINT32_MAX;
+/*
+ * Cost of the touch read (ADC) and of the detector step, hardware cycles:
+ * last, smallest and largest of each. Wall time: the PWM interrupt runs in
+ * between, so the minimum is the cost of a step it did not interrupt.
+ */
+struct cyc_stat {
+	uint32_t last, min, max;
+};
+static struct cyc_stat touch_read_cyc = {.min = UINT32_MAX};
+static struct cyc_stat touch_step_cyc = {.min = UINT32_MAX};
+/* Set by "demo touch": the loop starts new statistics (single writer). */
+static atomic_t touch_cyc_reset;
+/*
+ * "demo touch cost": for this many loop steps the detector step runs once more
+ * on a copy of its state, always gated on, with interrupts locked (≈ 5 us).
+ * The PWM interrupt is zero-latency and still runs: a minimum well under its
+ * run time (≈ 21 us) is the cost of an uninterrupted step. That needs a gap
+ * between two interrupts longer than the step: in the speed and position
+ * applications (ISR ≈ 20.5 us), not in the others (≈ 21.5 us).
+ */
+#define TOUCH_COST_CLEAN_NS 15000U
+#define TOUCH_COST_STEPS    200
+static atomic_t touch_cost_left;
+static struct cyc_stat touch_cost_cyc;
+
+static void cyc_note(struct cyc_stat *c, uint32_t v)
+{
+	c->last = v;
+	c->min = MIN(c->min, v);
+	c->max = MAX(c->max, v);
+}
 
 /*
  * Knock recording ("demo log"): per LOG_MS the loop stores min / mean / max
@@ -610,15 +640,32 @@ int main(void)
 		uint32_t c0 = k_cycle_get_32();
 		bool gate = st.state != FOC_STATE_STOP && st.state != FOC_STATE_FAULT;
 		float tr = touch_read(st.vbus);
+		uint32_t c1 = k_cycle_get_32();
 
 		/* |i_q| over about 10 ms: above TOUCH_I_MAX_A a hand forces the rotor. */
 		touch_iq += fminf(dt / 0.01f, 1.0f) * (st.i.q - touch_iq);
 
+		if (atomic_get(&touch_cost_left) > 0) {
+			struct touch cp = tc;
+			unsigned int key = irq_lock();
+			uint32_t b0 = k_cycle_get_32();
+
+			(void)touch_step(&cp, tr * TOUCH_VREF_V, st.vbus, touch_iq, true, dt);
+			uint32_t b = k_cycle_get_32() - b0;
+
+			irq_unlock(key);
+			cyc_note(&touch_cost_cyc, b);
+			atomic_dec(&touch_cost_left);
+		}
+
 		bool tap = touch_step(&tc, tr * TOUCH_VREF_V, st.vbus, touch_iq, gate, dt);
 
-		touch_cyc = k_cycle_get_32() - c0;
-		touch_cyc_max = MAX(touch_cyc_max, touch_cyc);
-		touch_cyc_min = MIN(touch_cyc_min, touch_cyc);
+		if (atomic_cas(&touch_cyc_reset, 1, 0)) {
+			touch_read_cyc = (struct cyc_stat){.min = UINT32_MAX};
+			touch_step_cyc = (struct cyc_stat){.min = UINT32_MAX};
+		}
+		cyc_note(&touch_read_cyc, c1 - c0);
+		cyc_note(&touch_step_cyc, k_cycle_get_32() - c1);
 		log_step((uint32_t)now, &st, app, tap);
 		tlog_step((uint32_t)now, &st, app,
 			  (uint16_t)CLAMP(lrintf(tr * ADC_COUNTS), 0, (long)ADC_COUNTS - 1), gate,
@@ -963,6 +1010,27 @@ static int cmd_touch(const struct shell *sh, size_t argc, char **argv)
 		ret = parse(sh, argv[2], 1, 600, &v);
 		return (ret == 0) ? touch_log(sh, v) : ret;
 	}
+	if (argc == 2 && strcmp(argv[1], "cost") == 0) {
+		touch_cost_cyc = (struct cyc_stat){.min = UINT32_MAX};
+		atomic_set(&touch_cost_left, TOUCH_COST_STEPS);
+		for (int k = 0; k < 100 && atomic_get(&touch_cost_left) > 0; k++) {
+			k_msleep(20);
+		}
+		if (atomic_get(&touch_cost_left) > 0) {
+			atomic_set(&touch_cost_left, 0);
+			shell_error(sh, "the loop did not run");
+			return -EIO;
+		}
+		unsigned int min_ns = (unsigned int)k_cyc_to_ns_floor64(touch_cost_cyc.min);
+
+		shell_print(sh, "detector step over %d steps: min %u ns, max %u (%s)",
+			    TOUCH_COST_STEPS, min_ns,
+			    (unsigned int)k_cyc_to_ns_floor64(touch_cost_cyc.max),
+			    (min_ns < TOUCH_COST_CLEAN_NS) ? "min = uninterrupted"
+							   : "every step held a PWM interrupt: "
+							     "measure in app 1 or 2");
+		return 0;
+	}
 	if (argc == 2 && !HAS_TOUCH_ADC) {
 		ret = parse(sh, argv[1], 0, 1000, &v);
 		if (ret == 0) {
@@ -971,7 +1039,7 @@ static int cmd_touch(const struct shell *sh, size_t argc, char **argv)
 		return ret;
 	}
 	if (argc != 1) {
-		shell_error(sh, "usage: demo touch [log <s>%s]",
+		shell_error(sh, "usage: demo touch [log <s> | cost%s]",
 			    HAS_TOUCH_ADC ? "" : " | <permille>");
 		return -EINVAL;
 	}
@@ -979,12 +1047,18 @@ static int cmd_touch(const struct shell *sh, size_t argc, char **argv)
 		    HAS_TOUCH_ADC ? "front end" : "simulated", (int)lrintf(tc.r * 1e4f),
 		    (int)lrintf(tc.base * 1e4f), tc.touched ? "touched" : "released",
 		    (int)atomic_get(&touch_events));
-	/* Wall time: the PWM interrupt runs in between. */
-	shell_print(sh, "read and detector step %u ns, min %u, max %u, loop step %u us",
-		    (unsigned int)k_cyc_to_ns_floor64(touch_cyc),
-		    (unsigned int)k_cyc_to_ns_floor64(touch_cyc_min),
-		    (unsigned int)k_cyc_to_ns_floor64(touch_cyc_max),
-		    (unsigned int)lrintf(tc.dt * 1e6f));
+	/* Wall time since the last call; the PWM interrupt runs in between: min = uninterrupted. */
+	static const char *const what[] = {"read", "detector"};
+	struct cyc_stat *const cs[] = {&touch_read_cyc, &touch_step_cyc};
+
+	for (size_t k = 0; k < ARRAY_SIZE(cs); k++) {
+		shell_print(sh, "%-8s %u ns, min %u, max %u", what[k],
+			    (unsigned int)k_cyc_to_ns_floor64(cs[k]->last),
+			    (unsigned int)k_cyc_to_ns_floor64(cs[k]->min),
+			    (unsigned int)k_cyc_to_ns_floor64(cs[k]->max));
+	}
+	atomic_set(&touch_cyc_reset, 1);
+	shell_print(sh, "loop step %u us", (unsigned int)lrintf(tc.dt * 1e6f));
 	return 0;
 }
 
@@ -1005,8 +1079,50 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	SHELL_CMD_ARG(pot, NULL, "[<0..1000> | off] Show the pot, or set it (permille)", cmd_pot, 1,
 		      1),
 	SHELL_CMD_ARG(touch, NULL,
-		      "[log <s> | <0..1000>] Housing touch: state, record it every 1 ms, or "
-		      "(no front end) lower the simulated ratio by permille",
+		      "[log <s> | cost | <0..1000>] Housing touch: state, record it every 1 ms, "
+		      "detector cost, or (no front end) lower the simulated ratio by permille",
 		      cmd_touch, 1, 2),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(demo, &demo_cmds, "Motor demos", NULL);
+
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+static unsigned int ns(float s)
+{
+	return (unsigned int)(s * 1e9f + 0.5f);
+}
+
+/* ps timing: ADC interrupt timing since the previous call (as in motor_basic). */
+static int cmd_ps_timing(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	const struct device *ps = DEVICE_DT_GET(PS_NODE);
+	const struct power_stage_info *info = power_stage_get_info(ps);
+	struct power_stage_stm32_timing t;
+	int ret = power_stage_stm32_timing(ps, &t, true);
+
+	if (ret != 0) {
+		shell_error(sh, "no timing (%d)", ret);
+		return ret;
+	}
+	shell_print(sh,
+		    "%u interrupts since the last call, times in ns after the counter peak:", t.n);
+	shell_print(sh, "  entry   %u..%u", ns(t.entry_min), ns(t.entry_max));
+	shell_print(sh, "  run     mean %u, max %u (%u %% of the period)", ns(t.run_mean),
+		    ns(t.run_max), (unsigned int)(t.run_max / info->ts * 100.0f + 0.5f));
+	shell_print(sh, "  end     max %u (%u %% of the period)", ns(t.end_max),
+		    (unsigned int)(t.end_max / info->ts * 100.0f + 0.5f));
+	shell_print(sh, "  late    %u (ended after the next peak; must be 0)", t.late);
+	if (t.late != 0U) {
+		shell_warn(sh, "ADC interrupt overran the period %u times", t.late);
+	}
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(ps_cmds,
+			       SHELL_CMD(timing, NULL, "ADC interrupt timing since the last call",
+					 cmd_ps_timing),
+			       SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(ps, &ps_cmds, "Power stage", NULL);
+#endif

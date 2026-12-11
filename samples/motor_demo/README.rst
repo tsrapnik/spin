@@ -84,7 +84,10 @@ Shell commands (the same on hardware and in the simulation):
    uart:~$ demo pot 750       # override the pot (permille); "demo pot off" ends it
    uart:~$ demo show          # running application, last command, observer state
    uart:~$ demo log 10        # i_q and speed every 10 ms for 10 s (diagnostics, CSV)
-   uart:~$ demo touch         # housing touch: ratio, baseline, state, step time
+   uart:~$ demo touch         # housing touch: ratio, baseline, state; cost of the ADC read and
+                              # the detector since the last call (min = no PWM interrupt inside)
+   uart:~$ demo touch cost    # nucleo: cost of one detector step without the PWM interrupt
+   uart:~$ ps timing          # nucleo: ADC interrupt timing since the last call
    uart:~$ demo touch log 10  # the touch input every 1 ms for 10 s (scripts/touch_log.py)
    uart:~$ demo touch 100     # no front end (simulation): lower the ratio by 100 permille
 

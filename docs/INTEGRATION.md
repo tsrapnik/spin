@@ -93,7 +93,7 @@ out of order.
 | `CONFIG_SHELL` | `motor` shell commands (start, stop, speed, pos, status, filter, observer, gains, align, trace; [API.md](API.md#shell-config_pmsm_motor_shell-default-y-with-config_shell)) |
 | `CONFIG_PMSM_MOTOR_EXCITE` | Sounds/vibration with the motor stopped, `motor_excite_start()` |
 | `CONFIG_PMSM_MOTOR_TRACE` | Per-cycle trace buffer, `motor trace <n>` ([scripts/motor_trace.py](../scripts/motor_trace.py)) |
-| `CONFIG_PMSM_POWER_STAGE_STM32_TIMING` | Interrupt timing, `power_stage_stm32_timing()` (shell `ps timing` in motor_basic) |
+| `CONFIG_PMSM_POWER_STAGE_STM32_TIMING` | Interrupt timing, `power_stage_stm32_timing()` (shell `ps timing` in motor_basic and motor_demo) |
 | `CONFIG_PMSM_MOTOR_PERIOD_US` | Speed-loop period (whole kernel ticks) |
 | `CONFIG_PMSM_RAM_TEXT` | Per-cycle code in SRAM (default y with the STM32 power stage; ≈ 9 KiB SRAM) |
 
