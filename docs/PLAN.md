@@ -1,157 +1,128 @@
-# Split-rate cycle — plan (v7)
+# Winding resistance and temperature — plan (v5)
 
-**Done 2026-12-24** (rates changed by the user: fixed 36 / 18 / 18 kHz at `-O2` in place of 40 / 20 / 20; no
-bridge temperature numbers, judged OK by the user). Goal, results, decisions and the not-chosen list are in
-[DESIGN.md](DESIGN.md), "v7"; this file stays as the record until the next plan replaces it.
+Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked/needs decision.
 
-Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` skipped (user) · `[!]` blocked/needs decision.
-
-Living documents: this plan (current phase), [DESIGN.md](DESIGN.md) (binding decisions of v1–v4 and v6, module
-layout, power-stage contract), [LOG.md](LOG.md) (engineering log: append findings after every step, section v7),
+Living documents: this plan (current phase), [DESIGN.md](DESIGN.md) (binding decisions of v1–v4, v6 and v7, module layout,
+power-stage contract), [LOG.md](LOG.md) (engineering log: append findings after every step, section v5),
 [FEATURES.md](FEATURES.md) (backlog), [HARDWARE.md](HARDWARE.md), [BRINGUP.md](BRINGUP.md). Anything not needed
-for the v7 goal goes to FEATURES.md. When v7 is done, its decisions move into DESIGN.md and this file is
+for the v5 goal goes to FEATURES.md. When v5 is done, its decisions move into DESIGN.md and this file is
 replaced by the next plan.
 
-Agreed with the user 2026-12-16 (branch `v7-split-rate`, from `fixed-point` after v6). The v6 plan is closed; its
-goal, results and decisions are in DESIGN.md ("v6 goal", "Decisions (v6)"). v5 (winding resistance) still runs on
-its own branch; whichever merges later rebases its PLAN.md/LOG.md.
+Reviewed with the user 2026-12-11. v4 (housing touch) is done (DESIGN.md, "v4"). Rebased on main after v6 (fixed-point core) and v7 (split-rate cycle), 2026-12-24.
 
-## Why
+## Goal (v5 done =)
 
-The fixed build runs at 20 kHz PWM because its ISR (35.8 µs, LOG.md "F9.1 Running-state") does not fit the 27.8 µs
-of 36 kHz. HF injection at f_PWM / 2 = 10 kHz is audible. The float build runs at 36 kHz PWM with injection at
-18 kHz. A cheaper MCU must be able to inject at an inaudible frequency without running the whole controller at
-that rate.
+The drive knows its **phase resistance while it runs**, and from it the **average winding temperature**:
 
-## Goal (v7 done =)
+1. R̂ is estimated whenever the operating point carries information (current flowing), in every state the demo uses:
+   holding under load, slow moves under HFI, spinning on the back-EMF observer. No stop, no dedicated test cycle.
+2. Between estimates a thermal model carries T̂_w. When no estimate is possible, little current flows, so little
+   copper loss: exactly where the model is most accurate.
+3. `motor_status` reports R̂, T̂_w (and ψ̂ as a by-product); an optional over-temperature limit derates the current.
+4. R̂ feeds the observer and the current PI **only if** W2.2 shows a measurable gain (see "Sensorless benefit").
 
-**PWM and HF injection at a high rate; the controller at half that rate**, in both builds, chosen by the
-devicetree:
+Background: FEATURES.md, "Winding temperature from resistance", "Thermal state estimator", and the identification
+item ("R not from the HF signal").
 
-1. A **fast path**, run every PWM period in the ADC ISR: faults/break, take the current sample, write the next
-   duty set (A = v + v_h or B = v − v_h along the injection axis). The PWM rate and the injection rate stay the
-   same as now (f_h = f_PWM / 2).
-2. A **slow path**, run every second period at **one priority below the ADC ISR**. The fast path can pre-empt it.
-   It does the rest of today's cycle: HFI split and demodulation over the sample pair, Clarke/Park, current PI,
-   observer, PLL, angle select, SVPWM of both duty sets.
-3. Reference config: fixed build on nucleo_c542rc at **40 kHz PWM / 20 kHz injection / 20 kHz control**, which
-   replaces today's 20 / 10 / 20. The float build may use the same split, e.g. 72 / 36 / 36.
-4. **Unsplit mode stays** (today's behaviour, the default). Its tests and its numbers stay unchanged.
+Acceptance (24 V, FIT1036 + IHM16M1; reference: soaked ambient during development, climate chamber at the end, see "Reference temperature"):
 
-Acceptance (nucleo_c542rc + IHM16M1 + FIT1036, 24 V):
-
-| Test | Target |
+| Test | Target (user, 2026-12-11) |
 |---|---|
-| Fit | Fixed build at 40 kHz: fast ISR + slow path within budget (2 × 25 µs), no slow-path overrun in 10 min of `motor_demo`; `ps timing` reports fast ISR, slow path and overruns |
-| Signal | HF current amplitude at 40 kHz ≈ 0.9 × the float build's at 36 kHz (Δi = v_h · T_PWM / L); `hfi sweep` or trace numbers in LOG.md |
-| Bench | Fixed build split: HFI start from standstill, speed 30 rpm up to `max-speed-rpm`, position hold, all five motor_demo applications |
-| Noise | Injection no longer audible at standstill (user judges, both builds) |
-| Losses | Bridge temperature after 10 min at standstill with HFI and at 1000 rpm, 20 kHz vs 40 kHz, in LOG.md |
-| Tests | Every existing scenario passes unchanged in unsplit mode; split scenarios for `tests/lib/foc*`, `tests/sim`, `tests/motor` on native_sim and native_sim/native/64 (ASan/UBSan) |
-| Docs | THEORY.md timing diagram, API.md, INTEGRATION.md (how to choose the rates), DESIGN.md power-stage contract |
+| R accuracy, soaked | At each chamber step (e.g. 10 / 25 / 40 / 55 °C; motor alone, then with the board): T̂_w from R̂ within ±4 K (≈ ±1.5 % R) of the soak temperature in the first seconds of a run, holding under load and at 100 / 300 rpm under load |
+| Temperature track | Self-heating run from a soaked start (load, ≥ +30 K) and cool-down: T̂_w follows R̂ within ±5 K between estimates; steady state consistent with the chamber-calibrated R(T) |
+| Coverage | An estimate at least every 2 s whenever \|i\| ≥ 0.3 A; T̂_w continuous |
+| Cost to the drive | No added excitation in the default configuration: no extra loss, no new tone, position-hold error unchanged (v3 numbers) |
+| Sensorless benefit | Measured, not promised: hot motor (+40 K), R̂ on vs. fixed R, in the cases listed under "Sensorless benefit" |
+| Budget | ISR unchanged (`ps timing` within noise, < 80 %); estimator and thermal model in the 1 ms thread |
+| Sim | ztests on native_sim and native_sim/native/64 (ASan/UBSan): plant with R(T), dead time, bridge; R̂ converges; non-finite policy |
 
-## Design sketch (N = 2 shown)
+## Physics (numbers for this motor)
 
-```
-PWM period   k (even)                      k+1 (odd)
-ADC ISR      sample i[k], write B          sample i[k+1], write A, pend slow
-slow (N+1)                                 HFI(i[k], i[k+1]), PI, observer, PLL,
-                                           SVPWM → publish duty pair A/B
-```
-
-- **Slow-path trigger:** Zephyr has no generic software interrupt. The driver uses a spare NVIC vector
-  (`IRQ_CONNECT`, pended with `NVIC_SetPendingIRQ()`), with priority = ADC ISR priority + 1. That works on
-  Cortex-M0+ and M33. The vector comes from the power stage's devicetree node (S0.2).
-- **Handoff:** double buffer in both directions with a sequence counter. The fast path never reads a half-written
-  duty pair, and the slow path never reads a half-written sample pair. No locks in the fast path.
-- **Overrun:** if the slow path has not published by the next odd period, the fast path keeps alternating the
-  old A/B pair, so injection and sampling go on. It counts the overrun. Several overruns in a row raise a fault
-  (threshold in S0).
-- **Latency:** the controller output applies one PWM period later than in unsplit mode. The duty history
-  (`foc_duty_hist`) and the observer's voltage reconstruction use the **fundamental duty** (without ±v_h), one
-  entry per controller step. Check the PI and delay compensation in the sim.
-- **Time bases:** the controller, observer, PLL and gain derivation use T_c = N · T_PWM. HFI demodulation uses
-  T_PWM. `power_stage_info` keeps `ts_ns` = T_PWM, and the core gets T_c explicitly.
-- **Fault path:** BRK and the fault checks that read the sample stay in the fast path. Their latency is
-  unchanged.
-- **FPU (float build):** the slow path is pre-empted by an ISR that may use the FPU. Lazy stacking covers this,
-  and `FPU_SHARING` is already selected. Measure the cost.
-- **Low-side shunts:** sampling stays at the counter peak, once per period. Updating twice per period with 20 kHz
-  PWM was not chosen (see below).
+R_total = 2.53 Ω per phase = 1.93 Ω winding + ≈ 0.6 Ω bridge (STSPIN830 R_DS(on) + 0.33 Ω shunt; LOG.md, M5.2 dead
+time). Copper: +0.393 %/K, so 1 K = 0.30 % of R_total ≈ 7.6 mΩ. Dead-time error ≈ 40 mV per loaded leg at 20 kHz
+(M5.2), sign-dependent, larger at 36 kHz; against R·i = 1.27 V at 0.5 A that alone is 3 % ≈ 10 K. Current LSB
+≈ 1.6 mA. Copper loss P = 1.5·R·|i|² (amplitude-invariant): 0.15 W at 0.2 A, 0.95 W at 0.5 A, 3.8 W at 1 A.
 
 ## Decisions
 
-The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row here replaces one.
+The v1–v4, v6 and v7 decisions in [DESIGN.md](DESIGN.md) stay binding.
 
 | Topic | Decision |
 |---|---|
-| Split (user, 2026-12-16) | Heavy calculation at one interrupt priority below the ADC ISR, pre-emptible by it; not inside the ADC ISR (would need heavy < 25 µs, no gain for low-end MCUs) |
-| HF signal (user, 2026-12-16) | Δi halves from 20 to 40 kHz in the fixed build, but stays at ≈ 0.9 × the float build at 36 kHz, which works: v_h unchanged at first |
-| Divider (user, 2026-12-16) | General N ≥ 1, one controller step every N PWM periods; N = 1 is today's unsplit cycle. DT property on the power stage, `control-divider` (default 1), carried in `power_stage_info`; compile-time constant for the scales (`BUILD_ASSERT`s at T_c = N · T_PWM). Injection stays at f_PWM / 2 for every N. The slow path demodulates all N consecutive-sample differences of its window (the sample before the window is kept), so N need not be even |
-| Slow-path vector (Claude, 2026-12-17) | STM32: `interrupts` on the power-stage node, pended with `NVIC_SetPendingIRQ()`; on the C542 TIM1_CC (39): the power stage owns TIM1 and enables no compare interrupt. Priority from the node, checked below the ADC's without ZLI; with the zero-latency ADC interrupt priority 0 (highest kernel level) |
-| Overrun (Claude, 2026-12-17) | A pair is taken only at a window's end (deterministic: duty sets never mix within a window). A window whose pair does not answer the previous one is late: the old pair goes on (A, B). `FOC_LATE_MAX` = 3 late windows in a row while on → `FOC_FAULT_LATE`, outputs off |
-| Delay and duty history (Claude, 2026-12-17) | No A/B mean in `foc_duty_hist`: each sample carries a tag (pair, set, on) of the write that drove its period, the slow path keeps the last `FOC_PAIR_HIST` = 4 pairs (duties, injection, axis) and rebuilds the window's applied voltage and HF signs from them. Angle advance (1.5 N + delay) T_PWM |
-| Build switch (Claude, 2026-12-17) | `CONFIG_PMSM_FOC_SPLIT` (default n; a `BUILD_ASSERT` asks for it with `control-divider` > 1): with `CONFIG_PMSM_RAM_TEXT` the relocated split code took ≈ 4 KiB SRAM even unused, and the fixed motor_basic on the C542 was at 98 % RAM |
-| Excitation (Claude, 2026-12-17) | `motor_excite_*` keeps its own current loop every PWM period in the fast interrupt (gains from T_PWM) |
-| Where the split lives (user left it to Claude, 2026-12-16) | **Numerics in the cores, trigger in the power stage.** Both cores get `foc_cycle_fast()` (sample capture, fault checks, next duty of the A/B pair) and `foc_cycle_slow()` (the rest); `foc_cycle_step()` stays for N = 1. The power-stage class gets a second, deferred callback at one priority below the per-cycle one, pended by `power_stage_pend_deferred()` from the per-cycle callback; the MCU-specific part (NVIC vector, priority) stays in the driver. `motor_*.c` wires both and pends every N periods. Why: the A/B pair, HFI and fault checks are core logic and testable on the host without Zephyr; only the interrupt mechanism is per MCU, which is the power stage's job |
-| Window callback replaces the deferred interrupt (user, 2026-12-22) | **As if the controller ran at f_PWM / N.** In periods 1..N−1 the driver only stores the raw ADC values and writes the next set of the pair it holds (no conversion, no checks; the hardware break is the instant over-current backup). At the window's end one callback (`power_stage_register_win_cb()`, highest priority, above every kernel interrupt) runs `foc_cycle_win()`: one step on the N samples, checks on the last one, the pair to the driver (`power_stage_set_pair()`, taken at the next window's end). The step may run past the next peak; that period's interrupt starts late (`ps timing` `late2`/`lost` must stay 0). All other interrupts (UART…) run below the motor. Why: no fast path, tags or second callback per period: the split costs one 2 µs interrupt per extra period. `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` keeps the deferred scheme for comparison |
-| Fixed-point-only MCUs run N = 2, fast math by default (user, 2026-12-23) | **A fixed-point-only MCU must be able to run 40 kHz PWM / 20 kHz HFI (N = 2), with the duty pair updated at 20 kHz, at a cost near the unsplit 20 kHz cycle; a little accuracy may be given for it.** `CONFIG_PMSM_FOC_FIXED_FAST` defaults to y (24-bit products, DSP saturation; n keeps the exact 28-bit products, tested in the `*.exact` scenarios). The symmetric range (no `INT32_MIN`) stays: the core negates raw values. Why: 20 kHz is an audible tone; the fast arithmetic gives 6–7 % (LOG.md, S4 Fast fixed-point arithmetic) |
+| Role of the HF injection (Q1, 2026-12-11) | **Not the R sensor.** In a half period (27.8 µs at 36 kHz) Δi = (V_h − R·ī)·T/L: R enters as a T/τ ≈ 0.1–0.15 curvature of the triangle, while 1 K is a 0.3 % change of R, so ≈ 0.04 % of the HF signal. ωL_d ≈ 53 Ω against 2.5 Ω. The in-phase HF component is not the copper DC resistance: eddy currents in the magnets and the rotor ring already show at 10 kHz (LOG.md, Z1.2), and the dead time eats V_h whenever the ripple crosses zero. **Its real role:** an angle that does not depend on R, so the fundamental voltage balance can be solved for R at standstill and low speed |
+| Estimator principle (Q2, 2026-12-11) | **Passive regression on the fundamental voltage balance**, low-passed (≤ 10 Hz, steady state only), in the estimated dq frame: v̄_d = R·ī_d − ωL_q·ī_q + u_dt,d; v̄_q = R·ī_q + ωL_d·ī_d + ωψ + u_dt,q (u_dt: dead-time/bridge drop after compensation). Under HFI (w = 1, angle independent of R): both axes, R = projection of (v̄ − jωLī − jωψ − u_dt) on ī. On the EMF observer (PLL forces ê_d = 0): only the q equation, ê_q = ωψ + ΔR·i_q; R and ψ by recursive least squares over the (ω, i_q) points the application visits, with forgetting and a covariance/excitation gate; frozen when the gate is closed. ψ̂ (magnet temperature) comes free. **No injected excitation by default**; a one-sign i_d excitation stays an option only if W4.3 shows gaps in coverage |
+| Sensorless benefit (Q3, 2026-12-11) | Expected to be **modest** on this motor; the main payoff is temperature. With i_d = 0 on the EMF observer ΔR·i_q lies along q with ωψ: no steady-state angle error, only a speed error ΔR·i_q/ψ. Cases where R does matter, to be quantified in W2.2 before wiring R̂ into the control: (1) the HFI schedule uses min(\|ω̂_f\|, \|ê\|/ψ): a hot motor holding 1 A (ΔR ≈ 0.3 Ω at +40 K) shows \|ê\| ≈ 0.3 V, i.e. ≈ 31 rad/s el (≈ 27 rpm mech) of false speed, which can push the blend towards an absent EMF; (2) any i_d ≠ 0 (POLARITY, a future −i_d) turns ΔR·i_d into an EMF angle error; (3) the I/f handover of non-HFI motors (ΔR·i_d reads as EMF, THEORY.md); (4) the observer's current prediction and the current-PI Ki: negligible |
+| Dead-time / bridge voltage error (user, 2026-12-11: part of v5) | Required: without it the targets are out of reach (3 % at 0.5 A). Per-leg compensation from the leg current (smooth around zero, width set by the HF ripple, which makes the dead time look like extra resistance at small currents), characteristic measured in W1.2; this also fixes the observer's 5th/7th error (LOG.md). Phase voltages through the IHM16M1 BEMF dividers (PC0/PC3/PC5) stay a backup: the injected sequence is full and the dividers are meant for 6-step |
+| Bridge share (user, 2026-12-11) | ≈ 24 % of R is bridge, with its own tempco (R_DS(on) +0.4…0.7 %/K, shunt ≈ 0). R_br(T_pcb) from the IHM16M1 PCB NTC (PC4, ADC1_IN2, needs the `in2` pin remap; shared with user-USB VBUS detection: check), characteristic from W1.2 |
+| Calibration | One point per unit: R_0 at T_0 = ambient after a long rest (power-up with T_pcb ≈ ambient), α_Cu = 0.393 %/K fixed and checked once in the chamber (W1C.1). Factory 4-wire value in DT as the alternative |
+| Temperature output | Thermal model C·dT/dt = P − (T − T_amb)/R_th (P from R̂·\|i\|², plus speed-dependent iron/friction loss), updated by R̂ through a scalar Kalman filter; T_amb as a slow random walk. One node first; a second (stator iron / housing) only if W1.3 needs it. Motor thread |
+| Use of R̂ in the control | Only after W2.2 shows a gain: observer (a, b recomputed in the thread, swapped atomically) and current-PI Ki; rate-limited, clamped to [0.7, 1.6]·R_DT, never from a non-finite or ungated estimate. Check the R̂ → observer → angle → R̂ loop in the sim |
+| Where the code lives | Plain C in `lib/foc` (compensation, estimator, thermal model; no Zephyr), wired in `subsys/motor` (status, DT, shell `motor temp`); plant gets R(T) with a thermal node, dead time per leg and a separate bridge resistance |
+| Reference temperature (user, 2026-12-11) | **Soaked ambient, then a climate chamber.** No sensor inside the motor and the FIT1036 is not opened (outrunner: the magnets pull the bell onto the stator; very thin enamel wire; bearings may be glued; the AS5600 magnet would need re-centring and `enc map` again). Development: every test starts with the motor off long enough to sit at room temperature (thermometer next to/taped on the housing), so T_w = T_amb at the start. Acceptance: climate chamber, soak → test → raise the temperature → repeat. Rules: (1) **self-heating** starts with the first current (rough guess: 1–4 K in 30 s at 0.5 A): score R̂ over the first seconds of each run, keep runs short (≤ 0.5 A, ≤ 30 s), log the time; (2) motor alone in the chamber first (R_0, α of the copper, no bridge tempco), then with the board inside (NTC bridge model, dead-time drift), board ≤ 60 °C, no condensation; (3) soak 1–2 h per step, or until two short runs 10 min apart agree; probe on the housing, not only the chamber air; (4) once R̂ is validated at uniform temperatures it is the reference for self-heating runs (thermal model C, R_th, behaviour between estimates). Bonus: ψ̂ against chamber temperature → magnet tempco |
+| IP | **Check before designing** (as in v4): online stator-resistance / winding-temperature estimation of PMSMs (d-axis DC/AC injection, MRAS/RLS/EKF on the voltage equation, R_DS(on) compensation with a board NTC) is a crowded field (automotive, compressors). Record claims and rules in an IP table here |
 
 ## Not chosen (recorded so they are not re-evaluated from scratch)
 
-- **20 kHz PWM with duty update and sampling at peak and valley** (asymmetric PWM, injection at 20 kHz without
-  more switching): with low-side shunts the high sides conduct at the valley, so there is no current to sample.
-- **Heavy part inside the ADC ISR on every second period:** it must then finish within one PWM period (25 µs at
-  40 kHz), which is the very limit this plan removes.
+- **R from the HF injection response**: see the decision row (Q1). The HF response stays the inductance/angle sensor.
+- **Constant or periodic i_d excitation by default**: costs loss and shifts the HF saliency axis and polarity margin
+  (L_d depends on i_d, LOG.md, Z1.2); the passive estimator covers the loaded states, the thermal model the rest.
+  Option, not default.
+- **Opening the motor for an embedded sensor**: see "Reference temperature".
+- **Stop, disconnect, 4-wire with an external supply**: manual, breaks the run, and the motor cools while you
+  rewire (user, 2026-12-11).
+- **In-place reference** (Kelvin sense leads on the phase pads, RC-filtered DMM on V_ab while holding): works without
+  stopping, but needs leads on the motor and only covers standstill. Replaced by soak + climate chamber (user,
+  2026-12-11); keep it in mind if the chamber results need a dynamic cross-check.
 
 ## Milestones
 
-### S0 Plan and design
-- [x] S0.1 This plan (user, 2026-12-16); LOG.md section v7
-- [x] S0.2 Decided (user, 2026-12-16): general N by DT, numerics in the cores and trigger in the power stage
-  (Decisions). Vector TIM1_CC, overrun threshold 3 windows (Claude, 2026-12-17)
-- [-] S0.3 (skipped, user, 2026-12-24; covered by LOG.md "S4 Per-function benchmark, fixed core") Baseline: fixed build at 20 kHz, the fast and slow parts' cycle counts measured separately in today's
-  ISR; float build the same. Record in LOG.md
+### W0 Plan and IP
+- [x] W0.1 This plan, reviewed with the user 2026-12-11: HF injection not the R sensor, passive estimator, R̂ into
+  the control only after W2.2, reference = soak + climate chamber, ±4 K, dead-time compensation and the PCB NTC in v5
+- [ ] W0.2 IP search; IP table and rules in this plan
 
-### S1 Power stage
-- [x] S1.1 Slow-path software IRQ in `power_stage_stm32.c` and `power_stage_sim.c` (sim: run the slow path after
-  the fast path of the odd period, deterministic)
-- [x] S1.2 `ps timing`: fast ISR, slow path, overruns; `power_stage_info` carries the divider (bench numbers: S4.1)
+### W1 Bench reference (no disassembly)
+- [ ] W1.1 Soaked-start procedure: room thermometer on the housing, minimum off time between runs (from W1.3), a
+  test script (`motor` shell) with short runs: hold under load, 100 / 300 rpm under load, ≤ 0.5 A, ≤ 30 s, logging
+  time, i, v, R̂, T_amb
+- [ ] W1.2 Bridge: R_DS(on) + shunt per leg against the PCB NTC (warm the board, not the motor); the dead-time
+  voltage per leg vs. current at 36 kHz with and without HF ripple (extends M5.2)
+- [ ] W1.3 Self-heating and cooling time constants from R̂ (after W3.2): how much a run warms the winding, how long
+  until it is back at ambient → run length and off time of W1.1
 
-### S2 Cores (float and fixed)
-- [x] S2.1 Fast path: duty-pair output, sample-pair capture, fault checks; shared tests
-- [x] S2.2 Slow path: HFI over the pair, controller at T_c, duty pair from SVPWM; duty history with the A/B mean
-  (done as tags + pair history, Decisions); shared tests in both modes
-- [x] S2.3 Gains and scales from T_c (fixed: `BUILD_ASSERT`s re-checked at the new rates)
+### W1C Climate chamber (acceptance, after W4.2)
+- [ ] W1C.1 Motor alone in the chamber, board outside: steps e.g. 10 / 25 / 40 / 55 °C, soak, W1.1 runs at each →
+  R_0, α, T̂_w error; ψ̂(T)
+- [ ] W1C.2 Board inside as well (≤ 60 °C): NTC bridge model and dead-time drift
+- [ ] W1C.3 Self-heating run with R̂ as the reference: thermal model C, R_th; T̂_w between estimates
 
-### S3 Motor glue and sim
-- [x] S3.1 `motor_float.c` / `motor_fixed.c` wire both paths; handoff buffers; overrun fault
-- [x] S3.2 `tests/sim`, `tests/motor`, `tests/lib/foc*` split scenarios on native_sim and native_sim/native/64; HFI
-  start, speed and position in the sim, against unsplit
+### W2 Sim
+- [ ] W2.1 Plant: R(T) with a thermal node (copper loss in), dead time per leg (sign of the leg current, with
+  ripple), bridge resistance separate from the winding
+- [ ] W2.2 Hot motor, cold R in the controller: the four cases of "Sensorless benefit" as the baseline; decide
+  whether R̂ goes into the control (W4.1)
 
-### S4 Bench
-- [x] S4.1 (bench) Fixed build at 40 / 20 / 20 kHz on nucleo_c542rc: timing, overruns, HF amplitude, acceptance "Bench".
-  Window callback (LOG.md, "S4 Window callback: store-only periods, one step per window"): fixed 40 / 20 kHz runs
-  (HFI hold, 150, 400 rpm), ≈ 43 µs per 50 µs window (87 %), `late2`/`lost` 0; unsplit fixed 20 kHz 32.5 µs. Split
-  HF angle bias: HF noise, tests fixed (LOG.md, "S4 Split angle bias: HF noise"). Dead `foc_cycle_fast/slow` out of
-  the window build (2026-12-24, LOG.md "S4 Fixed split at 36 / 18 kHz, -O2"). **Rates (user, 2026-12-24): fixed
-  36 / 18 / 18 kHz at `-O2`** (`nucleo_c542rc_fixed_split.overlay`): 37.7 µs per 55.6 µs window (68 %), `late2` /
-  `lost` 0, motor_basic and motor_demo run; UART drops (R-28) gone at 36 kHz; v_h kept 4.5 V (5.0 V = the cap
-  gives the unsplit angle noise) (LOG.md, "S4 Bench: fixed 36 / 18 kHz -O2, UART, HF amplitude, float 72 / 36").
-  Does not fit: slow step 5 350 cycles vs 3 581 unsplit, LATE at start (LOG.md, "S4 Bench"). Cheaper slow path
-  tried: best −9 % (`-O2`), no exact rewrite above −2 % (LOG.md, "S4 Cheaper fixed slow path: tried"). Divider 3
-  (40 / 20 / 13.3 kHz) fits at ≈ 80 %; 36 / 18 / 18 with `-O2` at ≈ 85 % (chosen).
-- [x] S4.2 (bench, user) Float build split (e.g. 72 / 36 / 36): timing, FPU stacking cost; noise and bridge temperature for both
-  Float 40 / 20 kHz done: deferred 28..30 µs, end ≤ 44 µs, over 0 when quiet; overruns while typing (UART at
-  priority 0). Window callback: end ≤ 34.5 µs. 72 / 36 does not fit (every window lost, LOG.md "S4 Bench: fixed
-  36 / 18 kHz ..."). Noise and bridge temperature OK (user, 2026-12-24)
-- [x] S4.3 (bench, user) Housing touch in the fixed split build (now 36 kHz; motor_demo `fixed.split.nucleo`):
-  works (user, 2026-12-24) (the pump output scales with f_PWM, LOG.md "F9.2 Double tap by
-  hand"): retest, may fix the v6 known issue
+### W3 Estimator (plain C, host-tested)
+- [ ] W3.1 Dead-time / bridge-drop compensation per leg
+- [ ] W3.2 R estimator under HFI (both axes) and on the EMF observer (RLS for R, ψ on the q equation); steady-state
+  and excitation gates, variance output
+- [ ] W3.3 Thermal model + scalar Kalman; T̂_w, T̂_amb
+- [ ] W3.4 `test_nonfinite.c` cases for every new API function
 
-### S5 Docs and close
-- [x] S5.1 Done (2026-12-24): THEORY.md "Split cycle" and `timing-split.svg` (`scripts/gen_split_svg.py`) on the
-  window callback, API.md contexts, REVIEW_GUIDE.md (step 5 and 8, R-29), FEATURES.md, INTEGRATION.md §9 (rates and
-  bench numbers), DESIGN.md (v7 goal, results, decisions, power-stage contract), CHANGELOG.md, README.md status.
-  Original item: THEORY.md (timing diagram), API.md, INTEGRATION.md (choosing the rates), DESIGN.md (power-stage
-  contract, v7 decisions), REVIEW_GUIDE.md, CHANGELOG.md, README.md status; lint clean
+### W4 Integration
+- [ ] W4.1 If W2.2 says so: feed R̂ to observer and current PI (rate-limited, clamped); loop stability in the sim
+- [ ] W4.2 `motor_status` R̂ / ψ̂ / T̂_w, DT (α, bridge model, thermal constants, limit), shell `motor temp`,
+  optional derating; motor_demo shows the temperature
+- [ ] W4.3 Acceptance (table above; chamber = W1C), `ps timing`, results in LOG.md
+
+### W5 Docs
+- [ ] W5.1 THEORY.md section (voltage balance, observability, dead time, thermal model, one diagram), API.md,
+  INTEGRATION.md (calibration for an own motor), HARDWARE.md (chamber setup, NTC), BRINGUP stage, FEATURES.md
+  cleanup, CHANGELOG; DESIGN.md gets the v5 decisions when done
+
+## Verification
+
+As in [DESIGN.md](DESIGN.md#verification) (twister on native_sim, native_sim/native/64 with ASan + UBSan,
+nucleo_c542rc builds; `scripts/lint.sh`), plus on target: the acceptance table above and the ISR budget. Note: this
+plan lives in the worktree `/workdir/spin-v5` (branch `v5-winding-resistance`); the west manifest points at
+`/workdir/spin`, so builds of this branch need `-DZEPHYR_EXTRA_MODULES=/workdir/spin-v5` or a switched manifest path.

@@ -3476,3 +3476,12 @@ the per-function benchmark (LOG.md, "S4 Per-function benchmark, fixed core") cov
   THEORY.md "Split cycle" (diagram regenerated) describe the window callback, the deferred scheme as the prototype.
   PLAN.md marked done and kept as the record. Open: bridge temperature numbers (judged OK by the user); the excitation
   at T_c (FEATURES.md); the split overlay as the default fixed nucleo overlay (FEATURES.md).
+
+## v5: winding resistance and temperature (2026-12-11)
+
+- 2026-12-11 (W0.1): Plan reviewed with the user (PLAN.md). The square-wave HF response is not used as the R
+  sensor: 1 K is ≈ 0.04 % of the HF signal, and the in-phase HF part includes eddy currents (Z1.2) and dead time. R
+  comes from the low-passed fundamental voltage balance, with the HFI angle (independent of R) at standstill and RLS
+  for R and ψ on the EMF observer. Reference: soaked ambient during development, climate chamber for acceptance.
+- 2026-12-11: AS5600 re-mounted and `enc map` at 1 A redone by the user (`samples/hfi_bench/src/enc_cal.h`): offset
+  29.186° → 32.409°, the second-harmonic cosine term 3.844° → −0.353°; all other terms ≤ 0.63°.
