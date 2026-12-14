@@ -59,7 +59,7 @@ The v1–v4 decisions in [DESIGN.md](DESIGN.md) stay binding.
 | Use of R̂ in the control | Only after W2.2 shows a gain: observer (a, b recomputed in the thread, swapped atomically) and current-PI Ki; rate-limited, clamped to [0.7, 1.6]·R_DT, never from a non-finite or ungated estimate. Check the R̂ → observer → angle → R̂ loop in the sim |
 | Where the code lives | Plain C in `lib/foc` (compensation, estimator, thermal model; no Zephyr), wired in `subsys/motor` (status, DT, shell `motor temp`); plant gets R(T) with a thermal node, dead time per leg and a separate bridge resistance |
 | Reference temperature (user, 2026-12-11) | **Soaked ambient, then a climate chamber.** No sensor inside the motor and the FIT1036 is not opened (outrunner: the magnets pull the bell onto the stator; very thin enamel wire; bearings may be glued; the AS5600 magnet would need re-centring and `enc map` again). Development: every test starts with the motor off long enough to sit at room temperature (thermometer next to/taped on the housing), so T_w = T_amb at the start. Acceptance: climate chamber, soak → test → raise the temperature → repeat. Rules: (1) **self-heating** starts with the first current (rough guess: 1–4 K in 30 s at 0.5 A): score R̂ over the first seconds of each run, keep runs short (≤ 0.5 A, ≤ 30 s), log the time; (2) motor alone in the chamber first (R_0, α of the copper, no bridge tempco), then with the board inside (NTC bridge model, dead-time drift), board ≤ 60 °C, no condensation; (3) soak 1–2 h per step, or until two short runs 10 min apart agree; probe on the housing, not only the chamber air; (4) once R̂ is validated at uniform temperatures it is the reference for self-heating runs (thermal model C, R_th, behaviour between estimates). Bonus: ψ̂ against chamber temperature → magnet tempco |
-| IP | **Check before designing** (as in v4): online stator-resistance / winding-temperature estimation of PMSMs (d-axis DC/AC injection, MRAS/RLS/EKF on the voltage equation, R_DS(on) compensation with a board NTC) is a crowded field (automotive, compressors). Record claims and rules in an IP table here |
+| IP | **Check before designing** (as in v4): online stator-resistance / winding-temperature estimation of PMSMs (d-axis DC/AC injection, MRAS/RLS/EKF on the voltage equation, R_DS(on) compensation with a board NTC) is a crowded field (automotive, compressors). Record claims and rules in an IP table here: done, see "IP / patents" |
 
 ## Not chosen (recorded so they are not re-evaluated from scratch)
 
@@ -74,12 +74,47 @@ The v1–v4 decisions in [DESIGN.md](DESIGN.md) stay binding.
   stopping, but needs leads on the motor and only covers standstill. Replaced by soak + climate chamber (user,
   2026-12-11); keep it in mind if the chamber results need a dynamic cross-check.
 
+## IP / patents (W0.2, 2026-12-11)
+
+Web searches (Google Patents, vendor and paper hits), not a full search and not legal advice; claims paraphrased
+from Google Patents pages by a fetch agent (for most, the claim section came from the page summary, not verbatim);
+dates and status are the page's own estimates. The v1–v4 rules ([DESIGN.md](DESIGN.md#ip--patents)) stay binding.
+
+Summary: the passive regression on the fundamental voltage balance with the sensorless angle, per-leg dead-time
+compensation from the leg current, and a one-node thermal model updated by the resistance-derived temperature are
+covered by expired prior art (Daikin, Denso, Square D below) and textbooks. The active patents found claim an
+**injection** (TI, GM, ABB, ebm-papst), an **encoder angle with joint L_d/L_q identification** (Zhejiang), a
+**dead-time compensation from the motor angle** (NSK), a **speed-gated thermal impedance to the coolant** (GM),
+or a **flux parameter from the winding temperature** (Konica Minolta). The rules below keep away from each.
+
+| Patent / prior art | Claims (essence) | Status | Rule for this project |
+|---|---|---|---|
+| US7265954B2 (Daikin, priority 2003) | Coil resistance from the duty difference and current difference at several duties, at a constant electrical angle; inverter transistor/diode drop compensated; temperature from R | Expired (fees) | Prior art for R from the voltage balance at standstill with bridge-drop compensation |
+| US5903128A (Denso, 1996) | Sensorless PMSM; phase-current direction at the dead-time centres → phase-voltage estimate; pulse vectors at low voltage command | Expired | Prior art for dead-time compensation from the current sign |
+| US7570074B2 (Square D, 2005) | Overload relay: online-adjusted hybrid thermal model of stator and rotor; Kalman filter with a resistance-derived temperature as the measurement; rotor resistance from terminal voltage and current | Expired (2026-08) | Prior art for thermal model + Kalman update from R̂ (W3.3) |
+| US7952318B2 (Eaton, 2007) | Soft-starter delays one switch to inject a DC component; R_s from DC voltage and current | Expired (fees) | Not our method |
+| US8519648B2 (GM, 2011) | Field weakening: d/q corrections from a phase-voltage error with rotor temperature, inverter drop and R loss | Lapsed (fees) | Not our method |
+| US9413282B2 (TI, priority 2013-10-03) | Every independent claim: **inject a current** in a time-varying frame through the FOC, measure i and v, dq, low-pass, estimate R_s; further independent claims also feed R_s to the speed estimator or the current-PI gains | Active to ~2034 | **No injected current for R by default** (passive: the operating current only). The optional one-sign i_d excitation (Q2 decision) is close to this claim: if W4.3 asks for it, FTO first and record it here before designing |
+| US8866428B2 = US20120306422A1 (GM, 2011-06-02) | **AC current injected into the d axis**, synchronised to the control frequency (d only, not q); DC current and applied voltage → R → temperature | Active to ~2031 | No AC d-axis injection for R. The HFI is the angle sensor, its response is not used for R (Q1) |
+| US7969112B2 (ABB, 2007) | Adaptive observer with signal injection; the injected error drives a speed correction term; R_s adapted while that term is non-zero | Active to ~2029 | Not our method: R̂ from the low-passed voltage balance, no adaptation from an injection error |
+| US11183959B2 (ebm-papst, 2019) | Induction machine: **HF voltage injected** by the i_d controller, Kalman filter with an HF model → HF resistance → winding temperature | Active to ~2040 | No R or temperature from the HF response (Q1, "Not chosen") |
+| US12395106B2 (Zhejiang Univ., 2020) | RLS on the αβ voltage equations with the **angle and speed from a sensor**, R_s, L_d, L_q and ψ_f jointly, under MTPA | Active to ~2041 | R̂ uses the sensorless angle only (the AS5600 stays bench-only); the RLS estimates R and ψ on the q equation, **no joint L_d/L_q identification** |
+| US11962258B2 (SKF, 2021) | Magnetic-bearing coil: adaptive filter / RLS (affine with bias) for coil resistance from terminal v and i, activation thresholds, last valid value held; T via Matthiessen's rule | Active to ~2042 | Different field (magnetic bearing coil, no rotor EMF). Our gate/freeze is generic; still: no affine bias term in the R regression (the dead-time comp is a separate, characterised model), and note it in the FTO |
+| US8487575B2 (GM, 2009) | **Above a speed threshold**, winding temperature from a thermal impedance to the **coolant** (measured coolant temperature) and copper + core loss; a second independent claim adds torque derating | Active to ~2031 | Thermal model runs at every speed, **no speed gate**, T_amb is estimated (random walk), no coolant temperature input; derating limits the current magnitude |
+| US11097772B2 (NSK, 2017) | Dead-time compensation **computed from the motor angle**, scaled by an inverter-voltage gain, a current-command gain and a temperature coefficient | Active to ~2038 | Dead-time compensation from the **measured leg current** (W3.1), never from the angle; the board NTC enters the bridge-resistance model, not an angle-derived compensation |
+| US9929686B2 (Konica Minolta, 2016) | Sensorless estimator's flux parameter corrected from the winding temperature and a **fixed winding-to-magnet temperature ratio** | Active to ~2037 | ψ̂ comes from the RLS (measured), **never derived from T̂_w**; if ψ̂ is ever fed to the observer, from the estimate itself |
+| US9724997B2 (Ford, 2012) | i_d raised with temperature at given speed, torque and bus voltage | Active to ~2034 | Derating lowers the current limit only; no temperature-dependent i_d |
+| Papers: d-axis −1 A injection (Energies 2018, 11(8):2033); RLS with VSI nonlinearity (IEEE 9889693); position-error compensation (IEEE 9709131) | Online R / temperature with injection or joint VSI identification | Literature | Prior art; nothing to avoid beyond the rules above |
+
+Not searched: CN/JP families in depth (sales outside the US/EU), ST/TI application notes. Search again if the
+estimator gains an injection, a joint VSI/R identification, or a speed-dependent thermal gate.
+
 ## Milestones
 
 ### W0 Plan and IP
 - [x] W0.1 This plan, reviewed with the user 2026-12-11: HF injection not the R sensor, passive estimator, R̂ into
   the control only after W2.2, reference = soak + climate chamber, ±4 K, dead-time compensation and the PCB NTC in v5
-- [ ] W0.2 IP search; IP table and rules in this plan
+- [x] W0.2 IP search; IP table and rules in this plan (2026-12-11, "IP / patents")
 
 ### W1 Bench reference (no disassembly)
 - [ ] W1.1 Soaked-start procedure: room thermometer on the housing, minimum off time between runs (from W1.3), a

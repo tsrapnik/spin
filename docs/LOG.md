@@ -2479,3 +2479,11 @@ detent; flick = 60 mNm for 150 ms to the next detent):
   for R and ψ on the EMF observer. Reference: soaked ambient during development, climate chamber for acceptance.
 - 2026-12-11: AS5600 re-mounted and `enc map` at 1 A redone by the user (`samples/hfi_bench/src/enc_cal.h`): offset
   29.186° → 32.409°, the second-harmonic cosine term 3.844° → −0.353°; all other terms ≤ 0.63°.
+- 2026-12-11 (W0.2): IP search (web, not an FTO; PLAN.md, "IP / patents"). Active claims found all need something
+  the plan does not do: a current or HF injection for R (TI US9413282, GM US8866428, ABB US7969112, ebm-papst
+  US11183959), an encoder angle with joint L_d/L_q RLS (US12395106), dead-time compensation from the motor angle
+  (NSK US11097772), a speed-gated coolant thermal impedance (GM US8487575), ψ from winding temperature (Konica
+  Minolta US9929686). Expired prior art covers the plan's core: R from the voltage balance with bridge-drop
+  compensation (Daikin US7265954), dead-time compensation from the current sign (Denso US5903128), thermal model
+  with a Kalman update from a resistance-derived temperature (Square D US7570074). Consequence: the optional
+  one-sign i_d excitation needs an FTO against TI US9413282 before it is designed.
