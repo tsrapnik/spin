@@ -601,6 +601,7 @@ Insights of the current phase ([PLAN.md](PLAN.md)) go here.
   raises it; a geometric saliency would be symmetric in ±i_d. Eddy currents in the magnets and the rotor ring at 10 kHz
   could add to it (they shield the d path differently); a second injection frequency (sign held for 2 periods, 5 kHz)
   would separate them.
+  Measured 2026-12-14: no sizable eddy saliency from 4 to 18 kHz (section v5, eddy saliency).
 
 #### Z2.1 plant
 
@@ -2487,3 +2488,34 @@ detent; flick = 60 mNm for 150 ms to the next detent):
   compensation (Daikin US7265954), dead-time compensation from the current sign (Denso US5903128), thermal model
   with a Kalman update from a resistance-derived temperature (Square D US7570074). Consequence: the optional
   one-sign i_d excitation needs an FTO against TI US9413282 before it is designed.
+
+#### Eddy saliency: HF sweep against the injection frequency
+
+- 2026-12-14 (bench, method): `samples/hfi_bench` built with `pwm-frequency-hz` 8000 / 12000 / 20000 / 36000 (f_h =
+  f_PWM/2), `hfi sweep <Vh> 0 0 100 36`, three sweeps each, 36 kHz repeated at the end. V_h·T_s = 72 µVs throughout
+  (V_h 0.58 / 0.86 / 1.44 / 2.59 V), so the ripple current and the dead-time volt-seconds are about the same at every
+  frequency. The sweep's L ignores the R drop; corrected with L = L_meas·tanh(x)/x, x = R·T_s/(2L), R = 2.53 Ω (DC).
+  Dry run on native_sim (`salient.overlay`, no eddy currents in the plant): no trend in the corrected k_s
+  (24–28 %, scatter from the moving simulated rotor).
+- 2026-12-14 (bench, 24.2 V, rotor free at 80.0° el, moved ≤ 0.24° el): **no sizable eddy saliency.**
+
+  | f_PWM | f_h | L_d µH raw / corrected | L_q µH raw / corrected | k_s raw / corrected | Axis vs enc d |
+  |---|---|---|---|---|---|
+  | 8 kHz | 4 kHz | 456 / 437 | 878 / 868 | 31.6 / 33.0 % | 5.1° |
+  | 12 kHz | 6 kHz | 435 / 426 | 862 / 858 | 33.0 / 33.6 % | 5.2° |
+  | 20 kHz | 10 kHz | 419 / 416 | 845 / 843 | 33.7 / 33.9 % | 5.3° |
+  | 36 kHz | 18 kHz | 408 / 407 | 820 / 819 | 33.6 / 33.6 % | 5.3° |
+
+  Repeat at 36 kHz: the same within 1 µH and 0.1 % k_s. L_d falls 7.0 % and L_q 5.7 % from 4 to 18 kHz, k_s changes by
+  ≤ 1 point and not monotonically: consistent with eddy currents that screen both axes almost equally (inferred from
+  the L drop, not measured directly). Saturation stays the main source of the saliency. 20 → 36 kHz PWM costs no k_s;
+  L is 2–3 % lower at 18 kHz than at 10 kHz (the open `hfi sweep` item of "PWM 36 kHz").
+- Interpretation: the rotor ring is a continuous steel cylinder, the same from every rotor angle, so its eddy currents
+  lower L_d and L_q alike; the stator laminations probably do too. The magnets are separate pieces on the d axis:
+  d flux drives one loop over the whole face, q flux reverses across the magnet and drives two smaller ones, so magnet
+  eddies lower L_d more (the same sign as saturation). Small here: skin depth in NdFeB ≈ 4 mm at 18 kHz (typical
+  ρ ≈ 1.4 µΩ·m) against magnets ≈ 5 mm wide (22 poles) and an estimated 1–2 mm thick. The larger drop of L_d has that
+  sign, but 0.6 points of k_s is too close to the uncertainty of the R correction to attribute.
+- Limits: one rotor position (k_s varies 22–36 % with position, Z1.2); an eddy effect already fully developed below
+  4 kHz would not show; the R correction uses the DC value and matters most at 8 kHz (4 % of L_d), so the L trend is less
+  certain than the flat k_s.
