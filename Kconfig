@@ -4,14 +4,36 @@ menu "PMSM motor control"
 
 config PMSM_FOC
 	bool "PMSM field-oriented control core"
+	help
+	  Portable FOC math core (transforms, SVPWM, PI, observer, PLL, HF
+	  injection, cycle and sequencer). Plain C, no Zephyr dependencies.
+	  Two implementations, chosen below: float32 or fixed point.
+
+if PMSM_FOC
+
+choice PMSM_FOC_NUMBERS
+	prompt "Number format of the FOC core"
+	default PMSM_FOC_FLOAT
+
+config PMSM_FOC_FLOAT
+	bool "float32 (SI units)"
 	select FPU if CPU_HAS_FPU
 	select FPU_SHARING if CPU_HAS_FPU
 	help
-	  Portable float32 FOC math core (transforms, SVPWM, PI, observer,
-	  PLL). Plain C, no Zephyr dependencies.
+	  include/pmsm/foc.h + lib/foc. Enables the hardware FPU where
+	  present. FPU sharing is required because the FOC ISR and the motor
+	  thread both use float32.
 
-	  Enables the hardware FPU where present. FPU sharing is required
-	  because the FOC ISR and the motor thread both use float32.
+config PMSM_FOC_FIXED
+	bool "Fixed point (per unit, int32)"
+	help
+	  include/pmsm/foc_fixed.h + lib/foc_fixed: per-unit Q3.28 in
+	  int32_t, for cores without an FPU (Cortex-M33 without FPU). The
+	  scales come from the devicetree (include/pmsm/scale.h).
+
+endchoice
+
+endif # PMSM_FOC
 
 config PMSM_PLANT
 	bool "PMSM plant model"

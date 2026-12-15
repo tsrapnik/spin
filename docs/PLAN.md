@@ -58,6 +58,8 @@ The v1–v4 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row here r
 | Unit tests (user: a) | One adapter header per core (`tests/lib/foc/include/`): conversions SI ↔ core types and tolerances; the test bodies are shared. `tests/sim`, `tests/motor` share their sources and get a fixed scenario each in `testcase.yaml` |
 | hfi_bench | Bench tool using `foc.h` directly: float build only (`filter` in `sample.yaml`) |
 | Plant | Stays double precision (simulation only), unchanged |
+| Sim sample scale (F1) | Counts need a step: `pmsm,sim-power-stage` `current-lsb-microamps` default 1000 (was 0 = no quantisation), new `vbus-lsb-microvolts` (default 1000). `power_stage_info` all-integer (`ts_ns`, `dead_time_ns`, LSBs, Q16 `max_duty`) so the STM32 init links no float either. Q16 duty = value / 65536 (0.5 = 32768 exact) |
+| Gains (fixed, F3) | Mantissa + shift, `struct foc_q_gain {int32_t m; uint8_t sh;}`, value m·2⁻ˢʰ, sh 1..62: applied like `foc_q_mul` (SMULL, add, shift, no branch), 30–31 significant bits from 2⁻³¹ to 2³⁰ per unit. Q16.16 rejected (a 1e-3 gain gets 66 steps). Built at init from integer ratios (`foc_q_gain_ratio`) |
 
 ## IP
 
@@ -90,18 +92,18 @@ MCSDK, TI MotorWare/C2000 IQmath, NXP RTCESL/AMMCLIB or similar.
   sizes only; it cannot run the motor, and the user dropped it as a comparison (float vs fixed matters)
 
 ### F1 Power stage in raw units (float build only)
-- [ ] F1.1 `power_stage.h`: counts and Q16 duty, scales in `power_stage_info`; `power_stage_clamp_duty` in Q16
-- [ ] F1.2 `power_stage_stm32.c` and `power_stage_sim.c`: integer hot paths and calibration; float core and
+- [x] F1.1 `power_stage.h`: counts and Q16 duty, scales in `power_stage_info`; `power_stage_clamp_duty` in Q16
+- [x] F1.2 `power_stage_stm32.c` and `power_stage_sim.c`: integer hot paths and calibration; float core and
   `motor.c` convert; `samples/power_stage_pwm` adapted
-- [ ] F1.3 All tests pass; Q16 duty effect measured (sim) and recorded; `ps timing` within noise of F0.2
+- [x] F1.3 All tests pass; Q16 duty effect measured (sim) and recorded; `ps timing` within noise of F0.2
 
 ### F2 Build option and scales
-- [ ] F2.1 Kconfig choice; `FPU` selected only by the float core; empty `lib/foc_fixed/` builds
-- [ ] F2.2 Scale header from DT macros (bases, derived bases, cycle time), `BUILD_ASSERT` with messages naming the
+- [x] F2.1 Kconfig choice; `FPU` selected only by the float core; empty `lib/foc_fixed/` builds
+- [x] F2.2 Scale header from DT macros (bases, derived bases, cycle time), `BUILD_ASSERT` with messages naming the
   property; host tests of the derivation
 
 ### F3 Q primitives
-- [ ] F3.1 `foc_fixed.h` basics: Q3.28 multiply/divide (rounding, saturation), `uint32_t` angle, sin/cos (table +
+- [x] F3.1 `foc_fixed.h` basics: Q3.28 multiply/divide (rounding, saturation), `uint32_t` angle, sin/cos (table +
   interpolation), sqrt, atan2, gain format; ztests against double references, extreme-value tests
 - [ ] F3.2 Test adapter headers for both cores; first shared test bodies (transforms)
 

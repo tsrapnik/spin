@@ -2554,3 +2554,97 @@ applied). Their numbers, kept as the reference to beat:
   `foc_seq_step`, minus the ADC-ISR run cycles accumulated in `timing_record` in that window (both counters re-read
   until no ISR fell between them), printed by a scratch shell command; ≈ 0.3 µs on the ISR mean. Not committed.
 
+
+### F1 Power stage in raw units (2026-12-15)
+
+- **API** (`power_stage.h`): samples are ADC counts, currents `int16_t` with the offset removed, bus voltage
+  `uint16_t` (no offset, so unsigned: 65535 counts); duties Q16 `uint16_t`, duty = value / 65536, 32768 = 0.5. Q16
+  with 65536 = 1 (not 65535) so 0.5 is exact and lo = 65536 − max_duty is symmetric; the top value 65535 is
+  1 − 2⁻¹⁶. `power_stage_info`: `ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv`, `max_duty` (Q16),
+  `duty_delay`. The info is integer too (not only the hot path): the STM32 driver computed `ts` in float at init,
+  which would link soft float into the fixed build. `ts_ns` rounds (36 kHz: 27 778 ns for 27 777.8, 8 ppm).
+- **Scales as integers:** IHM16M1 current count 3.3 V / 4096 / (1.528 · 0.33 Ω) = 1597.8 µA → 1598 (+0.01 %), bus
+  12 890.6 µV → 12 891 (+0.003 %). Both well below the parts' tolerances. Computed by the same macros at compile
+  time (`include/pmsm/power_stage_scale.h`, `PMSM_ADC12_*`, `PMSM_PS_*_LSB_*`), so the fixed scales (F2) and the
+  driver use one formula.
+- **STM32 driver:** no float left outside `power_stage_stm32_timing()` (thread side): offsets `int32_t` counts,
+  calibration mean rounded to the nearest count, limit 1 A as counts at compile time, duty → CCR
+  `(d · ARR + 2¹⁵) >> 16`, shortest-window search on Q16, timing end time recorded in CPU cycles (Q16 cycles per
+  timer tick) instead of float seconds in the ISR; ADC trigger lead and `ts_ns` with 64-bit integer math.
+  `select FPU` removed from `PMSM_POWER_STAGE_STM32`. `power_stage_stm32_read_aux()` still returns a float ratio
+  (thread, motor_demo only): left for F8.4.
+- **Integer offsets:** the calibrated offset is a whole count, so a fractional offset leaves up to half a count
+  (0.8 mA on the IHM16M1) of DC error; before it was kept in float. 0.025 % of the 3.27 A full scale, below the
+  2 mA noise. tests/power_stage `sense_noise`: mean tolerance + 0.5 LSB for that (the only tolerance change).
+- **Sim power stage:** samples are always quantised now (counts need a step): `current-lsb-microamps` default
+  0 (= none) → 1000 µA, new `vbus-lsb-microvolts` (default 1000 µV). Raw counts saturate at the `int16_t` /
+  `uint16_t` range. The power-stage sim tests compare against the plant within half a count.
+- **Float core / motor:** one multiply per value (`i_lsb`, `v_lsb` set at init), duties via `foc_duty_q16()`
+  (`foc.h`: round to nearest, NaN → 0.5, saturating; tests in `test_svpwm.c` and `test_nonfinite.c`). The duty
+  history and observer keep the float duty, the bridge gets the Q16 one.
+- **Q16 duty effect (sim):** `tests/sim` now applies its duties through Q16 as the drive does (`drive.c`,
+  `sim.c`). Duty step 2⁻¹⁶ → at most 0.5 · 24 V / 65536 = 0.18 mV per phase, 0.07 mA through R_s 2.53 Ω before the
+  current loop's integrator removes it; 1/20 of one ADC count. On the STM32 the compare register (ARR 2000 at
+  36 kHz) quantises 32 × coarser anyway.
+
+### F2 Build option and scales (2026-12-15)
+
+- **Kconfig:** choice `PMSM_FOC_FLOAT` (default) / `PMSM_FOC_FIXED` under `PMSM_FOC`; only the float choice selects
+  `FPU`/`FPU_SHARING` (the STM32 power stage no longer does, F1). CMake builds `lib/foc` or `lib/foc_fixed`.
+- **Scales** (`include/pmsm/scale.h`, integer constant expressions, no Kconfig): current base = 2048 counts of
+  the motor's power stage (`PMSM_PS_CURRENT_LSB_UA`: IHM16M1 3.273 A; a count is 2⁻¹¹ base, so for that stage the
+  sample conversion is a shift by 17), voltage base = `vbus-max-millivolts`, electrical speed base =
+  `max-speed-rpm` × `pole-pairs` × 2 × 2π/60 (FIT1036 950 rpm: 2188.6 rad/s). Derived: T = 1/ω (ns), R = V/I
+  (µΩ), L = R/ω (nH), ψ = V/ω (nWb; µWb would round 3.6 · 10⁻⁵). Conversions `PMSM_PU_*()` to Q3.28, rounded.
+  For the bench motor: R_s 0.28 pu, L_s 0.15 pu, ψ 0.70 pu, cycle time 0.061 pu at 36 kHz.
+- **Several motors:** each base is the maximum over all `pmsm,motor` nodes, as an integer constant expression:
+  `sizeof` of a union with one `char[value]` member per node (the preprocessor cannot fold a maximum over a
+  `DT_FOREACH` list).
+- **BUILD_ASSERT** per motor node, the message names the node path and the property to change: R_s, L (also the
+  d/q inductances), ψ (i.e. ψ·ω_base against the voltage base), trip current, PWM period against 8 bases; and on
+  the bases themselves (non-zero, current base < 2³¹ µA). Gains are checked where the core builds them (F4/F5:
+  `foc_q_gain` covers 2⁻⁶²…2³⁰, so the check is on the per-unit results, not the format).
+- **Sim LSB and F2:** the earlier plan text took the sim current base as `current-lsb-microamps` × 2¹¹; with the
+  new 1 mA default (F1) that is 2.048 A for tests/motor (trip 3 A = 1.46 pu, fits). The base is a scale, not a
+  limit: Q3.28 holds ±8 bases.
+- **Host tests** `tests/scale` (native_sim, native_sim/native/64 with ASan/UBSan): two motors on two sim power
+  stages; each base against a double reference from the overlay numbers, the maxima, the conversions, the
+  IHM16M1 count values.
+
+### F3.1 Q primitives (2026-12-15)
+
+- `include/pmsm/foc_fixed.h`, `lib/foc_fixed/{q.c,tables.c}` (tables from `lib/foc_fixed/gen_tables.py`), tests
+  `tests/lib/foc_fixed`: Q3.28 `foc_q` with symmetric saturation (±INT32_MAX; INT32_MIN accepted as input, never
+  returned), rounded SMULL-and-shift multiply, `foc_q_div` (one 64-bit division, not for the per-cycle path),
+  truncated `foc_q_sqrt`, `foc_q_mag` (sum of squares in 64 bits).
+- `foc_ang` `uint32_t` angle; sin/cos from a 257-entry quarter-wave Q2.30 table (1 KB) with linear
+  interpolation: max error 4.71 · 10⁻⁶, sin² + cos² − 1 ≤ 5.9 · 10⁻⁹, exact at quarter turns.
+- atan2 by CORDIC (28 iterations, input normalised to [2²⁸, 2²⁹), `int32_t` only, no division): max error
+  2.57 · 10⁻⁸ rad for vectors ≥ 2⁸ counts.
+- Radian → angle needs the fraction of 2³⁴/2π (= 2 734 261 102.306): the earlier patch's integer constant alone
+  was off by up to 0.91 LSB, now ≤ 0.5 LSB.
+- Gains as mantissa + shift (`struct foc_q_gain`, value m · 2⁻ˢʰ, sh 1..62), built by integer long division
+  (`foc_q_gain_ratio`); see PLAN.md decisions.
+- Cortex-M33 `CONFIG_FPU=n` build: `q.c` 802 B text, tables 1140 B; the library objects reference no soft-float
+  routine (only `__aeabi_uldivmod`). 15 test cases on native_sim and native_sim/native/64 (ASan + UBSan).
+- **tests/sim with Q16:** `drive.c` (the whole drive, as motor.c runs it) applies Q16 duties: all its tests pass
+  unchanged. `sim.c` (the ideal current-loop/observer harness) stays unquantised: with Q16 there,
+  `sim_observer.test_duty_pairing` (history duty == applied duty, exact), `test_constant_speed` (speed error
+  < 10⁻³ rad/s), `test_delay_mismatch` (< 10⁻⁵), `test_wrong_direction_preload` and
+  `sim_current.test_step_standstill` (|i_d| < 10⁻⁶ A) fail: they check the algorithms to round-off on purpose, so
+  they keep the exact duty.
+- **F1.3 tests and bench (commit 96601bc, checked in a clean worktree):** tests/motor, tests/power_stage and all
+  samples on native_sim and nucleo_c542rc: 14 configurations, 0 failed. nucleo_c542rc motor_basic (FPU build):
+  flash 106 880 B (F0.2: 108 620), RAM 58 520 B (58 200). `ps timing`, 24.2 V, 36 kHz, 3 s windows:
+
+  | State | ISR run mean / max | end max | F0.2 run mean / max |
+  |---|---|---|---|
+  | stop | 6.92 / 7.29 µs | 9.10 µs | 7.1 / 7.5 µs |
+  | 0 rpm (HFI hold) | 21.99 / 22.20 µs (80 %) | 24.01 µs | 21.8 / 22.0 µs |
+  | 150 rpm | 22.00 / 22.24 µs | 24.67 µs | 21.8 / 22.0 µs |
+
+  `late` 0. Stopped: 0.2 µs faster (integer offsets and duty, no float in `timing_record`). Running: +0.2 µs
+  (≈ 30 cycles, +1 %): the count → A/V multiplies and three float → Q16 conversions with clamping in
+  `foc_duty_q16()`, against the driver's float work that went away. Accepted as within the run-to-run spread of
+  the earlier measurements (F0.2 patched vs unpatched build differed by 0.3 µs). `motor status` `late 6` (motor
+  thread) as in F0.2.
