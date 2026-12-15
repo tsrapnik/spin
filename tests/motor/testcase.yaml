@@ -1,4 +1,6 @@
 common:
+  # Simulated kernel time; a few 10 s of host time each, more under load (parallel twister).
+  timeout: 300
   tags:
     - pmsm
     - motor
