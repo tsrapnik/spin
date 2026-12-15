@@ -28,13 +28,13 @@ Kconfig option**:
 4. Readable code: two separate cores with their own headers and C files, no `#if` forest. Shared code (kernel glue,
    drivers, tests) is shared without number-type macros.
 
-Acceptance (nucleo_c542rc + IHM16M1 + FIT1036, 24 V; the fixed and "soft float" builds run with `CONFIG_FPU=n`):
+Acceptance (nucleo_c542rc + IHM16M1 + FIT1036, 24 V; the fixed build runs with `CONFIG_FPU=n`):
 
 | Test | Target |
 |---|---|
 | No float | `motor_basic` fixed build for nucleo_c542rc links no soft-float routines (`nm`: no `__aeabi_f*`, `__aeabi_d*`, `__addsf3` …) |
-| Speed | `ps timing` ISR mean in the fixed build ≤ 3 × the FPU build and well below the soft-float build; 1 ms sequencer step measured. Numbers for all three builds in LOG.md |
-| Flash / RAM | Fixed core text ≤ float core text; whole-image flash and RAM of `motor_basic` and `motor_demo` for all three builds in LOG.md |
+| Speed | `ps timing` ISR mean in the fixed build ≤ 3 × the FPU build; 1 ms sequencer step measured. Numbers for both builds in LOG.md, against the F0.2 baseline |
+| Flash / RAM | Fixed core text ≤ float core text; whole-image flash and RAM of `motor_basic` and `motor_demo` for both builds in LOG.md |
 | Tests | Every `tests/lib/foc`, `tests/sim`, `tests/motor` case runs in both builds on native_sim and native_sim/native/64 (ASan/UBSan); tolerances loosened only where quantisation needs it, each change listed in LOG.md |
 | Float build | Behaviour unchanged: existing tests pass without new tolerances, except where the Q16 duty (F1) shows |
 | Bench | Fixed build on hardware: start, speed 30–3000 rpm, position hold, HFI start from standstill, all five motor_demo applications incl. the double tap (F8.4) |
@@ -46,7 +46,7 @@ The v1–v4 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row here r
 
 | Topic | Decision |
 |---|---|
-| Target (user) | Cortex-M33 without FPU (`SMULL`/`SMLAL`, 32×32→64 in one cycle). Measured on the existing nucleo_c542rc with `CONFIG_FPU=n`: same board, fair three-way comparison (FPU, soft float, fixed). Cortex-M0 (no 64-bit multiply; Q15 variant, maybe back-EMF only) goes to FEATURES.md |
+| Target (user) | Cortex-M33 without FPU (`SMULL`/`SMLAL`, 32×32→64 in one cycle). Measured on the existing nucleo_c542rc with `CONFIG_FPU=n`: same board, comparison float (FPU) vs fixed. Soft float dropped as a comparison (user, 2026-12-15): it cannot run the motor (LOG.md, "F0.2 Baseline"). Cortex-M0 (no 64-bit multiply; Q15 variant, maybe back-EMF only) goes to FEATURES.md |
 | Build option | Kconfig choice `PMSM_FOC_FLOAT` (default) / `PMSM_FOC_FIXED`. Only the float choice selects `FPU`/`FPU_SHARING` |
 | Two cores | Float: `include/pmsm/foc.h` + `lib/foc/` as now. Fixed: `include/pmsm/foc_fixed.h` + `lib/foc_fixed/`, written separately, same structure and function names (only one core is linked). No shared `foc_real` type, no macros switching arithmetic |
 | Number format (fixed) | Per unit in Q3.28 `int32_t` (range ±8 bases, keeps headroom for sums); electrical angle `uint32_t` with 2<sup>32</sup> = one turn (wraps for free); `int64_t` only where values outgrow the bases (multi-turn position, long times, accumulators). Products via `SMULL` + shift, rounding and saturation where a result can leave the range. Gains format decided in F3 |
@@ -84,8 +84,10 @@ MCSDK, TI MotorWare/C2000 IQmath, NXP RTCESL/AMMCLIB or similar.
 
 ### F0 Plan and baseline
 - [x] F0.1 This plan (user, 2026-12-15); LOG.md section v6
-- [ ] F0.2 Baseline on nucleo_c542rc, float build with FPU and with `CONFIG_FPU=n`: flash/RAM of `motor_basic` and
-  `motor_demo`, core text, `ps timing`, 1 ms step time. Record in LOG.md
+- [x] F0.2 Baseline on nucleo_c542rc, float build with FPU and with `CONFIG_FPU=n`: flash/RAM of `motor_basic` and
+  `motor_demo`, core text, `ps timing`, 1 ms step time. Record in LOG.md (LOG.md, "F0.2 Baseline": float 0 rpm
+  ISR 21.8 / 22.0 µs, `foc_cycle_step` 2565 cyc, `foc_seq_step` 2117 cyc mean, core text 17 348 B). Soft float:
+  sizes only; it cannot run the motor, and the user dropped it as a comparison (float vs fixed matters)
 
 ### F1 Power stage in raw units (float build only)
 - [ ] F1.1 `power_stage.h`: counts and Q16 duty, scales in `power_stage_info`; `power_stage_clamp_duty` in Q16
@@ -127,7 +129,7 @@ MCSDK, TI MotorWare/C2000 IQmath, NXP RTCESL/AMMCLIB or similar.
   in integers for the fixed build; `tests/touch` in both builds; fixed scenario for native_sim and nucleo_c542rc
 
 ### F9 Measure and bench
-- [ ] F9.1 Three-way numbers (FPU, soft float, fixed): flash, RAM, core text, ISR, 1 ms step. LOG.md
+- [ ] F9.1 Float (FPU) vs fixed numbers: flash, RAM, core text, ISR, 1 ms step. LOG.md
 - [ ] F9.2 Bench run of the fixed build (acceptance "Bench")
 
 ### F10 Docs and close
