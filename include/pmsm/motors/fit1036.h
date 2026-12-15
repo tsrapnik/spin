@@ -10,8 +10,11 @@
  * Measured values, docs/HARDWARE.md and docs/LOG.md (M5.1, M5.2):
  * - Resistance: 1.93 ohm winding plus about 0.6 ohm per bridge leg
  *   (STSPIN830 on-resistance and shunt). The controller computes voltages
- *   from duties, so it sees the sum; the sim lumps the bridge into the
- *   winding, so plant and controller use the same value.
+ *   from duties, so it sees the sum. The sim lumps the bridge into the
+ *   winding by default; the non-ideal inverter tests split them
+ *   (FIT1036_RW, FIT1036_R_BRIDGE).
+ * - Dead time: 160 ns effective per edge (pulse length with the current
+ *   into the leg against no load, LOG.md, M5.2 dead time; +-30 ns).
  * - Inductance 0.63 mH (LCR, one rotor position), flux linkage 9.6 mWb,
  *   11 pole pairs.
  * - Incremental inductances at 10 kHz and i = 0 (HF injection, LOG.md,
@@ -32,6 +35,11 @@
 #define FIT1036_WINDING_MICRO_OHMS 1930000
 /** \brief IHM16M1 bridge leg resistance in series with each phase, micro-ohm (measured). */
 #define FIT1036_BRIDGE_MICRO_OHMS  600000
+
+/** \brief Effective dead time per edge of the STSPIN830, ns (measured at 0.13 A). */
+#define FIT1036_DEAD_TIME_NS    160
+/** \brief Temperature coefficient of copper, ppm/K (3930 = 0.393 %/K). */
+#define FIT1036_ALPHA_PPM_PER_K 3930
 
 /** \brief Effective phase resistance (winding + bridge), micro-ohm. */
 #define FIT1036_RESISTANCE_MICRO_OHMS      2530000
@@ -122,6 +130,14 @@
 
 /** \brief Effective phase resistance, ohm. */
 #define FIT1036_RS        (FIT1036_RESISTANCE_MICRO_OHMS * 1e-6f)
+/** \brief Winding resistance without the bridge, ohm. */
+#define FIT1036_RW        (FIT1036_WINDING_MICRO_OHMS * 1e-6f)
+/** \brief Bridge leg resistance, ohm. */
+#define FIT1036_R_BRIDGE  (FIT1036_BRIDGE_MICRO_OHMS * 1e-6f)
+/** \brief Effective dead time per edge, s. */
+#define FIT1036_T_DEAD    (FIT1036_DEAD_TIME_NS * 1e-9f)
+/** \brief Temperature coefficient of the winding resistance, 1/K. */
+#define FIT1036_ALPHA     (FIT1036_ALPHA_PPM_PER_K * 1e-6f)
 /** \brief Phase inductance, H. */
 #define FIT1036_LS        (FIT1036_INDUCTANCE_NANO_HENRIES * 1e-9f)
 /** \brief Incremental d inductance, H. */

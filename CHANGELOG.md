@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Plant model (sim): dead time per leg, bridge resistance apart from the winding, winding resistance over temperature
+  with a thermal node (`plant_params.t_dead`, `.r_bridge`, `.alpha`, `.c_th`, `.r_th` ..., `plant_rw()`). The default is
+  the ideal inverter at constant resistance, as before. `dead-time-ns` of `pmsm,sim-power-stage` is now simulated,
+  not only reported.
+
 - `CONFIG_PMSM_FOC_FIXED_FAST`: fixed core with QADD / QSUB / SMMULR / SSAT (24 fractional bits in products,
   C fallback with the same results): 6–7 % less CPU on the nucleo, about 3 KiB less SRAM. On by default; n keeps
   the exact 28-bit products.

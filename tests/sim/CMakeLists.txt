@@ -23,6 +23,8 @@ else()
   target_sources(app PRIVATE
     src/sim.c
     src/test_current_loop.c
+    src/test_hot_motor.c
+    src/test_inverter.c
     src/test_observer.c
     src/test_plant.c
     src/test_saliency.c
