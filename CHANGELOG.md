@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Plant model (sim): dead time per leg, bridge resistance apart from the winding, winding resistance over temperature
+  with a thermal node (`plant_params.t_dead`, `.r_bridge`, `.alpha`, `.c_th`, `.r_th` ..., `plant_rw()`). The default is
+  the ideal inverter at constant resistance, as before. `dead-time-ns` of `pmsm,sim-power-stage` is now simulated,
+  not only reported.
+
 - `samples/motor_demo`: a double tap on the motor housing switches the application, like the button. Needs the
   housing touch front end on PA4 (`docs/HARDWARE.md`); detector in `src/touch.c`, tests in `tests/touch`. Shell
   `demo touch` (state), `demo touch log <s>` (1 ms recording, `scripts/touch_log.py`), `demo touch <permille>`

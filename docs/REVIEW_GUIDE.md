@@ -280,7 +280,8 @@ suite and test names. CONTRIBUTING.md, "Tests".
 
 Check:
 - The plant is the reference the controller is tested against. Does it model what matters for you (saliency and
-  saturation yes; dead time, switch drops, temperature, ADC sampling skew between phases no)? See FEATURES.md
+  saturation yes; dead time, bridge resistance and winding temperature optional, off by default; unequal high-side and
+  low-side resistance, ADC sampling skew between phases no)? See FEATURES.md
   "Non-ideal inverter in sim".
 - For each requirement you care about, find the test that proves it (or note the gap): start from standstill,
   load steps, faults, reversal through zero, position accuracy, snap-back after a hand push, NaN robustness.

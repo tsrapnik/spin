@@ -3,6 +3,7 @@
  */
 
 #include <math.h>
+#include <stdbool.h>
 
 #include <pmsm/plant.h>
 
@@ -30,6 +31,13 @@ int plant_init(struct plant *p, const struct plant_params *prm)
 	      prm->duty_delay <= PLANT_DUTY_DELAY_MAX)) {
 		return -1;
 	}
+	if (!(prm->r_bridge >= 0.0f && isfinite(prm->r_bridge) && prm->t_dead >= 0.0f &&
+	      prm->t_dead <= 0.1f * prm->ts && prm->i_dead >= 0.0f && isfinite(prm->i_dead) &&
+	      prm->alpha >= 0.0f && isfinite(prm->alpha) && prm->c_th >= 0.0f &&
+	      isfinite(prm->c_th) && prm->r_th >= 0.0f && isfinite(prm->r_th) &&
+	      isfinite(prm->t_ref) && isfinite(prm->t_amb))) {
+		return -1;
+	}
 	for (unsigned int i = 0; i < PLANT_DETENT_MAX; i++) {
 		if (!(isfinite(prm->detent[i].t) && isfinite(prm->detent[i].phase))) {
 			return -1;
@@ -53,6 +61,15 @@ int plant_init(struct plant *p, const struct plant_params *prm)
 		.duty_delay = prm->duty_delay,
 		.substeps = (prm->substeps > 0U) ? prm->substeps : 1U,
 		.vbus = (double)prm->vbus,
+		.r_bridge = (double)prm->r_bridge,
+		.t_dead = (double)prm->t_dead,
+		.i_dead = (double)prm->i_dead,
+		.alpha = (double)prm->alpha,
+		.t_ref = (double)prm->t_ref,
+		.t_amb = (double)prm->t_amb,
+		.tw = (double)prm->t_amb,
+		.c_th = (double)prm->c_th,
+		.r_th = (double)prm->r_th,
 		.applied = ZERO_DUTY,
 		.fric_w_eps = PLANT_FRIC_W_EPS,
 	};
@@ -134,6 +151,11 @@ static double torque(const struct plant *p, double id, double iq, double th)
 	return 1.5 * p->pp * (md * iq - mq * id + kd * id + kq * iq);
 }
 
+double plant_rw(const struct plant *p)
+{
+	return p->rs * (1.0 + p->alpha * (p->tw - p->t_ref));
+}
+
 double plant_torque(const struct plant *p)
 {
 	return torque(p, p->id, p->iq, p->theta_e);
@@ -194,8 +216,8 @@ static double load(const struct plant *p, double wm, double th)
  * Derivative at the state (md, mq, wm, th). *id, *iq: the currents of this
  * state, found from the fluxes starting at the values passed in.
  */
-static struct plant_dx deriv(const struct plant *p, double md, double mq, double wm, double th,
-			     double valpha, double vbeta, double *id, double *iq)
+static struct plant_dx deriv(const struct plant *p, double rs, double md, double mq, double wm,
+			     double th, double valpha, double vbeta, double *id, double *iq)
 {
 	double s = sin(th);
 	double c = cos(th);
@@ -207,11 +229,160 @@ static struct plant_dx deriv(const struct plant *p, double md, double mq, double
 	plant_current(p, md, mq, id, iq);
 	emf_per_w(p, th, &kd, &kq);
 	return (struct plant_dx){
-		.md = vd - p->rs * *id + we * mq - we * kd,
-		.mq = vq - p->rs * *iq - we * md - we * kq,
+		.md = vd - rs * *id + we * mq - we * kd,
+		.mq = vq - rs * *iq - we * md - we * kq,
 		.wm = (torque(p, *id, *iq, th) - load(p, wm, th)) / p->j,
 		.theta_e = we,
 	};
+}
+
+/* Integration state of one PWM period. */
+struct period {
+	double x0, x1; /* Current-dependent flux linkages, the integrated state. */
+	double rs;     /* Winding plus bridge resistance, constant over the period. */
+	double i2t;    /* Integral of id^2 + iq^2, for the copper loss. */
+};
+
+/* One RK4 step of length h; the currents (the public state) follow from the fluxes. */
+static void rk4(struct plant *p, struct period *s, double valpha, double vbeta, double h)
+{
+	double x0 = s->x0, x1 = s->x1, x2 = p->wm, x3 = p->theta_e;
+	double id = p->id, iq = p->iq;
+	double i2 = id * id + iq * iq;
+	struct plant_dx k1 = deriv(p, s->rs, x0, x1, x2, x3, valpha, vbeta, &id, &iq);
+	struct plant_dx k2 =
+		deriv(p, s->rs, x0 + 0.5 * h * k1.md, x1 + 0.5 * h * k1.mq, x2 + 0.5 * h * k1.wm,
+		      x3 + 0.5 * h * k1.theta_e, valpha, vbeta, &id, &iq);
+	struct plant_dx k3 =
+		deriv(p, s->rs, x0 + 0.5 * h * k2.md, x1 + 0.5 * h * k2.mq, x2 + 0.5 * h * k2.wm,
+		      x3 + 0.5 * h * k2.theta_e, valpha, vbeta, &id, &iq);
+	struct plant_dx k4 = deriv(p, s->rs, x0 + h * k3.md, x1 + h * k3.mq, x2 + h * k3.wm,
+				   x3 + h * k3.theta_e, valpha, vbeta, &id, &iq);
+
+	s->x0 += h / 6.0 * (k1.md + 2.0 * k2.md + 2.0 * k3.md + k4.md);
+	s->x1 += h / 6.0 * (k1.mq + 2.0 * k2.mq + 2.0 * k3.mq + k4.mq);
+	plant_current(p, s->x0, s->x1, &p->id, &p->iq);
+	p->wm = x2 + h / 6.0 * (k1.wm + 2.0 * k2.wm + 2.0 * k3.wm + k4.wm);
+	p->theta_e = x3 + h / 6.0 * (k1.theta_e + 2.0 * k2.theta_e + 2.0 * k3.theta_e + k4.theta_e);
+	p->theta_m += (p->theta_e - x3) / p->pp;
+	s->i2t += 0.5 * h * (i2 + p->id * p->id + p->iq * p->iq);
+}
+
+/* Clarke of the phase voltages x vbus; the common mode drops out. */
+static void clarke(const struct plant *p, const double x[3], double *valpha, double *vbeta)
+{
+	*valpha = (2.0 * x[0] - x[1] - x[2]) / 3.0 * p->vbus;
+	*vbeta = (x[1] - x[2]) / SQRT3_D * p->vbus;
+}
+
+/* Sign of the current of leg x (out of the leg positive), linear within +-i_dead. */
+static double leg_sign(const struct plant *p, unsigned int x)
+{
+	static const double cs[3] = {1.0, -0.5, -0.5};
+	static const double sn[3] = {0.0, 0.5 * SQRT3_D, -0.5 * SQRT3_D};
+	double s = sin(p->theta_e);
+	double c = cos(p->theta_e);
+	double i = cs[x] * (p->id * c - p->iq * s) + sn[x] * (p->id * s + p->iq * c);
+
+	if (p->i_dead > 0.0) {
+		return fmax(-1.0, fmin(1.0, i / p->i_dead));
+	}
+	return (i > 0.0) ? 1.0 : ((i < 0.0) ? -1.0 : 0.0);
+}
+
+/* What a leg does next: the commanded edges, and the node following them. */
+enum leg_next {
+	LEG_CMD_RISE,
+	LEG_RISE,
+	LEG_CMD_FALL,
+	LEG_FALL,
+	LEG_DONE,
+};
+
+/* One PWM period with the legs switching and dead time (see plant.h). */
+static void step_switched(struct plant *p, struct period *s, const double d[3])
+{
+	const double h = p->ts / (double)p->substeps;
+	enum leg_next next[3];
+	double at[3];   /* Time of the next event of each leg. */
+	double node[3]; /* 1: output at vbus. */
+	double sum_a = 0.0, sum_b = 0.0;
+	double t = 0.0;
+
+	for (unsigned int x = 0; x < 3U; x++) {
+		bool edges = d[x] > 0.0 && d[x] < 1.0;
+
+		node[x] = (d[x] >= 1.0) ? 1.0 : 0.0;
+		next[x] = edges ? LEG_CMD_RISE : LEG_DONE;
+		at[x] = edges ? 0.5 * (1.0 - d[x]) * p->ts : p->ts;
+	}
+
+	for (;;) {
+		double end = fmin(p->ts, fmin(at[0], fmin(at[1], at[2])));
+
+		if (end > t) {
+			unsigned int n = (unsigned int)ceil((end - t) / h - 1e-9);
+			double dt = (end - t) / (double)(n > 0U ? n : 1U);
+			double va, vb;
+
+			clarke(p, node, &va, &vb);
+			for (unsigned int i = 0; i < (n > 0U ? n : 1U); i++) {
+				rk4(p, s, va, vb, dt);
+			}
+			sum_a += va * (end - t);
+			sum_b += vb * (end - t);
+			t = end;
+		}
+		if (t >= p->ts) {
+			break;
+		}
+
+		for (unsigned int x = 0; x < 3U; x++) {
+			double fall = 0.5 * (1.0 + d[x]) * p->ts;
+
+			if (at[x] > t) {
+				continue;
+			}
+			switch (next[x]) {
+			case LEG_CMD_RISE:
+				at[x] = t + 0.5 * (1.0 + leg_sign(p, x)) * p->t_dead;
+				next[x] = LEG_RISE;
+				if (at[x] >= fall) { /* Pulse shorter than the dead time. */
+					at[x] = p->ts;
+					next[x] = LEG_DONE;
+				}
+				break;
+			case LEG_RISE:
+				node[x] = 1.0;
+				at[x] = fall;
+				next[x] = LEG_CMD_FALL;
+				break;
+			case LEG_CMD_FALL:
+				at[x] = t + 0.5 * (1.0 - leg_sign(p, x)) * p->t_dead;
+				next[x] = LEG_FALL;
+				break;
+			case LEG_FALL:
+				node[x] = 0.0;
+				at[x] = p->ts;
+				next[x] = LEG_DONE;
+				break;
+			case LEG_DONE:
+			default:
+				break;
+			}
+		}
+	}
+	p->va = (struct foc_ab){.alpha = (float)(sum_a / p->ts), .beta = (float)(sum_b / p->ts)};
+}
+
+/* Winding temperature after one period with the copper loss energy e, J. */
+static void heat(struct plant *p, double e)
+{
+	if (p->c_th > 0.0) {
+		double out = (p->r_th > 0.0) ? (p->tw - p->t_amb) / p->r_th : 0.0;
+
+		p->tw += (e - out * p->ts) / p->c_th;
+	}
 }
 
 void plant_step(struct plant *p, struct foc_abc duty)
@@ -224,43 +395,24 @@ void plant_step(struct plant *p, struct foc_abc duty)
 		p->hist[i] = p->hist[i + 1U];
 	}
 
-	double da = clamp01(p->applied.a);
-	double db = clamp01(p->applied.b);
-	double dc = clamp01(p->applied.c);
-	/* Clarke of the phase voltages; the common mode drops out. */
-	double valpha = (2.0 * da - db - dc) / 3.0 * p->vbus;
-	double vbeta = (db - dc) / SQRT3_D * p->vbus;
-	double h = p->ts / (double)p->substeps;
+	const double d[3] = {clamp01(p->applied.a), clamp01(p->applied.b), clamp01(p->applied.c)};
+	double rw = plant_rw(p);
+	struct period s = {.rs = rw + p->r_bridge};
 
-	p->va = (struct foc_ab){.alpha = (float)valpha, .beta = (float)vbeta};
+	plant_flux(p, p->id, p->iq, &s.x0, &s.x1);
+	if (p->t_dead > 0.0) {
+		step_switched(p, &s, d);
+	} else {
+		double valpha, vbeta;
 
-	/* Integrate the fluxes; the currents (the public state) follow from them. */
-	double x0, x1;
-
-	plant_flux(p, p->id, p->iq, &x0, &x1);
-	for (unsigned int i = 0; i < p->substeps; i++) {
-		double x2 = p->wm, x3 = p->theta_e;
-		double id = p->id, iq = p->iq;
-		struct plant_dx k1 = deriv(p, x0, x1, x2, x3, valpha, vbeta, &id, &iq);
-		struct plant_dx k2 =
-			deriv(p, x0 + 0.5 * h * k1.md, x1 + 0.5 * h * k1.mq, x2 + 0.5 * h * k1.wm,
-			      x3 + 0.5 * h * k1.theta_e, valpha, vbeta, &id, &iq);
-		struct plant_dx k3 =
-			deriv(p, x0 + 0.5 * h * k2.md, x1 + 0.5 * h * k2.mq, x2 + 0.5 * h * k2.wm,
-			      x3 + 0.5 * h * k2.theta_e, valpha, vbeta, &id, &iq);
-		struct plant_dx k4 = deriv(p, x0 + h * k3.md, x1 + h * k3.mq, x2 + h * k3.wm,
-					   x3 + h * k3.theta_e, valpha, vbeta, &id, &iq);
-
-		x0 += h / 6.0 * (k1.md + 2.0 * k2.md + 2.0 * k3.md + k4.md);
-		x1 += h / 6.0 * (k1.mq + 2.0 * k2.mq + 2.0 * k3.mq + k4.mq);
-		plant_current(p, x0, x1, &p->id, &p->iq);
-		p->wm = x2 + h / 6.0 * (k1.wm + 2.0 * k2.wm + 2.0 * k3.wm + k4.wm);
-		p->theta_e =
-			x3 +
-			h / 6.0 * (k1.theta_e + 2.0 * k2.theta_e + 2.0 * k3.theta_e + k4.theta_e);
-		p->theta_m += (p->theta_e - x3) / p->pp;
+		clarke(p, d, &valpha, &vbeta);
+		p->va = (struct foc_ab){.alpha = (float)valpha, .beta = (float)vbeta};
+		for (unsigned int i = 0; i < p->substeps; i++) {
+			rk4(p, &s, valpha, vbeta, p->ts / (double)p->substeps);
+		}
 	}
 
+	heat(p, 1.5 * rw * s.i2t);
 	p->theta_e = remainder(p->theta_e, 2.0 * PLANT_PI);
 	p->t += p->ts;
 }
@@ -291,6 +443,7 @@ void plant_coast(struct plant *p)
 		p->theta_e = th + h / 6.0 * pp * (w + 2.0 * w2 + 2.0 * w3 + w4);
 		p->theta_m += (p->theta_e - th) / pp;
 	}
+	heat(p, 0.0);
 	p->theta_e = remainder(p->theta_e, 2.0 * PLANT_PI);
 	p->t += p->ts;
 }

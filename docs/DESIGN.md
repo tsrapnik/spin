@@ -235,7 +235,7 @@ include/pmsm/power_stage.h      # driver class API; power_stage_sim.h: sim extra
 include/pmsm/plant.h            # plant model API (sim only)
 include/pmsm/motors/fit1036.h   # FIT1036 + IHM16M1 parameters and bench corrections, once for C and DT
 dts/common/pmsm/fit1036.dtsi    # FIT1036_DT_MOTOR, _HFI, _SALIENCY, _CORRECTIONS, IHM16M1_DT_SENSE_NOISE
-lib/plant/                      # plant.c: pure-C PMSM + ideal inverter, double precision (CONFIG_PMSM_PLANT)
+lib/plant/                      # plant.c: pure-C PMSM + inverter (ideal, or with dead time), double precision (CONFIG_PMSM_PLANT)
 lib/foc/                        # transforms.c (sincos, circle limit) svpwm.c pi.c gains.c foc.c (current loop) observer.c (+ duty history) pll.c
                                 # hfi.c (square-wave injection; per-cycle parts inline in foc.h)
                                 # cycle.c (per-cycle ISR part: faults, forced angle, HF split/blend/correction, angle select, turns)

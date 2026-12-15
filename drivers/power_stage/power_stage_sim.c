@@ -360,6 +360,7 @@ static DEVICE_API(power_stage, ps_sim_api) = {
 				.j = DT_INST_PROP(n, inertia_nano_kg_m2) * 1e-9f,                  \
 				.b = DT_INST_PROP(n, viscous_friction_nano_nm_s) * 1e-9f,          \
 				.vbus = DT_INST_PROP(n, vbus_millivolts) * 1e-3f,                  \
+				.t_dead = DT_INST_PROP(n, dead_time_ns) * 1e-9f,                   \
 				.ts = 1.0f / DT_INST_PROP(n, pwm_frequency_hz),                    \
 				.duty_delay = DT_INST_PROP(n, duty_delay),                         \
 				.substeps = DT_INST_PROP(n, substeps),                             \

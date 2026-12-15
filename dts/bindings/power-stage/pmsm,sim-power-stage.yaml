@@ -44,7 +44,10 @@ properties:
   dead-time-ns:
     type: int
     default: 0
-    description: Reported in power_stage_info only; the simulated inverter is ideal.
+    description: |
+      Dead time per switching edge, simulated (the legs then switch within
+      the PWM period, see pmsm/plant.h) and reported in power_stage_info.
+      At most a tenth of the PWM period. 0: ideal cycle-averaged inverter.
 
   vbus-millivolts:
     type: int

@@ -145,6 +145,10 @@ sim holds the currents at 0 (valid while the line-to-line EMF stays below V_bus)
 current-sense noise and ADC quantisation (seeded, off by default; the IHM16M1 values reproduce the bench's HF angle
 noise).
 
+Resistance in the plant: *R_s = R_w·(1 + α·(T_w − T_ref)) + R_bridge*, with one thermal node for the winding,
+*C·dT_w/dt = 1.5·R_w·|i|² − (T_w − T_amb)/R_th*. With dead time each loaded leg loses *sgn(i_x)·V_bus·t_d/T_s*; when
+the ripple flips the current between the two edges of a leg, the loss cancels (plant only, `t_dead`).
+
 Inverter: *v_x = (d_x − mean(d))·V_bus*. SVPWM adds min/max zero-sequence injection; linear up to
 |v| = (2·d_max − 1)·V_bus/√3.
 

@@ -2519,3 +2519,46 @@ detent; flick = 60 mNm for 150 ms to the next detent):
 - Limits: one rotor position (k_s varies 22–36 % with position, Z1.2); an eddy effect already fully developed below
   4 kHz would not show; the R correction uses the DC value and matters most at 8 kHz (4 % of L_d), so the L trend is less
   certain than the flat k_s.
+
+#### W2.1 plant: dead time, bridge, warm winding
+
+- 2026-12-14 (W2.1): `lib/plant` gets the bridge resistance apart from the winding, R(T) of the winding, one thermal
+  node (copper loss from the integrated i², so the ripple counts) and an inverter with dead time. With `t_dead` > 0
+  the legs switch within the period and each edge is delayed or not by the leg current at that moment; with
+  `t_dead` = 0 the cycle-averaged path is unchanged (every printed number of the existing sim suite is identical).
+- Check against the bench (M5.2 dead time: 12.1 V, duties 50/47/53 %): sim 0.128 A and 0.495 V at the motor, measured
+  0.13 A and 0.495 V, with t_d = 160 ns, 1.93 Ω + 0.6 Ω. A consistency check, not an independent one: the 0.6 Ω came
+  from the same measurement (t_d from the scope edges).
+- With HF ripple the two edges of a leg see opposite current signs near zero: 1.5 V injection at 20 kHz and 5 mA DC
+  lose 0 V instead of 102 mV; at 0.5 A the full 102 mV. So the compensation (W3.1) needs the current at the two
+  edges, not only the mean current.
+- The error is V_bus·t_d/T_s: 39 mV at 12.1 V / 20 kHz (M5.2), but 138 mV per leg at 24 V / 36 kHz (calculated), 184 mV
+  along the current vector, 15 % of R·i at 0.5 A ≈ 48 K. 1 ns of t_d is then ≈ 0.3 K: t_d, known to ± 30 ns, has to be
+  measured far better in W1.2.
+- Not modelled: the high and low side of a leg have the same resistance (the shunt is only in the low side, so the
+  real leg resistance depends on the duty), iron and friction heat.
+
+#### W2.2 hot motor: what a wrong R costs the drive
+
+- 2026-12-14 (W2.2): sim, 24 V, 20 kHz, winding + 40 K (ΔR = 0.30 Ω), controller with 2.53 Ω ("cold") or the true
+  2.83 Ω ("hot"), imposed rotor speed except for the I/f start. Ideal inverter / with 160 ns dead time:
+
+  | Case | Cold R | Hot R |
+  |---|---|---|
+  | 1: hold 1 A, \|ê\|/ψ in rad/s el (blend starts at 100) | 31.6 / 42.2, HF weight stays 1 | 0.7 / 10.7 |
+  | 1: stop from 300 rpm in 10 ms at 1 A, max angle error | 6.4° / 7.4° | 4.1° / 6.6° |
+  | 300 rpm, i_d = 0, i_q = 1 A, angle error | 1.10° / 1.08° | 1.09° / 1.07° |
+  | 2: 300 rpm, i_d = +0.5 A, angle error | −2.4° / −3.9° | 0.3° / −1.2° |
+  | 2: 300 rpm, i_d = −0.5 A, angle error | 3.0° / 4.4° | 0.4° / 1.8° |
+  | 3: I/f start, 30 mNm friction, max error after handover | 5.7° / 7.5° | 1.4° / 2.7° |
+  | 3: I/f start, 2 mNm friction | 7.8° / 10.3° | 5.2° / 13.7° |
+  | 4: 0.8 A step, time to 90 % (no overshoot) | 0.65 ms | 0.55 ms |
+
+  All I/f starts (8 angles × 3 friction levels) succeed in every variant.
+- Reading: nothing the demo does (i_d = 0, HFI start) gets measurably better apart from ≤ 2.3° in an abrupt stop. The
+  remaining 1.1° at 1 A is not R (the same with the true value). R̂ helps with i_d ≠ 0 and in the I/f handover, where
+  the dead time costs about as much as the 40 K.
+- Correction to the plan's "speed error ΔR·i_q/ψ": it is in \|ê\|/ψ (+8.9 % at 1 A, 300 rpm), not in the PLL speed, which
+  is the angle's rate and exact in steady state (< 0.01 %).
+- Recommendation: R̂ and T̂_w stay a measurement, W4.1 dropped until a use of i_d ≠ 0 (field weakening) or a motor with
+  I/f start needs it. Decided (user, 2026-12-15): R̂ for the temperature only, not for the angle; W4.1 dropped.

@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * Discrete PMSM plant with an ideal three-phase inverter, for the
+ * Discrete PMSM plant with a three-phase inverter, for the
  * closed-loop simulation. Plain C99, no Zephyr dependencies, deterministic.
  *
  * Model (rotor dq frame, same conventions as pmsm/foc.h: amplitude-invariant
@@ -34,8 +34,23 @@
  * T_det is the detent (cogging) torque with zero current, a sum of
  * harmonics of the electrical angle, see #plant_params.detent.
  *
- * Inverter: v_x = (d_x - mean(d)) * vbus, held constant in the stationary
- * frame for one PWM period (cycle-averaged, no dead time or switch drops).
+ * Resistance: Rs = rs (1 + alpha (tw - t_ref)) + r_bridge, the winding at its
+ * temperature plus the bridge leg in series. One thermal node for the winding:
+ *
+ *   c_th dtw/dt = 1.5 Rw |i|^2 - (tw - t_amb) / r_th,   Rw = Rs - r_bridge
+ *
+ * Inverter, ideal (t_dead = 0): v_x = (d_x - mean(d)) * vbus, held constant
+ * in the stationary frame for one PWM period (cycle-averaged, no ripple).
+ *
+ * Inverter with dead time (t_dead > 0): the legs switch within the period,
+ * which starts at the sample in the middle of the all-low time. Leg x rises
+ * at (1 - d_x) / 2 and falls at (1 + d_x) / 2 of the period. While both its
+ * switches are off the current decides the node: a current out of the leg
+ * (into the motor) delays the rise by t_dead, a current into the leg delays
+ * the fall. Each loaded leg so loses sgn(i_x) vbus t_dead / ts, and nothing
+ * on average when the current changes sign between its two edges. The
+ * currents carry the PWM and injection ripple.
+ *
  * The duty passed to plant_step() is applied #plant_params.duty_delay
  * periods later, as on the real hardware where a duty written in the ISR is
  * latched at the next update event.
@@ -97,7 +112,11 @@ struct plant_detent {
 
 /** \brief Plant and inverter parameters. */
 struct plant_params {
-	float rs; /**< Phase resistance, ohm. */
+	/**
+	 * Phase resistance, ohm: of the winding at t_ref, or of winding and
+	 * bridge together when r_bridge is 0.
+	 */
+	float rs;
 	float ls; /**< Phase inductance, henry; L_d0 and L_q0 when these are 0. */
 	float ld; /**< Incremental d inductance at id = 0, henry; 0 = ls. */
 	float lq; /**< Incremental q inductance at id = 0, henry; 0 = ls. */
@@ -122,10 +141,29 @@ struct plant_params {
 	float b;                 /**< Viscous friction, Nm*s/rad. */
 	/** Detent torque with zero current, acting on the rotor (adds to Te). */
 	struct plant_detent detent[PLANT_DETENT_MAX];
-	float vbus;              /**< DC-bus voltage, V. */
+	float vbus; /**< DC-bus voltage, V. */
+	/** Bridge leg resistance in series with each phase, ohm; not heated. */
+	float r_bridge;
+	/** Dead time per switching edge, s; 0 = ideal cycle-averaged inverter. */
+	float t_dead;
+	/**
+	 * Leg current up to which the node only partly follows the current
+	 * during the dead time (node capacitance), A: the delays go linearly
+	 * from one edge to the other within +-i_dead. 0 = hard sign.
+	 */
+	float i_dead;
+	float alpha;             /**< Winding temperature coefficient, 1/K; 0 = constant rs. */
+	float t_ref;             /**< Winding temperature at which rs holds, deg C. */
+	float t_amb;             /**< Ambient and initial winding temperature, deg C. */
+	float c_th;              /**< Winding heat capacity, J/K; 0 = tw stays as set. */
+	float r_th;              /**< Winding to ambient, K/W; 0 = no heat flow. */
 	float ts;                /**< PWM period, s. */
 	unsigned int duty_delay; /**< PWM periods from plant_step() to applied duty. */
-	unsigned int substeps;   /**< RK4 steps per PWM period; 0 counts as 1. */
+	/**
+	 * RK4 steps per PWM period; 0 counts as 1. With dead time the longest
+	 * step is ts / substeps, with a step boundary at every edge.
+	 */
+	unsigned int substeps;
 };
 
 /**
@@ -136,6 +174,8 @@ struct plant {
 	/* Parameters, converted once by plant_init(). */
 	double rs, ls, psi, j, b, ts;
 	double ld, lq, dsat, cross;
+	double t_dead, i_dead;
+	double alpha, t_ref, c_th, r_th;
 	double psi5, psi7;
 	double pp;
 	struct {
@@ -160,7 +200,9 @@ struct plant {
 	 * integrate.
 	 */
 	double fric_w_eps;
-	double vbus; /**< DC-bus voltage, V. */
+	double vbus;     /**< DC-bus voltage, V. */
+	double r_bridge; /**< Bridge leg resistance, ohm (drifts with the board). */
+	double t_amb;    /**< Ambient temperature, deg C. */
 
 	/* State. */
 	double id, iq;  /**< Rotor-frame currents, A. */
@@ -168,8 +210,9 @@ struct plant {
 	double theta_e; /**< Electrical angle, rad, kept in [-pi, pi]. */
 	/** Mechanical angle, rad, not wrapped: 0 at plant_init(), follows theta_e. */
 	double theta_m;
+	double tw;        /**< Winding temperature, deg C. */
 	double t;         /**< Simulated time, s. */
-	struct foc_ab va; /**< Stationary-frame voltage applied during the last step. */
+	struct foc_ab va; /**< Mean stationary-frame voltage during the last step. */
 
 	/* Duties waiting to be applied; hist[0] is applied next. */
 	struct foc_abc hist[PLANT_DUTY_DELAY_MAX + 1U];
@@ -188,7 +231,8 @@ struct plant_sample {
  * Pending duties start at 0.5 (zero voltage).
  *
  * \pre \p prm has positive rs, ls, j, ts and pole_pairs, non-negative psi,
- *      b, ld and lq, finite dsat, cross and detent terms, and
+ *      b, ld, lq, r_bridge, i_dead, alpha, c_th and r_th, finite dsat,
+ *      cross, t_ref, t_amb and detent terms, 0 <= t_dead <= ts / 10, and
  *      duty_delay <= #PLANT_DUTY_DELAY_MAX
  * \return 0, or -1 if a precondition does not hold.
  */
@@ -214,6 +258,9 @@ void plant_step(struct plant *p, struct foc_abc duty);
  * do not conduct (below the voltage-limited top speed).
  */
 void plant_coast(struct plant *p);
+
+/** \brief Winding resistance at the present temperature, without the bridge, ohm. */
+double plant_rw(const struct plant *p);
 
 /** \brief Electromagnetic torque at the current instant, Nm. */
 double plant_torque(const struct plant *p);

@@ -40,7 +40,9 @@ Acceptance (24 V, FIT1036 + IHM16M1; reference: soaked ambient during developmen
 
 R_total = 2.53 Ω per phase = 1.93 Ω winding + ≈ 0.6 Ω bridge (STSPIN830 R_DS(on) + 0.33 Ω shunt; LOG.md, M5.2 dead
 time). Copper: +0.393 %/K, so 1 K = 0.30 % of R_total ≈ 7.6 mΩ. Dead-time error ≈ 40 mV per loaded leg at 20 kHz
-(M5.2), sign-dependent, larger at 36 kHz; against R·i = 1.27 V at 0.5 A that alone is 3 % ≈ 10 K. Current LSB
+(M5.2, measured at 12.1 V), sign-dependent; against R·i = 1.27 V at 0.5 A that alone is 3 % ≈ 10 K. It is
+V_bus·t_d/T_s with t_d ≈ 160 ns, so at 24 V and 36 kHz ≈ 138 mV per leg, or 184 mV along the current vector: 15 % of R·i at
+0.5 A ≈ 48 K uncompensated (W2.1; calculated, bench check in W1.2). Current LSB
 ≈ 1.6 mA. Copper loss P = 1.5·R·|i|² (amplitude-invariant): 0.15 W at 0.2 A, 0.95 W at 0.5 A, 3.8 W at 1 A.
 
 ## Decisions
@@ -56,7 +58,7 @@ The v1–v4 decisions in [DESIGN.md](DESIGN.md) stay binding.
 | Bridge share (user, 2026-12-11) | ≈ 24 % of R is bridge, with its own tempco (R_DS(on) +0.4…0.7 %/K, shunt ≈ 0). R_br(T_pcb) from the IHM16M1 PCB NTC (PC4, ADC1_IN2, needs the `in2` pin remap; shared with user-USB VBUS detection: check), characteristic from W1.2 |
 | Calibration | One point per unit: R_0 at T_0 = ambient after a long rest (power-up with T_pcb ≈ ambient), α_Cu = 0.393 %/K fixed and checked once in the chamber (W1C.1). Factory 4-wire value in DT as the alternative |
 | Temperature output | Thermal model C·dT/dt = P − (T − T_amb)/R_th (P from R̂·\|i\|², plus speed-dependent iron/friction loss), updated by R̂ through a scalar Kalman filter; T_amb as a slow random walk. One node first; a second (stator iron / housing) only if W1.3 needs it. Motor thread |
-| Use of R̂ in the control | Only after W2.2 shows a gain: observer (a, b recomputed in the thread, swapped atomically) and current-PI Ki; rate-limited, clamped to [0.7, 1.6]·R_DT, never from a non-finite or ungated estimate. Check the R̂ → observer → angle → R̂ loop in the sim |
+| Use of R̂ in the control (user, 2026-12-15) | **Not used: R̂ is for the temperature only**, not for the angle (W2.2, LOG.md: no measurable gain with i_d = 0; W4.1 dropped). Revisit for field weakening (i_d ≠ 0) or a motor with I/f start. Original rule, if it ever comes back: only after W2.2 shows a gain: observer (a, b recomputed in the thread, swapped atomically) and current-PI Ki; rate-limited, clamped to [0.7, 1.6]·R_DT, never from a non-finite or ungated estimate. Check the R̂ → observer → angle → R̂ loop in the sim |
 | Where the code lives | Plain C in `lib/foc` (compensation, estimator, thermal model; no Zephyr), wired in `subsys/motor` (status, DT, shell `motor temp`); plant gets R(T) with a thermal node, dead time per leg and a separate bridge resistance |
 | Reference temperature (user, 2026-12-11) | **Soaked ambient, then a climate chamber.** No sensor inside the motor and the FIT1036 is not opened (outrunner: the magnets pull the bell onto the stator; very thin enamel wire; bearings may be glued; the AS5600 magnet would need re-centring and `enc map` again). Development: every test starts with the motor off long enough to sit at room temperature (thermometer next to/taped on the housing), so T_w = T_amb at the start. Acceptance: climate chamber, soak → test → raise the temperature → repeat. Rules: (1) **self-heating** starts with the first current (rough guess: 1–4 K in 30 s at 0.5 A): score R̂ over the first seconds of each run, keep runs short (≤ 0.5 A, ≤ 30 s), log the time; (2) motor alone in the chamber first (R_0, α of the copper, no bridge tempco), then with the board inside (NTC bridge model, dead-time drift), board ≤ 60 °C, no condensation; (3) soak 1–2 h per step, or until two short runs 10 min apart agree; probe on the housing, not only the chamber air; (4) once R̂ is validated at uniform temperatures it is the reference for self-heating runs (thermal model C, R_th, behaviour between estimates). Bonus: ψ̂ against chamber temperature → magnet tempco |
 | IP | **Check before designing** (as in v4): online stator-resistance / winding-temperature estimation of PMSMs (d-axis DC/AC injection, MRAS/RLS/EKF on the voltage equation, R_DS(on) compensation with a board NTC) is a crowded field (automotive, compressors). Record claims and rules in an IP table here: done, see "IP / patents" |
@@ -132,10 +134,11 @@ estimator gains an injection, a joint VSI/R identification, or a speed-dependent
 - [ ] W1C.3 Self-heating run with R̂ as the reference: thermal model C, R_th; T̂_w between estimates
 
 ### W2 Sim
-- [ ] W2.1 Plant: R(T) with a thermal node (copper loss in), dead time per leg (sign of the leg current, with
-  ripple), bridge resistance separate from the winding
-- [ ] W2.2 Hot motor, cold R in the controller: the four cases of "Sensorless benefit" as the baseline; decide
-  whether R̂ goes into the control (W4.1)
+- [x] W2.1 Plant: R(T) with a thermal node (copper loss in), dead time per leg (sign of the leg current, with
+  ripple), bridge resistance separate from the winding (2026-12-14, LOG.md "W2.1 plant"; `test_inverter.c`)
+- [x] W2.2 Hot motor, cold R in the controller: the four cases of "Sensorless benefit" as the baseline; decide
+  whether R̂ goes into the control (W4.1). Measured 2026-12-14 (LOG.md "W2.2 hot motor"; `test_hot_motor.c`): no gain
+  with i_d = 0; R̂ for the temperature only (user, 2026-12-15)
 
 ### W3 Estimator (plain C, host-tested)
 - [ ] W3.1 Dead-time / bridge-drop compensation per leg
@@ -145,7 +148,9 @@ estimator gains an injection, a joint VSI/R identification, or a speed-dependent
 - [ ] W3.4 `test_nonfinite.c` cases for every new API function
 
 ### W4 Integration
-- [ ] W4.1 If W2.2 says so: feed R̂ to observer and current PI (rate-limited, clamped); loop stability in the sim
+- [-] W4.1 Dropped (user, 2026-12-15): R̂ is used for the temperature only, not for the angle (W2.2: no gain with
+  i_d = 0). Original task: if W2.2 says so, feed R̂ to observer and current PI (rate-limited, clamped); loop stability
+  in the sim
 - [ ] W4.2 `motor_status` R̂ / ψ̂ / T̂_w, DT (α, bridge model, thermal constants, limit), shell `motor temp`,
   optional derating; motor_demo shows the temperature
 - [ ] W4.3 Acceptance (table above; chamber = W1C), `ps timing`, results in LOG.md
