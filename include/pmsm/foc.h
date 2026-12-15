@@ -8,7 +8,8 @@
  *   maps to an alpha/beta vector of magnitude A.
  * - Park: d axis at electrical angle theta, q leads d by 90 degrees.
  * - Angles in electrical radians; speeds in rad/s; SI units throughout.
- * - Duties are 0..1, 0.5 = zero phase voltage.
+ * - Duties are 0..1, 0.5 = zero phase voltage; the power stage takes them
+ *   as Q16 (foc_duty_q16()).
  *
  * The small transforms are static inline so they cost nothing in the
  * per-PWM-cycle ISR. Small aggregates of up to four floats are passed and
@@ -333,6 +334,44 @@ struct foc_abc foc_svpwm(struct foc_ab v, float vbus, float max_duty);
 
 /** \brief Lowest bus voltage foc_svpwm() modulates with, in volts. */
 #define FOC_SVPWM_VBUS_MIN 0.1f
+
+/** \brief Duties in Q16 (value / 65536), as the power stage takes them. */
+struct foc_duty_q16 {
+	uint16_t a;
+	uint16_t b;
+	uint16_t c;
+};
+
+/**
+ * \brief One duty 0..1 as Q16, rounded to nearest.
+ *
+ * Saturates to [0, 65535]; NaN gives 32768 (0.5, zero voltage).
+ */
+FOC_INLINE uint16_t foc_q16_from_duty(float d)
+{
+	float x = d * 65536.0f + 0.5f;
+
+	if (!(x >= 0.5f)) {
+		return (x < 0.5f) ? 0U : 32768U;
+	}
+	return (x < 65535.0f) ? (uint16_t)x : 65535U;
+}
+
+/** \brief Duties 0..1 as Q16 for power_stage_set_duty(); see foc_q16_from_duty(). */
+FOC_INLINE struct foc_duty_q16 foc_duty_q16(struct foc_abc d)
+{
+	return (struct foc_duty_q16){
+		.a = foc_q16_from_duty(d.a),
+		.b = foc_q16_from_duty(d.b),
+		.c = foc_q16_from_duty(d.c),
+	};
+}
+
+/** \brief A Q16 duty as 0..1 (exact). */
+FOC_INLINE float foc_duty_from_q16(uint16_t q)
+{
+	return (float)q * (1.0f / 65536.0f);
+}
 
 /**
  * \brief Applied alpha/beta voltage for given duties: Clarke(d) * Vbus.

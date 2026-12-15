@@ -149,11 +149,16 @@ registered callback in interrupt context, and takes the next duties from it. Con
 in [DESIGN.md](DESIGN.md#power-stage-api-includepmsmpower_stageh)):
 
 - `calibrate_offsets` (thread, outputs off), `enable` / `disable` (ISR-safe; enable re-arms the break),
-  `set_duty` (0..1, clamped to [1 − max_duty, max_duty], NaN → 0.5, latched at the next update event),
-  `register_cb`, `get_info` (`ts`, `dead_time`, `max_duty`, `duty_delay`).
+  `set_duty` (Q16 `uint16_t`, value / 65536; clamped to [65536 − max_duty, max_duty], latched at the next update
+  event; `power_stage_clamp_duty()`, `POWER_STAGE_Q16_PERMILLE()` for drivers), `register_cb`, `get_info`
+  (`ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv`, `max_duty` in Q16, `duty_delay`).
+- Samples in raw hardware units: currents `int16_t` counts with the offset removed, bus voltage `uint16_t`
+  counts; one multiply by the `*_lsb_*` value gives A or V. `include/pmsm/power_stage_scale.h` gives the same
+  count values as compile-time constants from the devicetree (`PMSM_PS_CURRENT_LSB_UA(node)`, …). The float core
+  converts its duties with `foc_duty_q16()` (`foc.h`).
 - The callback runs every period whether the outputs are on or off; a hardware break switches the outputs off
   without software and is reported once as `POWER_STAGE_FLAG_BREAK`.
-- Currents positive into the motor; duties 0.5 = zero phase voltage.
+- Currents positive into the motor; duty 32768 (0.5) = zero phase voltage.
 
 To port to another MCU, write one driver for this API (see `power_stage_stm32.c` for a complete example and
 `power_stage_sim.c` for a minimal one) and a binding; nothing above it changes.

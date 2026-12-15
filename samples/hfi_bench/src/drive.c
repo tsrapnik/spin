@@ -50,6 +50,7 @@ static atomic_t cmd_on;
 static struct foc_pi pi_d;
 static struct foc_pi pi_q;
 static float max_duty;
+static float i_lsb, v_lsb; /* Power-stage counts, A and V. */
 static bool pwm_on;
 /* Injection sign, sample split; the error (k_s) is not used here. */
 static struct foc_hfi hfi;
@@ -124,7 +125,11 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 		return;
 	}
 
-	avg.vbus = lp(avg.vbus, s->vbus);
+	float vbus = (float)s->vbus * v_lsb;
+	struct foc_abc i_abc = {
+		.a = (float)s->ia * i_lsb, .b = (float)s->ib * i_lsb, .c = (float)s->ic * i_lsb};
+
+	avg.vbus = lp(avg.vbus, vbus);
 	if ((s->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
 		fault(dev, DRIVE_TRIP_BREAK);
 	}
@@ -138,12 +143,12 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 
 	float lim = I_TRIP;
 
-	if (!(fabsf(s->ia) <= lim && fabsf(s->ib) <= lim && fabsf(s->ic) <= lim)) {
+	if (!(fabsf(i_abc.a) <= lim && fabsf(i_abc.b) <= lim && fabsf(i_abc.c) <= lim)) {
 		fault(dev, DRIVE_TRIP_CURRENT);
 		return;
 	}
 
-	struct foc_ab i = foc_clarke((struct foc_abc){.a = s->ia, .b = s->ib, .c = s->ic});
+	struct foc_ab i = foc_clarke(i_abc);
 	float vh = cmd_vh;
 	struct foc_hfi_split r = foc_hfi_split(&hfi, i);
 	struct foc_ab i_f = r.fund;
@@ -153,7 +158,7 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 	/* Current loop on the fundamental, voltage limit reduced by the injection. */
 	struct foc_sincos sc = foc_sincos(cmd_theta);
 	struct foc_dq i_dq = foc_park(i_f, sc);
-	float vmax = fmaxf(foc_svpwm_vmax(s->vbus, max_duty) - vh, 0.0f);
+	float vmax = fmaxf(foc_svpwm_vmax(vbus, max_duty) - vh, 0.0f);
 	float vd = foc_pi_step(&pi_d, cmd_id - i_dq.d, -vmax, vmax);
 	float qlim = foc_q_limit(vd, vmax);
 	float vq = foc_pi_step(&pi_q, cmd_iq - i_dq.q, -qlim, qlim);
@@ -171,7 +176,7 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 	avg.vd = lp(avg.vd, vd);
 	avg.vq = lp(avg.vq, vq);
 
-	struct foc_abc duty = foc_svpwm(v, s->vbus, max_duty);
+	struct foc_duty_q16 duty = foc_duty_q16(foc_svpwm(v, vbus, max_duty));
 
 	power_stage_set_duty(dev, duty.a, duty.b, duty.c);
 	if (!pwm_on) {
@@ -267,7 +272,7 @@ void drive_get(struct drive_stat *st)
 
 float drive_ts(void)
 {
-	return power_stage_get_info(ps)->ts;
+	return (float)power_stage_get_info(ps)->ts_ns * 1e-9f;
 }
 
 int drive_init(void)
@@ -279,9 +284,11 @@ int drive_init(void)
 	const struct power_stage_info *info = power_stage_get_info(ps);
 	struct foc_pi_gains g = foc_gains_current(FIT1036_RS, FIT1036_LS, BW_CURRENT_HZ);
 
-	foc_pi_init(&pi_d, g, info->ts);
-	foc_pi_init(&pi_q, g, info->ts);
-	max_duty = info->max_duty;
+	foc_pi_init(&pi_d, g, drive_ts());
+	foc_pi_init(&pi_q, g, drive_ts());
+	max_duty = foc_duty_from_q16(info->max_duty);
+	i_lsb = (float)info->current_lsb_ua * 1e-6f;
+	v_lsb = (float)info->vbus_lsb_uv * 1e-6f;
 	foc_hfi_init(&hfi, 0.0f, info->duty_delay, 0.0f);
 	power_stage_disable(ps);
 	return power_stage_register_cb(ps, on_sample, NULL);

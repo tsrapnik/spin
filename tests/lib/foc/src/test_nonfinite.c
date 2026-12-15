@@ -148,6 +148,26 @@ ZTEST(foc_nonfinite, test_svpwm)
 	}
 }
 
+ZTEST(foc_nonfinite, test_duty_q16)
+{
+	for (size_t i = 0; i < N_BAD; i++) {
+		struct foc_duty_q16 q = foc_duty_q16(
+			(struct foc_abc){.a = bad[i], .b = 0.5f, .c = bad[N_BAD - 1U - i]});
+
+		zassert_equal(q.b, 32768U, "x %e", (double)bad[i]);
+		zassert_equal(q.a, foc_q16_from_duty(bad[i]));
+		zassert_equal(q.c, foc_q16_from_duty(bad[N_BAD - 1U - i]));
+	}
+	zassert_equal(foc_q16_from_duty(NAN), 32768U);
+	zassert_equal(foc_q16_from_duty(-NAN), 32768U);
+	zassert_equal(foc_q16_from_duty(INFINITY), 65535U);
+	zassert_equal(foc_q16_from_duty(FLT_MAX), 65535U);
+	zassert_equal(foc_q16_from_duty(-INFINITY), 0U);
+	zassert_equal(foc_q16_from_duty(-FLT_MAX), 0U);
+	zassert_equal(foc_q16_from_duty(FLT_TRUE_MIN), 0U);
+	zassert_equal(foc_q16_from_duty(-0.0f), 0U);
+}
+
 ZTEST(foc_nonfinite, test_svpwm_zero_voltage_cases)
 {
 	struct foc_ab v = {.alpha = 5.0f, .beta = -3.0f};

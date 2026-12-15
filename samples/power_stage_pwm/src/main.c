@@ -38,10 +38,14 @@ static const struct gpio_dt_spec btn = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 #define TIM_ARR  (TIM_BASE + 0x2CU)
 #define CR1_DIR  BIT(4)
 
-/* Sums over the current report interval; written by the callback. */
+/* Q16 duty of \p pm per mille. */
+#define DUTY(pm) ((uint16_t)POWER_STAGE_Q16_PERMILLE(pm))
+
+/* Sums over the current report interval in power-stage counts; written by the callback. */
 struct sums {
-	float ia, ib, ic, vbus;
-	float ia_min, ia_max;
+	int32_t ia, ib, ic;
+	uint32_t vbus;
+	int16_t ia_min, ia_max;
 	uint32_t lat_min, lat_max; /* Timer ticks from the peak to the callback. */
 	uint32_t n;
 };
@@ -66,9 +70,9 @@ static void on_cycle(const struct device *dev, const struct power_stage_sample *
 	wide = !wide;
 	(void)gpio_pin_set_dt(&dbg, wide ? 1 : 0);
 	if (IS_ENABLED(CONFIG_SAMPLE_DC_CURRENT)) {
-		power_stage_set_duty(dev, 0.50f, 0.47f, 0.53f);
+		power_stage_set_duty(dev, DUTY(500), DUTY(470), DUTY(530));
 	} else {
-		power_stage_set_duty(dev, 0.25f, wide ? 0.55f : 0.45f, 0.75f);
+		power_stage_set_duty(dev, DUTY(250), wide ? DUTY(550) : DUTY(450), DUTY(750));
 	}
 
 	acc.ia += s->ia;
@@ -82,9 +86,13 @@ static void on_cycle(const struct device *dev, const struct power_stage_sample *
 	acc.n++;
 }
 
-static int milli(float x)
+/* Mean of \p n samples summing to \p sum counts of \p lsb_u micro-units, in milli-units. */
+static int milli(int64_t sum, uint32_t n, uint32_t lsb_u)
 {
-	return (int)(x * 1000.0f + (x >= 0.0f ? 0.5f : -0.5f));
+	int64_t x = sum * (int64_t)lsb_u;
+	int64_t d = (int64_t)n * 1000;
+
+	return (int)((x + (x >= 0 ? d / 2 : -d / 2)) / d);
 }
 
 static void report(const char *what)
@@ -94,7 +102,8 @@ static void report(const char *what)
 	struct sums a = acc;
 
 	acc.n = 0U;
-	acc.ia = acc.ib = acc.ic = acc.vbus = 0.0f;
+	acc.ia = acc.ib = acc.ic = 0;
+	acc.vbus = 0U;
 	power_stage_stm32_cb_unmask(ps, was);
 
 	if (a.n == 0U) {
@@ -102,13 +111,15 @@ static void report(const char *what)
 		return;
 	}
 
-	float n = (float)a.n;
+	const struct power_stage_info *info = power_stage_get_info(ps);
+	uint32_t i_lsb = info->current_lsb_ua;
 
 	/* 72 timer ticks per us at 144 MHz; printed in 0.1 us. */
 	printk("%s: ia %d ib %d ic %d mA (ia %d..%d mA), vbus %d mV, %u samples, "
 	       "callback %u..%u x0.1 us after the peak\n",
-	       what, milli(a.ia / n), milli(a.ib / n), milli(a.ic / n), milli(a.ia_min),
-	       milli(a.ia_max), milli(a.vbus / n), a.n, a.lat_min * 10U / 144U,
+	       what, milli(a.ia, a.n, i_lsb), milli(a.ib, a.n, i_lsb), milli(a.ic, a.n, i_lsb),
+	       milli(a.ia_min, 1U, i_lsb), milli(a.ia_max, 1U, i_lsb),
+	       milli(a.vbus, a.n, info->vbus_lsb_uv), a.n, a.lat_min * 10U / 144U,
 	       a.lat_max * 10U / 144U);
 }
 
@@ -123,10 +134,10 @@ int main(void)
 
 	const struct power_stage_info *info = power_stage_get_info(ps);
 
-	printk("PWM %u Hz (ts %u ns), max duty %u/1000, dead time %u ns (gate driver)\n",
-	       (unsigned int)(1.0f / info->ts + 0.5f), (unsigned int)(info->ts * 1e9f + 0.5f),
-	       (unsigned int)(info->max_duty * 1000.0f + 0.5f),
-	       (unsigned int)(info->dead_time * 1e9f + 0.5f));
+	printk("PWM %u Hz (ts %u ns), max duty %u/65536, dead time %u ns (gate driver), "
+	       "%u uA and %u uV per count\n",
+	       (1000000000U + info->ts_ns / 2U) / info->ts_ns, info->ts_ns, info->max_duty,
+	       info->dead_time_ns, info->current_lsb_ua, info->vbus_lsb_uv);
 
 	(void)power_stage_register_cb(ps, on_cycle, NULL);
 	if (IS_ENABLED(CONFIG_SAMPLE_DC_CURRENT)) {

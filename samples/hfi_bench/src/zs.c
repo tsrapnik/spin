@@ -95,6 +95,7 @@ static atomic_t st_n;
 
 static struct foc_cycle cyc; /* ISR only (while active). */
 static bool pwm_on;
+static float i_lsb, v_lsb; /* Power-stage counts, A and V; set by zs_init(). */
 static atomic_t active;
 
 /* Mechanical-order detent (zs mech), in the frame it was identified in. */
@@ -142,8 +143,10 @@ void zs_isr(const struct device *dev, const struct power_stage_sample *s)
 		foc_cycle_trip(&cyc, FOC_FAULT_EXT);
 	}
 
-	struct foc_abc duty =
-		foc_cycle_step(&cyc, c, (struct foc_abc){s->ia, s->ib, s->ic}, s->vbus, out);
+	struct foc_abc i = {
+		.a = (float)s->ia * i_lsb, .b = (float)s->ib * i_lsb, .c = (float)s->ic * i_lsb};
+	struct foc_duty_q16 duty =
+		foc_duty_q16(foc_cycle_step(&cyc, c, i, (float)s->vbus * v_lsb, out));
 
 	atomic_inc(&st_n);
 	if (!is_on(out->state)) {
@@ -223,9 +226,11 @@ int zs_start(float rpm)
 	const struct power_stage_info *info = power_stage_get_info(ps);
 	struct foc_cycle_cfg cc = cycle_cfg;
 
-	cc.ts = info->ts;
-	cc.max_duty = info->max_duty;
-	cc.t_adv = FOC_ADVANCE_PERIODS * info->ts;
+	cc.ts = (float)info->ts_ns * 1e-9f;
+	cc.max_duty = foc_duty_from_q16(info->max_duty);
+	cc.t_adv = FOC_ADVANCE_PERIODS * cc.ts;
+	i_lsb = (float)info->current_lsb_ua * 1e-6f;
+	v_lsb = (float)info->vbus_lsb_uv * 1e-6f;
 	cc.delay = info->duty_delay;
 
 	k_mutex_lock(&lock, K_FOREVER);

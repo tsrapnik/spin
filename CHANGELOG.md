@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Power-stage API in raw hardware units (v6, F1), so drivers need no floating point: samples are ADC counts
+  (`int16_t` currents with the offset removed, `uint16_t` bus voltage), duties Q16 `uint16_t` (value / 65536);
+  `power_stage_info` gives `ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv` and `max_duty` in Q16
+  (was float `ts`, `dead_time`, `max_duty`). `power_stage_clamp_duty()` works on Q16. Applications that use the
+  power stage directly convert with one multiply; `foc_duty_q16()` / `foc_duty_from_q16()` in `foc.h`.
+  New `include/pmsm/power_stage_scale.h` (count values from the devicetree). The STM32 driver no longer selects
+  the FPU.
+- `pmsm,sim-power-stage`: samples are always quantised: `current-lsb-microamps` defaults to 1000 (was 0 = no
+  quantisation); new `vbus-lsb-microvolts` (default 1000).
+
 ### Added
 
 - `samples/motor_demo`: a double tap on the motor housing switches the application, like the button. Needs the

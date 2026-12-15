@@ -24,6 +24,7 @@ struct ctl {
 	struct foc_cmd cmd;
 	struct foc_status st;
 	unsigned int div, k;
+	float i_lsb, v_lsb; /* Power-stage counts, A and V. */
 	bool on;
 };
 
@@ -41,8 +42,11 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 		foc_cycle_trip(&x->c, FOC_FAULT_EXT);
 	}
 
-	struct foc_abc i = {.a = smp->ia, .b = smp->ib, .c = smp->ic};
-	struct foc_abc d = foc_cycle_step(&x->c, &x->cmd, i, smp->vbus, &x->st);
+	struct foc_abc i = {.a = (float)smp->ia * x->i_lsb,
+			    .b = (float)smp->ib * x->i_lsb,
+			    .c = (float)smp->ic * x->i_lsb};
+	struct foc_duty_q16 d = foc_duty_q16(
+		foc_cycle_step(&x->c, &x->cmd, i, (float)smp->vbus * x->v_lsb, &x->st));
 	bool on = x->st.state != FOC_STATE_STOP && x->st.state != FOC_STATE_FAULT;
 
 	if (!on) {
@@ -62,13 +66,14 @@ static void before(void *f)
 	ps_test_reset(ps_manual);
 
 	const struct power_stage_info *info = power_stage_get_info(ps_manual);
+	const float ts = (float)info->ts_ns * 1e-9f;
 	/* As tests/sim/src/drive.c, with the timing from the power stage. */
 	const struct foc_cycle_cfg cc = {
-		.ts = info->ts,
+		.ts = ts,
 		.rs = FIT1036_RS,
 		.ls = FIT1036_LS,
-		.max_duty = info->max_duty,
-		.t_adv = FOC_ADVANCE_PERIODS * info->ts,
+		.max_duty = foc_duty_from_q16(info->max_duty),
+		.t_adv = FOC_ADVANCE_PERIODS * ts,
 		.delay = info->duty_delay,
 		.bw_current_hz = 500.0f,
 		.bw_obs_hz = 2000.0f,
@@ -101,7 +106,9 @@ static void before(void *f)
 	foc_seq_init(&ctl.s, &sc);
 	ctl.cmd = ctl.s.cmd;
 	ctl.st.state = FOC_STATE_STOP;
-	ctl.div = (unsigned int)lroundf(SEQ_TS / info->ts);
+	ctl.div = (unsigned int)lroundf(SEQ_TS / ts);
+	ctl.i_lsb = (float)info->current_lsb_ua * 1e-6f;
+	ctl.v_lsb = (float)info->vbus_lsb_uv * 1e-6f;
 	zassert_ok(power_stage_register_cb(ps_manual, on_sample, &ctl));
 }
 
@@ -113,7 +120,8 @@ static void after(void *f)
 
 static void run_s(float t)
 {
-	unsigned int n = (unsigned int)lroundf(t / power_stage_get_info(ps_manual)->ts);
+	unsigned int n =
+		(unsigned int)lroundf(t / ((float)power_stage_get_info(ps_manual)->ts_ns * 1e-9f));
 
 	zassert_ok(power_stage_sim_run(ps_manual, n));
 }

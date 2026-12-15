@@ -36,8 +36,9 @@ enum {
 struct ps_sim_config {
 	struct plant_params plant;
 	struct power_stage_info info;
-	float lsb;   /* Current quantisation step, A; 0 = none. */
-	float noise; /* Current noise sigma, A; 0 = none. */
+	float lsb;      /* Current count, A. */
+	float vbus_lsb; /* Bus-voltage count, V. */
+	float noise;    /* Current noise sigma, A; 0 = none. */
 	uint32_t seed;
 	uint32_t pwm_hz;
 	uint32_t tick_us; /* Timer period; 0: manual stepping. */
@@ -50,9 +51,9 @@ struct ps_sim_data {
 	struct plant p;
 	power_stage_cb_t cb;
 	void *user;
-	struct foc_abc duty;    /* Latest set_duty(), applied by plant_step(). */
+	struct foc_abc duty;    /* Latest set_duty() as 0..1, applied by plant_step(). */
 	struct foc_abc off_inj; /* Injected sense offset, A. */
-	struct foc_abc off_cal; /* Calibrated offset, removed from samples. */
+	int32_t off_cal[3];     /* Calibrated offset, counts, removed from samples. */
 	atomic_t flags;
 	uint64_t rng; /* xorshift64 state of the sense noise. */
 	uint64_t cycles;
@@ -84,18 +85,31 @@ static float gauss(struct ps_sim_data *data)
 	return s;
 }
 
-/* Raw sensed current: value plus injected offset plus noise, quantised. */
-static float sense(const struct ps_sim_config *cfg, struct ps_sim_data *data, float i, float off)
+/* \p x / \p lsb rounded and limited to [lo, hi]. */
+static int32_t to_counts(float x, float lsb, int32_t lo, int32_t hi)
+{
+	float n = roundf(x / lsb);
+
+	if (!(n >= (float)lo)) {
+		return lo;
+	}
+	return (n <= (float)hi) ? (int32_t)n : hi;
+}
+
+/* Raw sensed current in counts: value plus injected offset plus noise, quantised. */
+static int32_t sense(const struct ps_sim_config *cfg, struct ps_sim_data *data, float i, float off)
 {
 	float x = i + off;
 
 	if (cfg->noise > 0.0f) {
 		x += cfg->noise * gauss(data);
 	}
-	if (cfg->lsb > 0.0f) {
-		x = cfg->lsb * roundf(x / cfg->lsb);
-	}
-	return x;
+	return to_counts(x, cfg->lsb, INT16_MIN, INT16_MAX);
+}
+
+static int16_t sat16(int32_t x)
+{
+	return (int16_t)CLAMP(x, INT16_MIN, INT16_MAX);
 }
 
 /* One PWM period. Called with data->lock held. */
@@ -104,10 +118,10 @@ static void run_cycle(const struct device *dev, struct ps_sim_data *data)
 	const struct ps_sim_config *cfg = dev->config;
 	struct plant_sample ps = plant_sample(&data->p);
 	struct power_stage_sample s = {
-		.ia = sense(cfg, data, ps.ia, data->off_inj.a) - data->off_cal.a,
-		.ib = sense(cfg, data, ps.ib, data->off_inj.b) - data->off_cal.b,
-		.ic = sense(cfg, data, ps.ic, data->off_inj.c) - data->off_cal.c,
-		.vbus = ps.vbus,
+		.ia = sat16(sense(cfg, data, ps.ia, data->off_inj.a) - data->off_cal[0]),
+		.ib = sat16(sense(cfg, data, ps.ib, data->off_inj.b) - data->off_cal[1]),
+		.ic = sat16(sense(cfg, data, ps.ic, data->off_inj.c) - data->off_cal[2]),
+		.vbus = (uint16_t)to_counts(ps.vbus, cfg->vbus_lsb, 0, UINT16_MAX),
 		.flags = atomic_test_and_clear_bit(&data->flags, FLAG_BRK_PENDING)
 				 ? POWER_STAGE_FLAG_BREAK
 				 : 0U,
@@ -170,22 +184,27 @@ static int ps_sim_calibrate_offsets(const struct device *dev)
 	int n = (cfg->noise > 0.0f) ? CAL_SAMPLES : 1;
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 	struct plant_sample ps = plant_sample(&data->p);
-	struct foc_abc off = {0};
+	int32_t sum[3] = {0};
+	int32_t lim = (int32_t)(OFFSET_MAX / cfg->lsb);
 
 	for (int k = 0; k < n; k++) {
-		off.a += sense(cfg, data, ps.ia, data->off_inj.a);
-		off.b += sense(cfg, data, ps.ib, data->off_inj.b);
-		off.c += sense(cfg, data, ps.ic, data->off_inj.c);
+		sum[0] += sense(cfg, data, ps.ia, data->off_inj.a);
+		sum[1] += sense(cfg, data, ps.ib, data->off_inj.b);
+		sum[2] += sense(cfg, data, ps.ic, data->off_inj.c);
 	}
-	off.a /= (float)n;
-	off.b /= (float)n;
-	off.c /= (float)n;
+	for (int k = 0; k < 3; k++) {
+		/* Mean rounded to nearest (half away from zero). */
+		int32_t off = (sum[k] + (sum[k] >= 0 ? n / 2 : -n / 2)) / n;
 
-	if (fabsf(off.a) <= OFFSET_MAX && fabsf(off.b) <= OFFSET_MAX &&
-	    fabsf(off.c) <= OFFSET_MAX) {
-		data->off_cal = off;
-	} else {
-		ret = -ERANGE;
+		if (off < -lim || off > lim) {
+			ret = -ERANGE;
+		}
+		sum[k] = off;
+	}
+	if (ret == 0) {
+		for (int k = 0; k < 3; k++) {
+			data->off_cal[k] = sum[k];
+		}
 	}
 	k_spin_unlock(&data->lock, key);
 
@@ -214,16 +233,16 @@ static void ps_sim_disable(const struct device *dev)
 	data->duty = ZERO_DUTY;
 }
 
-static void ps_sim_set_duty(const struct device *dev, float da, float db, float dc)
+static void ps_sim_set_duty(const struct device *dev, uint16_t da, uint16_t db, uint16_t dc)
 {
 	const struct ps_sim_config *cfg = dev->config;
 	struct ps_sim_data *data = dev->data;
-	float m = cfg->info.max_duty;
+	uint16_t m = cfg->info.max_duty;
 
 	data->duty = (struct foc_abc){
-		.a = power_stage_clamp_duty(da, m),
-		.b = power_stage_clamp_duty(db, m),
-		.c = power_stage_clamp_duty(dc, m),
+		.a = foc_duty_from_q16(power_stage_clamp_duty(da, m)),
+		.b = foc_duty_from_q16(power_stage_clamp_duty(db, m)),
+		.c = foc_duty_from_q16(power_stage_clamp_duty(dc, m)),
 	};
 }
 
@@ -341,6 +360,9 @@ static DEVICE_API(power_stage, ps_sim_api) = {
 
 #define PS_SIM_DEFINE(n)                                                                           \
 	BUILD_ASSERT(DT_INST_PROP(n, pwm_frequency_hz) > 0, "pwm-frequency-hz must be > 0");       \
+	BUILD_ASSERT(DT_INST_PROP(n, current_lsb_microamps) > 0,                                   \
+		     "current-lsb-microamps must be > 0");                                         \
+	BUILD_ASSERT(DT_INST_PROP(n, vbus_lsb_microvolts) > 0, "vbus-lsb-microvolts must be > 0"); \
 	BUILD_ASSERT(DT_INST_PROP(n, max_duty_permille) > 500 &&                                   \
 			     DT_INST_PROP(n, max_duty_permille) <= 1000,                           \
 		     "max-duty-permille must be in 501..1000");                                    \
@@ -366,12 +388,17 @@ static DEVICE_API(power_stage, ps_sim_api) = {
 			},                                                                         \
 		.info =                                                                            \
 			{                                                                          \
-				.ts = 1.0f / DT_INST_PROP(n, pwm_frequency_hz),                    \
-				.dead_time = DT_INST_PROP(n, dead_time_ns) * 1e-9f,                \
-				.max_duty = DT_INST_PROP(n, max_duty_permille) * 1e-3f,            \
+				.ts_ns = (1000000000U + DT_INST_PROP(n, pwm_frequency_hz) / 2U) /  \
+					 DT_INST_PROP(n, pwm_frequency_hz),                        \
+				.dead_time_ns = DT_INST_PROP(n, dead_time_ns),                     \
+				.current_lsb_ua = DT_INST_PROP(n, current_lsb_microamps),          \
+				.vbus_lsb_uv = DT_INST_PROP(n, vbus_lsb_microvolts),               \
+				.max_duty =                                                        \
+					POWER_STAGE_Q16_PERMILLE(DT_INST_PROP(n, max_duty_permille)), \
 				.duty_delay = DT_INST_PROP(n, duty_delay),                         \
 			},                                                                         \
 		.lsb = DT_INST_PROP(n, current_lsb_microamps) * 1e-6f,                             \
+		.vbus_lsb = DT_INST_PROP(n, vbus_lsb_microvolts) * 1e-6f,                          \
 		.noise = DT_INST_PROP(n, current_noise_microamps) * 1e-6f,                         \
 		.seed = DT_INST_PROP(n, noise_seed),                                               \
 		.pwm_hz = DT_INST_PROP(n, pwm_frequency_hz),                                       \

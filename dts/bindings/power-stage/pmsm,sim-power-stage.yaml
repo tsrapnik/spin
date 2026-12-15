@@ -33,7 +33,7 @@ properties:
     default: 950
     description: |
       Highest duty applied, per mille; the lowest is 1000 minus this.
-      Reported in power_stage_info.max_duty.
+      Reported in power_stage_info.max_duty as Q16 (rounded).
 
   duty-delay:
     type: int
@@ -108,11 +108,19 @@ properties:
 
   current-lsb-microamps:
     type: int
-    default: 0
+    default: 1000
     description: |
-      Current-sense quantisation step (ADC LSB in amperes); the raw sample
-      including offset and noise is rounded to it. 0: no quantisation.
-      IHM16M1 with 12-bit ADC at 3.3 V: about 1600.
+      Value of one current count (ADC LSB): the raw sample including offset
+      and noise is rounded to it, and samples are delivered in these counts
+      (power_stage_info.current_lsb_ua). Counts are int16_t, so the range is
+      +-32767 counts. IHM16M1 with 12-bit ADC at 3.3 V: about 1600.
+
+  vbus-lsb-microvolts:
+    type: int
+    default: 1000
+    description: |
+      Value of one bus-voltage count (power_stage_info.vbus_lsb_uv). Counts
+      are uint16_t: up to 65535 counts.
 
   current-noise-microamps:
     type: int

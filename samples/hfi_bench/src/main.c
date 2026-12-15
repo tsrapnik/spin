@@ -32,6 +32,12 @@ static unsigned int ns(float s)
 	return (unsigned int)(s * 1e9f + 0.5f);
 }
 
+/* \p part_ns in percent of \p whole_ns, rounded. */
+static unsigned int pct(unsigned int part_ns, uint32_t whole_ns)
+{
+	return (unsigned int)(((uint64_t)part_ns * 100U + whole_ns / 2U) / whole_ns);
+}
+
 /* ps timing: ADC interrupt timing since the previous call (as samples/motor_basic). */
 static int cmd_ps_timing(const struct shell *sh, size_t argc, char **argv)
 {
@@ -51,9 +57,9 @@ static int cmd_ps_timing(const struct shell *sh, size_t argc, char **argv)
 		    "%u interrupts since the last call, times in ns after the counter peak:", t.n);
 	shell_print(sh, "  entry   %u..%u", ns(t.entry_min), ns(t.entry_max));
 	shell_print(sh, "  run     mean %u, max %u (%u %% of the period)", ns(t.run_mean),
-		    ns(t.run_max), (unsigned int)(t.run_max / info->ts * 100.0f + 0.5f));
+		    ns(t.run_max), pct(ns(t.run_max), info->ts_ns));
 	shell_print(sh, "  end     max %u (%u %% of the period)", ns(t.end_max),
-		    (unsigned int)(t.end_max / info->ts * 100.0f + 0.5f));
+		    pct(ns(t.end_max), info->ts_ns));
 	shell_print(sh, "  late    %u (ended after the next peak; must be 0)", t.late);
 	if (t.late != 0U) {
 		shell_warn(sh, "ADC interrupt overran the period %u times", t.late);
