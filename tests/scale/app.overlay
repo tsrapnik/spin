@@ -1,0 +1,52 @@
+/* SPDX-License-Identifier: MIT */
+
+#include <pmsm/fit1036.dtsi>
+
+/*
+ * Two motors on two power stages: each base must be the largest over both
+ * (current and speed from motor1, voltage from motor0).
+ */
+/ {
+	ps0: power-stage-0 {
+		compatible = "pmsm,sim-power-stage";
+		FIT1036_DT_MOTOR;
+		current-lsb-microamps = <1598>;
+		tick-period-us = <0>;
+	};
+
+	ps1: power-stage-1 {
+		compatible = "pmsm,sim-power-stage";
+		FIT1036_DT_MOTOR;
+		current-lsb-microamps = <2000>;
+		pwm-frequency-hz = <36000>;
+		tick-period-us = <0>;
+	};
+
+	motor0: motor-0 {
+		compatible = "pmsm,motor";
+		power-stage = <&ps0>;
+		FIT1036_DT_MOTOR;
+		max-current-milliamps = <1400>;
+		start-current-milliamps = <1000>;
+		trip-current-milliamps = <3000>;
+		vbus-min-millivolts = <10000>;
+		vbus-max-millivolts = <30000>;
+		max-speed-rpm = <950>;
+	};
+
+	motor1: motor-1 {
+		compatible = "pmsm,motor";
+		power-stage = <&ps1>;
+		resistance-micro-ohms = <500000>;
+		inductance-nano-henries = <200000>;
+		flux-linkage-micro-webers = <5000>;
+		pole-pairs = <4>;
+		inertia-nano-kg-m2 = <10000>;
+		max-current-milliamps = <3000>;
+		start-current-milliamps = <2000>;
+		trip-current-milliamps = <6000>;
+		vbus-min-millivolts = <10000>;
+		vbus-max-millivolts = <24000>;
+		max-speed-rpm = <3000>;
+	};
+};
