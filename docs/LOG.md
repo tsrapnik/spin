@@ -2470,3 +2470,17 @@ detent; flick = 60 mNm for 150 ms to the next detent):
   at boot the axis was electrical 0 + 30°, an arbitrary angle from the rotor's d axis. Bench boot log: motor start
   (offset calibration) at 9 ms, sound at 181 ms (brief run ≈ 170 ms, as estimated), restart at 795 ms; no
   "not played". Before that all twelve tunes played once at 30° / 300 mA in motor_basic, each after a hold + stop.
+
+## v6: fixed-point core
+
+### Plan (2026-12-15)
+
+Plan reviewed with the user (PLAN.md, v6). Starting point: two earlier commits (`tmp/fixed-point.patch`, not
+applied). Their numbers, kept as the reference to beat:
+
+- Q32.32 in `int64_t`, one `foc.h` with a `foc_real` type: 10.0 k instructions per `foc_cycle_step` on a Cortex-M33
+  without FPU vs 23.0 k soft float and 1.1 k with the FPU; core text 60 KB vs 18 KB.
+- Per-unit Q3.28 in `int32_t` with bases from Kconfig (4 A, 32 V, 4000 rad/s): float build byte-identical in the
+  sim, cost not measured.
+- Both leaked the number type into the app (`motor_excite_fn`, trace samples, `hfi_bench`), which led to the
+  two-core design.
