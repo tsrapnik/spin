@@ -1,0 +1,204 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Out-of-line fixed-point primitives of pmsm/foc_fixed.h: division, square
+ * roots, gain construction and the arctangent.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <pmsm/foc_fixed.h>
+
+/* |x| of an int64_t as uint64_t (INT64_MIN included). */
+static uint64_t mag64(int64_t x)
+{
+	return (x < 0) ? (uint64_t)0 - (uint64_t)x : (uint64_t)x;
+}
+
+/* \p q (a magnitude) with the sign \p neg, saturated to +-FOC_Q_MAX. */
+static foc_q signed_sat(uint64_t q, bool neg)
+{
+	foc_q r = (q > (uint64_t)FOC_Q_MAX) ? FOC_Q_MAX : (foc_q)q;
+
+	return neg ? -r : r;
+}
+
+foc_q foc_q_div(foc_q a, foc_q b)
+{
+	bool neg = (a < 0) != (b < 0);
+	uint64_t ua = mag64(a);
+	uint64_t ub = mag64(b);
+
+	if (ub == 0U) {
+		return (a == 0) ? 0 : signed_sat(UINT64_MAX, a < 0);
+	}
+	/* ua <= 2^31: ua 2^28 < 2^60, no overflow; round to nearest. */
+	return signed_sat(((ua << FOC_Q_FRAC) + (ub >> 1)) / ub, neg);
+}
+
+/* 1 / sqrt(x) at the middle of [k / 8, (k + 1) / 8), k = 8..31, Q2.30. */
+static const uint32_t rsqrt_tab[24] = {
+	1041682578U, 985333074U, 937238702U, 895562589U, 858993459U, 826566842U,
+	797555404U,  771398898U, 747657839U, 725981977U, 706088274U, 687745184U,
+	670761200U,  654976372U, 640255922U, 626485368U, 613566757U, 601415717U,
+	589959130U,  579133272U, 568882316U, 559157115U, 549914212U, 541115017U,
+};
+
+/*
+ * floor(sqrt(v)) for v < 2^63, without division: normalise to u = v 4^k in
+ * [2^62, 2^64), 1 / sqrt of its top 32 bits (t 2^-30 in [1, 4)) from the
+ * table and three Newton steps r = r (3 - t r^2) / 2 (3 % -> 1e-9), then
+ * sqrt(u) ~ t r and an exact correction (at most 5 steps, 0.26 on average
+ * over random inputs; tests/lib/foc_fixed test_arith checks against the
+ * digit-by-digit method).
+ */
+static uint64_t isqrt64(uint64_t v)
+{
+	if (v == 0U) {
+		return 0U;
+	}
+
+	int n = __builtin_clzll(v) & ~1;
+	uint64_t u = v << n;
+	uint32_t t = (uint32_t)(u >> 32);
+	uint32_t r = rsqrt_tab[(t >> 27) - 8U];
+
+	for (int k = 0; k < 3; k++) {
+		uint32_t r2 = (uint32_t)(((uint64_t)r * r) >> 30);
+		uint32_t tr2 = (uint32_t)(((uint64_t)t * r2) >> 30);
+
+		r = (uint32_t)(((uint64_t)r * ((3U << 30) - tr2)) >> 31);
+	}
+
+	/* t r 2^-29 = sqrt(t 2^-30) 2^31 ~ sqrt(u); y < 2^31.5, (y + 1)^2 < 2^64. */
+	uint64_t y = (((uint64_t)t * r) >> 29) >> (n / 2);
+
+	while (y * y > v) {
+		y--;
+	}
+	while ((y + 1U) * (y + 1U) <= v) {
+		y++;
+	}
+	return y;
+}
+
+foc_q foc_q_sqrt(foc_q x)
+{
+	if (x <= 0) {
+		return 0;
+	}
+	/* sqrt(x 2^-28) 2^28 = sqrt(x 2^28) for the raw x < 2^31: below 2^29.5, fits. */
+	return (foc_q)isqrt64((uint64_t)x << FOC_Q_FRAC);
+}
+
+foc_q foc_q_mag(foc_q a, foc_q b)
+{
+	uint64_t ua = mag64(a);
+	uint64_t ub = mag64(b);
+
+	/* Each square at most 2^62: the sum fits in 63 bits. */
+	return signed_sat(isqrt64(ua * ua + ub * ub), false);
+}
+
+struct foc_q_gain foc_q_gain_ratio(int64_t num, int64_t den)
+{
+	bool neg = (num < 0) != (den < 0);
+	uint64_t a = mag64(num);
+	uint64_t b = mag64(den);
+
+	if (a == 0U) {
+		return FOC_Q_GAIN_ZERO;
+	}
+	if (b == 0U || a / b >= ((uint64_t)1 << 30)) {
+		return (struct foc_q_gain){.m = neg ? -INT32_MAX : INT32_MAX, .sh = 1};
+	}
+
+	/*
+	 * Long division: m = floor(a 2^sh / b) one bit at a time, until m has
+	 * 31 bits (m >= 2^30) or sh reaches 62. r < b <= 2^63, so 2 r fits.
+	 * sh starts at 1: the integer part is below 2^30, so m stays below 2^31.
+	 */
+	uint64_t m = a / b;
+	uint64_t r = a % b;
+	unsigned int sh = 0U;
+
+	while (sh < 62U && (sh == 0U || m < ((uint64_t)1 << 30))) {
+		bool carry = r >= b - r; /* 2 r >= b, without overflow */
+
+		r = carry ? r - (b - r) : 2U * r;
+		m = 2U * m + (carry ? 1U : 0U);
+		sh++;
+	}
+	/* Round to nearest with the next bit. */
+	if (r >= b - r) {
+		m++;
+		if (m >= ((uint64_t)1 << 31)) {
+			if (sh == 1U) {
+				/* Rounded up to 2^30: one step past the largest gain. */
+				return (struct foc_q_gain){.m = neg ? -INT32_MAX : INT32_MAX,
+							   .sh = 1};
+			}
+			m >>= 1;
+			sh--;
+		}
+	}
+	if (m == 0U) {
+		return FOC_Q_GAIN_ZERO;
+	}
+	return (struct foc_q_gain){.m = neg ? -(int32_t)m : (int32_t)m, .sh = (uint8_t)sh};
+}
+
+foc_ang foc_q_atan2(foc_q y, foc_q x)
+{
+	if (x == 0 && y == 0) {
+		return 0U;
+	}
+
+	/* Left half-plane: rotate by half a turn (negate both, in 64 bits for INT32_MIN). */
+	int64_t xx = x;
+	int64_t yy = y;
+	uint32_t z = 0U;
+
+	if (xx < 0) {
+		xx = -xx;
+		yy = -yy;
+		z = FOC_ANG_HALF;
+	}
+
+	/*
+	 * Normalise so that the larger component is in [2^28, 2^29): the
+	 * CORDIC gain (1.65) and the 45 degree rotation then stay below 2^31,
+	 * and small vectors keep all their bits.
+	 */
+	uint64_t big = (uint64_t)xx > mag64(yy) ? (uint64_t)xx : mag64(yy);
+	int n = 0;
+
+	while (big >= ((uint64_t)1 << 29)) {
+		big >>= 1;
+		n--;
+	}
+	while (big < ((uint64_t)1 << 28)) {
+		big <<= 1;
+		n++;
+	}
+
+	int32_t cx = (int32_t)((n >= 0) ? xx * ((int64_t)1 << n) : xx >> -n);
+	int32_t cy = (int32_t)((n >= 0) ? yy * ((int64_t)1 << n) : yy >> -n);
+
+	/* Vectoring mode: rotate (cx, cy) onto the x axis, summing the steps. */
+	for (int i = 0; i < FOC_Q_ATAN_N; i++) {
+		int32_t tx = cx;
+
+		if (cy > 0) {
+			cx += cy >> i;
+			cy -= tx >> i;
+			z += foc_q_atan_tab[i];
+		} else {
+			cx -= cy >> i;
+			cy += tx >> i;
+			z -= foc_q_atan_tab[i];
+		}
+	}
+	return z;
+}

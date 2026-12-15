@@ -23,3 +23,29 @@ tests:
     build_only: true
     platform_allow:
       - nucleo_c542rc
+  pmsm.lib.foc.fixed:
+    # The shared test bodies on the fixed-point core.
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+  pmsm.lib.foc.fixed.sanitize:
+    platform_allow:
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim/native/64
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_ASAN=y
+      - CONFIG_ASAN_RECOVER=n
+      - CONFIG_UBSAN=y
+  pmsm.lib.foc.fixed.build:
+    # The target: Cortex-M33 without FPU.
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_FPU=n
