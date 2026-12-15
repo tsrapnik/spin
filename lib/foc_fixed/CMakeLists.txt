@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+#
+# Fixed-point FOC core (CONFIG_PMSM_FOC_FIXED).
+
+zephyr_library()
+zephyr_library_sources(
+  q.c
+  tables.c
+  transforms.c
+  svpwm.c
+  pi.c
+  gains.c
+  foc.c
+  observer.c
+  pll.c
+  hfi.c
+  cycle.c
+  harm.c
+  seq.c
+)
+
+# Per-PWM-cycle parts into SRAM, as lib/foc; gains.c, hfi.c (init) and the sequencer stay in flash.
+if(CONFIG_PMSM_RAM_TEXT)
+  zephyr_code_relocate(
+    FILES q.c tables.c transforms.c svpwm.c pi.c foc.c observer.c pll.c cycle.c
+    LOCATION RAM_TEXT
+  )
+endif()

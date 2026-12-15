@@ -1,0 +1,27 @@
+common:
+  tags:
+    - pmsm
+    - foc
+tests:
+  pmsm.lib.foc_fixed:
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+  pmsm.lib.foc_fixed.sanitize:
+    # ASan + UBSan, as pmsm.lib.foc.sanitize.
+    platform_allow:
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim/native/64
+    extra_configs:
+      - CONFIG_ASAN=y
+      - CONFIG_ASAN_RECOVER=n
+      - CONFIG_UBSAN=y
+  pmsm.lib.foc_fixed.build:
+    # The target: Cortex-M33 without FPU.
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    extra_configs:
+      - CONFIG_FPU=n

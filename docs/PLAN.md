@@ -105,22 +105,22 @@ MCSDK, TI MotorWare/C2000 IQmath, NXP RTCESL/AMMCLIB or similar.
 ### F3 Q primitives
 - [x] F3.1 `foc_fixed.h` basics: Q3.28 multiply/divide (rounding, saturation), `uint32_t` angle, sin/cos (table +
   interpolation), sqrt, atan2, gain format; ztests against double references, extreme-value tests
-- [ ] F3.2 Test adapter headers for both cores; first shared test bodies (transforms)
+- [x] F3.2 Test adapter headers for both cores; first shared test bodies (transforms)
 
 ### F4 Per-cycle path
-- [ ] F4.1 Transforms, SVPWM, PI, current loop, duty history; shared tests
-- [ ] F4.2 Observer, PLL; shared tests
-- [ ] F4.3 `cycle.c` without HFI (faults, forced angle, angle select); shared tests
+- [x] F4.1 Transforms, SVPWM, PI, current loop, duty history; shared tests
+- [x] F4.2 Observer, PLL; shared tests
+- [x] F4.3 `cycle.c` without HFI (faults, forced angle, angle select); shared tests
 
 ### F5 Sequencer
-- [ ] F5.1 Harmonic tables and fit, `seq.c` (startup, speed, position, torque, detents); shared tests
+- [x] F5.1 Harmonic tables and fit, `seq.c` (startup, speed, position, torque, detents); shared tests
 
 ### F6 HF injection
-- [ ] F6.1 `hfi.c` and its use in `cycle.c`/`seq.c`; shared tests incl. `tests/sim` HFI start
+- [x] F6.1 `hfi.c` and its use in `cycle.c`/`seq.c`; shared tests incl. `tests/sim` HFI start
 
 ### F7 Motor glue split (float build, no behaviour change)
-- [ ] F7.1 `motor.c` glue + `motor_float.c`; internal interface header
-- [ ] F7.2 `motor_shell.c` split the same way; `tests/motor` unchanged and passing
+- [x] F7.1 `motor.c` glue + `motor_float.c`; internal interface header
+- [x] F7.2 `motor_shell.c` split the same way; `tests/motor` unchanged and passing
 
 ### F8 Fixed motor API
 - [ ] F8.1 `motor.h` fixed variant (milli-SI), `motor_fixed.c`, fixed shell part

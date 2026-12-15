@@ -2648,3 +2648,90 @@ applied). Their numbers, kept as the reference to beat:
   `foc_duty_q16()`, against the driver's float work that went away. Accepted as within the run-to-run spread of
   the earlier measurements (F0.2 patched vs unpatched build differed by 0.3 µs). `motor status` `late 6` (motor
   thread) as in F0.2.
+
+### F7 Motor glue split (2026-12-15, commit ea6d8c4)
+
+- `subsys/motor/motor.c` is the kernel glue (device, thread, timer, lock, cmd/status double buffers, excitation
+  and trace switching, the number-free `motor.h` functions); no arithmetic, no `foc_*` call. The numeric part,
+  `motor_float.c` (`CONFIG_PMSM_FOC_FLOAT`): DT values and gains, `foc_cycle`/`foc_seq`, sample conversion and Q16
+  duties, the excitation current loop, the rotor-still check, every `motor.h` function with numbers.
+- Interface `subsys/motor/motor_num.h` (the only build switch: `foc.h` or `foc_fixed.h`): opaque
+  `struct motor_num`/`motor_num_cfg` per build, instances `MOTOR_NUM_INST(n)`/`MOTOR_NUM_CFG(n)`; interrupt:
+  `motor_num_cycle`/`_trip`/`_trace`/`_excite`; thread: `motor_num_step`/`_stop`/`_init`; glue services
+  `motor_lock`, `motor_status_latest`, `motor_excite_arm`, …. The glue copies `foc_cmd`/`foc_status`, so both
+  cores keep these type names and the `FOC_STATE_*`/`FOC_FAULT_*` names.
+- Shell: `motor_shell.c` (table, devices, states, faults, errors, trace recording) + `motor_shell_float.c`
+  (parse/print numbers), `motor_shell.h`.
+- nucleo_c542rc motor_basic: flash 106 880 → 106 336 B, RAM 58 520 → 58 144 B, SRAM code (`__ramfunc`)
+  2048 → 1664 B; per-cycle path (`on_sample` + excitation) 1292 → 902 B, one extra call per interrupt
+  (`on_sample` → `motor_num_cycle`, ≈ 10 cycles, not measured).
+- `pmsm.motor.hfi` exceeded twister's 60 s under load average 23 (also before F7; 30 s alone): tests/motor
+  timeout 300 s.
+
+### F5.1 Fixed sequencer and harmonics (2026-12-15)
+
+- `lib/foc_fixed/seq.c` (9.6 KB text, flash), `harm.c` (0.8 KB): integer port of `lib/foc/seq.c`, written anew (the
+  earlier patch's seq.c kept float settings). Same API names as `foc.h`. Units: electrical per-unit speed,
+  `foc_pos` positions in electrical angle units (64 bit, adds wrap modulo 2⁶⁴), accelerations as speed change per
+  step, durations in steps; `ts` and the rotor model `k_acc = pp · K_t · I_b · t_s / (J · ω_b)` as `foc_q_gain`
+  (replaces J and ψ). The motor glue converts mechanical milli-SI (F8).
+- Integer details: braking curve from the integer root of the exact Q56 sum (h² rounded to Q3.28 first lost
+  precision: the profile undershot and crept back), `exp(−x)` by series, observer in steps, polarity timing in
+  64 bit, pole pairs capped at 65535. 64-bit divisions only at init and in the 1 kHz step.
+- Bugs the tests found: gains from angle units must carry the 2²⁸ scale; signed overflow in the PI limits at
+  extreme `i_max`.
+- Tests (`tests/lib/foc_fixed`: `test_seq.c` 21, `test_harm.c` 5, `test_seq_edge.c` 3; bases I 2 A, ω 2000 rad/s,
+  pp 11, 1 ms): landing, ramps and the I/f ramp exact (float: 10⁻⁴ rad); measured speed 10⁻⁴ rad/s (float 10⁻³);
+  looser: harmonic fit 5 · 10⁻⁵ pu (float 10⁻⁴ A), acceleration feedforward 10⁻⁴ relative (float 10⁻⁶ A
+  absolute; the acceleration is quantised). New: polarity test, observer convergence, turn-counter wrap,
+  extreme values for every setting and status field. The mechanical alignment result is only covered by the
+  sim drive (F8). Separate fixed tests, not shared bodies (the shared adapter came later, F3.2).
+- nucleo_c542rc `CONFIG_FPU=n`: no soft-float routine from seq.c/harm.c.
+
+### F3.2, F4, F6 Fixed per-cycle core and shared tests (2026-12-15)
+
+- `lib/foc_fixed/{transforms,svpwm,pi,gains,foc,observer,pll,hfi,cycle}.c` mirror `lib/foc` (file and function
+  names). `foc_cycle_cfg` all per unit: time as t_s · ω_base, bandwidths as 2πf/ω_base (must stay < 8 pu: with
+  the 2 kHz observer, ω_base > 1600 rad/s), `max_duty` Q16, `omega_avg_angle` a `foc_ang`, new
+  `omega_avg_n_max` (speed-average window in cycles; the core does not know the time base, the caller sets it
+  from 6.4 ms / t_s; 0 = 128). `foc_cycle_step` returns `struct foc_duty_q16` directly.
+- Gains integer-only from per-unit parameters: current K_p = L · bw, K_i t_s = R · bw · t_s; PLL K_p = 2 bw,
+  K_i t_s = bw² t_s; observer pole via `foc_q_exp_neg` (int64 Q30). Gains with a negative mantissa or a shift
+  outside 1..62 become 0 (`pi.c`, `hfi.c`).
+- No division per cycle: 1/x by Newton (`foc_q_recip`); the only 64-bit division in the `foc_cycle_step` call
+  graph is in `fill_status` while a POLARITY window is open. The q-axis limit and |e| use `isqrt64` with a
+  24-entry 1/√ table, three Newton steps and an exact correction (replaced a bit-by-bit 64-bit loop).
+  `foc_q_sat` checks the high word against the sign of the low word; `foc_q_gmul` rounds with one variable
+  64-bit shift. No soft-float call in the nucleo `CONFIG_FPU=n` disassembly.
+- **Cost** (qemu-arm cortex-m33, -Os, instructions per `foc_cycle_step`, mean of 100): RUN 2650 fixed vs 1084
+  float; HF_LOCK with HFI 3080 vs 1346 (3910 before the sqrt/sat/gmul work). The float step takes 2565 cycles on
+  the board for 1346 instructions (≈ 1.9 CPI); at 1.2–1.5 CPI for integer code the fixed step would be
+  3700–4600 cycles, 1.4–1.8 × the FPU build; the 3 × budget holds up to 2.5 CPI. Board measurement in F9.
+  Size: `foc_cycle_step` 4984 B fixed vs 3272 B float; per-cycle parts ≈ 16.0 KB fixed (incl. 2.1 KB `q.c` and
+  tables) vs 9.1 KB float. RAM_TEXT list: q.c tables.c transforms.c svpwm.c pi.c foc.c observer.c pll.c cycle.c.
+- Observer EMF error up to 1.4 · 10⁻⁴ V on 13 V: two table rotations per step (half-period rotation).
+- **Shared tests (F3.2):** `tests/lib/foc/include/foc_test_core.h` picks `foc_test_float.h` or `foc_test_fixed.h`
+  (test bases 10 A / 24 V / 4000 rad/s). Shared bodies: transforms, svpwm, PI, current loop, observer, PLL; new
+  scenarios `pmsm.lib.foc.fixed`, `.fixed.sanitize`, `.fixed.build` (`CONFIG_FPU=n`). Float-only files: gains,
+  harm, seq, hfi, cycle, nonfinite (the fixed core has its own in `tests/lib/foc_fixed`: `test_cycle.c` with two
+  closed loops on a salient plant model `fx_plant.h` — sensorless RUN at ±600 and 300 rad/s within 0.03 rad,
+  1 %, 0.02 A; HF lock at standstill within 0.03 rad — `test_hfi.c`, `test_gains.c`, and `test_extreme.c`, the
+  counterpart of `test_nonfinite.c`: INT32_MIN/MAX, ±full scale, ±1 LSB, angle wraps, bad gains, random fuzz
+  of the cycle). Float tolerances unchanged. Fixed-only tolerances:
+
+  | Test | Float | Fixed | Why |
+  |---|---|---|---|
+  | transforms | 10⁻⁶…10⁻⁵ | 10⁻⁵ (park aligned 10⁻⁴ A, round trip 2 · 10⁻⁵) | sine table 4.8 · 10⁻⁶ |
+  | svpwm vmax, back to αβ, duty → αβ | 10⁻⁵ / 10⁻⁴ V | 2 · 24 V / 65536 = 0.73 mV | Q16 duty |
+  | svpwm centring / overmodulation | 10⁻⁶ / 0.95 | 1/65536 / Q16 limit 0.949997 | Q16 duty |
+  | PI | — | values / 16, same 10⁻⁶ | ±10 outside Q3.28 |
+  | current: measured Park / advance | 10⁻⁵ A / 10⁻⁴ rad | 10⁻⁴ A / 10⁻³ rad | sine table, Q16 |
+  | current: large reference | 100 A | 50 A | range |
+  | observer EMF | 10⁻⁴ V | 3 · 10⁻⁴ V | table rotations |
+  | observer duty history step | 1.0 | 0.125 | Q16 range |
+  | PLL low-EMF error | 10⁻⁶ | 10⁻⁵ | — |
+
+- Results: tests/lib/foc + tests/lib/foc_fixed, 9 configurations (native_sim, native_sim/native/64 with ASan +
+  UBSan, nucleo_c542rc build `CONFIG_FPU=n`), 486/486 cases.
+- For F8: `foc_fixed.h` reuses the `foc.h` names, and `plant.h` includes `foc.h`: a fixed-build file must not
+  include both (the plant needs its own types).
