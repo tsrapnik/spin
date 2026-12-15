@@ -68,6 +68,16 @@ static float gauss(uint32_t *s)
 	return sum - 6.0f;
 }
 
+/* The duty as the power stage applies it: rounded to Q16 (as motor.c sends it). */
+static struct foc_abc q16(struct foc_abc d)
+{
+	struct foc_duty_q16 q = foc_duty_q16(d);
+
+	return (struct foc_abc){.a = foc_duty_from_q16(q.a),
+				.b = foc_duty_from_q16(q.b),
+				.c = foc_duty_from_q16(q.c)};
+}
+
 void drive_cycle(struct drive *d)
 {
 	if (!d->manual && d->k % d->div == 0U) {
@@ -90,7 +100,7 @@ void drive_cycle(struct drive *d)
 
 	d->pwm = d->st.state != FOC_STATE_STOP && d->st.state != FOC_STATE_FAULT;
 	if (d->pwm) {
-		plant_step(&d->p, duty);
+		plant_step(&d->p, q16(duty));
 	} else {
 		plant_coast(&d->p);
 	}

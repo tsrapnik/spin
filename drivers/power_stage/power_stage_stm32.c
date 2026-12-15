@@ -33,7 +33,6 @@
 #define DT_DRV_COMPAT pmsm_stm32_power_stage
 
 #include <errno.h>
-#include <math.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/clock_control.h>
 #include <zephyr/drivers/clock_control/stm32_clock_control.h>
@@ -51,6 +50,7 @@
 #include <stm32_ll_sbs.h>
 #endif
 #include <pmsm/power_stage.h>
+#include <pmsm/power_stage_scale.h>
 #include <pmsm/power_stage_stm32.h>
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
 #include <cmsis_core.h>
@@ -77,12 +77,13 @@ LOG_MODULE_REGISTER(pmsm_power_stage_stm32, CONFIG_PMSM_POWER_STAGE_LOG_LEVEL);
 #define ADC_CLK_MAX 36000000U
 
 #define ADC_FULL_SCALE 4096.0f
+#define ADC_COUNTS     PMSM_ADC12_COUNTS
 
 /* Samples averaged by power_stage_calibrate_offsets(). */
 #define CAL_SAMPLES 256
 
-/* Largest deviation from the nominal offset calibration accepts, A. */
-#define OFFSET_MAX 1.0f
+/* Largest deviation from the nominal offset calibration accepts, uA. */
+#define OFFSET_MAX_UA 1000000U
 
 /* brk_pol value for "no break input". */
 #define BRK_NONE UINT32_MAX
@@ -113,8 +114,8 @@ struct ps_stm32_config {
 	struct gpio_dt_spec en[N_PHASES];
 	struct gpio_dt_spec stby;
 	uint32_t pwm_hz;
-	float max_duty;
-	float dead_time;
+	uint16_t max_duty; /* Q16 */
+	uint32_t dead_time_ns;
 
 	ADC_TypeDef *adc;
 	const struct stm32_pclken *adc_pclken; /* Gate, kernel source. */
@@ -130,44 +131,47 @@ struct ps_stm32_config {
 	uint8_t aux_smp; /* Index into adc_smp_ll. */
 	uint32_t lead_ns;
 	uint32_t brk_pol;  /* LL_TIM_BREAK_POLARITY_*, or BRK_NONE. */
-	float i_scale;     /* A per count (sign: count above offset = current out of the motor). */
-	float vbus_scale;  /* V per count. */
-	float off_nominal; /* Nominal current offset, counts. */
+	/* Value of a current count, uA (count above offset = current out of the motor). */
+	uint32_t i_lsb_ua;
+	uint32_t vbus_lsb_uv; /* Value of a bus-voltage count, uV. */
+	int32_t off_nominal;  /* Nominal current offset, counts. */
+	int32_t off_lim;      /* OFFSET_MAX_UA in counts. */
 };
 
 struct ps_stm32_data {
 	struct power_stage_info info;
-	float arr; /* Auto-reload value as float, for duty -> compare. */
+	uint32_t arr; /* Auto-reload value, for duty -> compare. */
 	power_stage_cb_t cb;
 	void *user;
 	bool enabled;
 	bool brk_seen;       /* Break flag set at the previous poll (already reported). */
-	float off[N_PHASES]; /* Current offsets, counts. */
-	/* Duties written last (latched at the next peak) and the two before. */
-	float d_next[N_PHASES];
-	float d_cur[N_PHASES];
-	float d_old[N_PHASES];
+	int32_t off[N_PHASES]; /* Current offsets, counts. */
+	/* Duties written last (latched at the next peak) and the two before, Q16. */
+	uint16_t d_next[N_PHASES];
+	uint16_t d_cur[N_PHASES];
+	uint16_t d_old[N_PHASES];
 	atomic_t cal_left;
 	uint32_t cal_sum[N_PHASES];
 	struct k_mutex aux_lock; /* One regular conversion at a time. */
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
-	float tick;     /* Timer tick, s. */
-	float cpu_tick; /* CPU cycle, s. */
+	float tick;            /* Timer tick, s. */
+	float cpu_tick;        /* CPU cycle, s. */
+	uint32_t cyc_per_tick; /* CPU cycles per timer tick, Q16. */
 	struct {
 		uint32_t n;
 		uint32_t entry_min, entry_max; /* Timer ticks after the peak. */
 		uint64_t run_sum;              /* CPU cycles. */
 		uint32_t run_max;
-		float end_max; /* s */
+		uint32_t end_max; /* CPU cycles after the peak. */
 		uint32_t late; /* Ended after the next peak. */
 	} tm;
 #endif
 };
 
-/* Compare value for duty \p d; \p d is clamped, so the result is in 0..ARR. */
-static inline uint32_t duty_to_ccr(const struct ps_stm32_data *data, float d)
+/* Compare value for Q16 duty \p d, rounded; in 0..ARR (ARR < 2^16). */
+static inline uint32_t duty_to_ccr(const struct ps_stm32_data *data, uint16_t d)
 {
-	return (uint32_t)(d * data->arr + 0.5f);
+	return ((uint32_t)d * data->arr + 32768U) >> 16;
 }
 
 /*
@@ -199,12 +203,12 @@ void power_stage_stm32_cb_unmask(const struct device *dev, bool was)
 	cb_unmask(dev->config, was);
 }
 
-HOT static void write_duty(const struct device *dev, float da, float db, float dc)
+HOT static void write_duty(const struct device *dev, uint16_t da, uint16_t db, uint16_t dc)
 {
 	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
-	float m = cfg->max_duty;
-	float d[N_PHASES] = {
+	uint16_t m = cfg->max_duty;
+	uint16_t d[N_PHASES] = {
 		power_stage_clamp_duty(da, m),
 		power_stage_clamp_duty(db, m),
 		power_stage_clamp_duty(dc, m),
@@ -261,10 +265,10 @@ static bool poll_break(const struct device *dev)
 static int shortest_window(const struct ps_stm32_data *data)
 {
 	int worst = 0;
-	float dmax = -1.0f;
+	int32_t dmax = -1;
 
 	for (int k = 0; k < N_PHASES; k++) {
-		float d = fmaxf(data->d_cur[k], data->d_old[k]);
+		int32_t d = MAX(data->d_cur[k], data->d_old[k]);
 
 		if (d > dmax) {
 			dmax = d;
@@ -307,7 +311,7 @@ static void timing_record(const struct ps_stm32_config *cfg, struct ps_stm32_dat
 	if (LL_TIM_IsActiveFlag_UPDATE(cfg->tim)) {
 		data->tm.late++;
 	}
-	float end = (float)entry * data->tick + (float)run * data->cpu_tick;
+	uint32_t end = (uint32_t)(((uint64_t)entry * data->cyc_per_tick) >> 16) + run;
 
 	if (data->tm.n == 0U || entry < data->tm.entry_min) {
 		data->tm.entry_min = entry;
@@ -357,10 +361,11 @@ HOT static void ps_stm32_adc_isr(const struct device *dev)
 		(void)atomic_dec(&data->cal_left);
 	}
 
-	float i[N_PHASES];
+	/* |offset - raw| < 4096 counts: the sums below fit int16_t. */
+	int32_t i[N_PHASES];
 
 	for (int k = 0; k < N_PHASES; k++) {
-		i[k] = (data->off[k] - (float)raw[k]) * cfg->i_scale;
+		i[k] = data->off[k] - (int32_t)raw[k];
 	}
 
 	int drop = shortest_window(data);
@@ -368,10 +373,10 @@ HOT static void ps_stm32_adc_isr(const struct device *dev)
 	i[drop] = -(i[(drop + 1) % N_PHASES] + i[(drop + 2) % N_PHASES]);
 
 	struct power_stage_sample s = {
-		.ia = i[0],
-		.ib = i[1],
-		.ic = i[2],
-		.vbus = (float)raw[3] * cfg->vbus_scale,
+		.ia = (int16_t)i[0],
+		.ib = (int16_t)i[1],
+		.ic = (int16_t)i[2],
+		.vbus = raw[3],
 		.flags = poll_break(dev) ? POWER_STAGE_FLAG_BREAK : 0U,
 	};
 
@@ -424,7 +429,7 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 		.entry_max = (float)tm.entry_max * data->tick,
 		.run_mean = (float)tm.run_sum / (float)tm.n * data->cpu_tick,
 		.run_max = (float)tm.run_max * data->cpu_tick,
-		.end_max = tm.end_max,
+		.end_max = (float)tm.end_max * data->cpu_tick,
 		.late = tm.late,
 	};
 	return 0;
@@ -494,7 +499,7 @@ static int ps_stm32_calibrate_offsets(const struct device *dev)
 
 	/* CAL_SAMPLES PWM periods, with a generous margin. */
 	int64_t deadline =
-		k_uptime_get() + 10 + (int64_t)(4.0f * CAL_SAMPLES * data->info.ts * 1e3f);
+		k_uptime_get() + 10 + (int64_t)(4U * CAL_SAMPLES * data->info.ts_ns / 1000000U);
 
 	while (atomic_get(&data->cal_left) > 0) {
 		if (k_uptime_get() > deadline) {
@@ -505,12 +510,13 @@ static int ps_stm32_calibrate_offsets(const struct device *dev)
 		k_msleep(1);
 	}
 
-	float off[N_PHASES];
-	float lim = OFFSET_MAX / cfg->i_scale;
+	int32_t off[N_PHASES];
 
 	for (int k = 0; k < N_PHASES; k++) {
-		off[k] = (float)data->cal_sum[k] / (float)CAL_SAMPLES;
-		if (!(fabsf(off[k] - cfg->off_nominal) <= lim)) {
+		/* Mean, rounded to nearest. */
+		off[k] = (int32_t)((data->cal_sum[k] + CAL_SAMPLES / 2U) / CAL_SAMPLES);
+		if (off[k] < cfg->off_nominal - cfg->off_lim ||
+		    off[k] > cfg->off_nominal + cfg->off_lim) {
 			LOG_ERR("%s: phase %c offset %d counts, nominal %d", dev->name, 'a' + k,
 				(int)off[k], (int)cfg->off_nominal);
 			return -ERANGE;
@@ -581,10 +587,11 @@ static void ps_stm32_disable(const struct device *dev)
 
 	set_enables(cfg, 0);
 	data->enabled = false;
-	write_duty(dev, 0.5f, 0.5f, 0.5f);
+	write_duty(dev, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF);
 }
 
-HOT static void ps_stm32_set_duty(const struct device *dev, float da, float db, float dc)
+HOT static void ps_stm32_set_duty(const struct device *dev, uint16_t da, uint16_t db,
+				  uint16_t dc)
 {
 	write_duty(dev, da, db, dc);
 }
@@ -687,8 +694,8 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 	uint32_t half = tim_clk / (2U * cfg->pwm_hz);
 	uint32_t psc = (half - 1U) / 65536U;
 	uint32_t arr = half / (psc + 1U);
-	float tick = (float)(psc + 1U) / (float)tim_clk;
-	uint32_t lead = (uint32_t)((float)cfg->lead_ns * 1e-9f / tick + 0.5f);
+	uint32_t tick_hz = tim_clk / (psc + 1U);
+	uint32_t lead = (uint32_t)(((uint64_t)cfg->lead_ns * tick_hz + 500000000U) / 1000000000U);
 
 	if (arr < ARR_MIN) {
 		LOG_ERR("%s: %u Hz PWM too fast for a %u Hz timer clock", dev->name, cfg->pwm_hz,
@@ -700,15 +707,19 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 		return -EINVAL;
 	}
 
-	data->arr = (float)arr;
+	data->arr = arr;
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
-	data->tick = tick;
+	data->tick = (float)(psc + 1U) / (float)tim_clk;
 	data->cpu_tick = 1.0f / (float)sys_clock_hw_cycles_per_sec();
+	data->cyc_per_tick =
+		(uint32_t)(((uint64_t)sys_clock_hw_cycles_per_sec() * (psc + 1U) << 16) / tim_clk);
 	cyccnt_on();
 #endif
 	data->info = (struct power_stage_info){
-		.ts = 2.0f * (float)arr * tick,
-		.dead_time = cfg->dead_time,
+		.ts_ns = (uint32_t)((2000000000ULL * arr * (psc + 1U) + tim_clk / 2U) / tim_clk),
+		.dead_time_ns = cfg->dead_time_ns,
+		.current_lsb_ua = cfg->i_lsb_ua,
+		.vbus_lsb_uv = cfg->vbus_lsb_uv,
 		.max_duty = cfg->max_duty,
 		.duty_delay = 1U,
 	};
@@ -738,7 +749,7 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 		LL_TIM_OC_SetPolarity(tim, ch[i], LL_TIM_OCPOLARITY_HIGH);
 		LL_TIM_OC_EnablePreload(tim, ch[i]);
 	}
-	write_duty(dev, 0.5f, 0.5f, 0.5f);
+	write_duty(dev, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF);
 
 	/* ADC trigger: OC4REF high from lead ticks before the peak to as many after. */
 	LL_TIM_OC_SetMode(tim, LL_TIM_CHANNEL_CH4, LL_TIM_OCMODE_PWM2);
@@ -772,7 +783,7 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 	LL_TIM_EnableAllOutputs(tim); /* No effect while the break input is active. */
 	LL_TIM_EnableCounter(tim);
 
-	int ret = check_update_at_peak(cfg, (uint32_t)(data->info.ts * 1e6f) + 1U);
+	int ret = check_update_at_peak(cfg, data->info.ts_ns / 1000U + 1U);
 
 	if (ret != 0) {
 		LL_TIM_DisableCounter(tim);
@@ -933,8 +944,14 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 #define TIMER(n)   DT_INST_PARENT(n)
 #define ADC(n)     DT_INST_PHANDLE(n, adc)
 #define ADC_CC(n)  DT_PARENT(ADC(n)) /* Common node: clocks. */
-#define VREF_V(n)  (DT_INST_PROP(n, adc_vref_millivolts) * 1e-3f)
-#define ADC_LSB(n) (VREF_V(n) / ADC_FULL_SCALE)
+#define VREF_MV(n)     ((uint64_t)DT_INST_PROP(n, adc_vref_millivolts))
+#define I_LSB_UA(n)    PMSM_PS_CURRENT_LSB_UA(DT_DRV_INST(n))
+#define VBUS_LSB_UV(n) PMSM_PS_VBUS_LSB_UV(DT_DRV_INST(n))
+/* Nominal current offset, counts; rounded. */
+#define OFF_NOMINAL(n)                                                                             \
+	((int32_t)(((uint64_t)DT_INST_PROP(n, current_offset_millivolts) * ADC_COUNTS +           \
+		    VREF_MV(n) / 2U) /                                                             \
+		   VREF_MV(n)))
 
 /* Index of \p cycles in the binding's adc-sampling-cycles enum. */
 #define SMP_INDEX(cycles)                                                                          \
@@ -1006,6 +1023,8 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 	BUILD_ASSERT(DT_INST_PROP(n, current_sense_micro_ohms) > 0 &&                                \
 			     DT_INST_PROP(n, current_amp_gain_permille) > 0,                         \
 		     "current sensing needs a shunt and a gain");                                    \
+	BUILD_ASSERT(I_LSB_UA(n) > 0 && VBUS_LSB_UV(n) > 0,                                          \
+		     "an ADC count is below 1 uA (current) or 1 uV (vbus-gain-permille)");           \
                                                                                                      \
 	PINCTRL_DT_INST_DEFINE(n);                                                                   \
                                                                                                      \
@@ -1032,8 +1051,8 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 			},                                                                           \
 		.stby = GPIO_DT_SPEC_INST_GET_OR(n, standby_gpios, {0}),                             \
 		.pwm_hz = DT_INST_PROP(n, pwm_frequency_hz),                                         \
-		.max_duty = DT_INST_PROP(n, max_duty_permille) * 1e-3f,                              \
-		.dead_time = DT_INST_PROP(n, dead_time_ns) * 1e-9f,                                  \
+		.max_duty = POWER_STAGE_Q16_PERMILLE(DT_INST_PROP(n, max_duty_permille)),            \
+		.dead_time_ns = DT_INST_PROP(n, dead_time_ns),                                       \
 		.adc = (ADC_TypeDef *)DT_REG_ADDR(ADC(n)),                                           \
 		.adc_pclken = ps_stm32_adc_pclken_##n,                                               \
 		.adc_presc =                                                                         \
@@ -1053,12 +1072,9 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 			 .n_aux = DT_INST_PROP_LEN_OR(n, aux_adc_channels, 0),                       \
 			 .aux_smp = SMP_INDEX(DT_INST_PROP(n, aux_adc_sampling_cycles)),             \
 			 .lead_ns = DT_INST_PROP(n, adc_trigger_lead_ns), .brk_pol = BRK_POL(n),     \
-			 .i_scale = ADC_LSB(n) /                                                     \
-				    (DT_INST_PROP(n, current_amp_gain_permille) * 1e-3f *            \
-				     DT_INST_PROP(n, current_sense_micro_ohms) * 1e-6f),             \
-			 .vbus_scale = ADC_LSB(n) * DT_INST_PROP(n, vbus_gain_permille) * 1e-3f,     \
-			 .off_nominal =                                                              \
-				 DT_INST_PROP(n, current_offset_millivolts) * 1e-3f / ADC_LSB(n),    \
+			 .i_lsb_ua = I_LSB_UA(n), .vbus_lsb_uv = VBUS_LSB_UV(n),                     \
+			 .off_nominal = OFF_NOMINAL(n),                                              \
+			 .off_lim = (OFFSET_MAX_UA + I_LSB_UA(n) / 2U) / I_LSB_UA(n),                \
 		};                                                                                   \
 	static struct ps_stm32_data ps_stm32_data_##n = {                                            \
 		.aux_lock = Z_MUTEX_INITIALIZER(ps_stm32_data_##n.aux_lock),                         \

@@ -76,4 +76,38 @@ ZTEST(foc_svpwm, test_duty_to_ab_ignores_common_mode)
 	zassert_within(vd.beta, ve.beta, 1e-5f);
 }
 
+/* Q16 duties for the power stage: rounded to nearest, saturating, exact back. */
+ZTEST(foc_svpwm, test_duty_q16)
+{
+	zassert_equal(foc_q16_from_duty(0.0f), 0U);
+	zassert_equal(foc_q16_from_duty(0.5f), 32768U);
+	zassert_equal(foc_q16_from_duty(0.25f), 16384U);
+	zassert_equal(foc_q16_from_duty(0.95f), 62259U); /* 62259.2 */
+	zassert_equal(foc_q16_from_duty(0.3f), 19661U);  /* 19660.8 */
+	zassert_equal(foc_q16_from_duty(1.0f), 65535U);
+	zassert_equal(foc_q16_from_duty(65535.4f / 65536.0f), 65535U);
+	zassert_equal(foc_q16_from_duty(-0.1f), 0U);
+	zassert_equal(foc_q16_from_duty(1.1f), 65535U);
+	zassert_equal(foc_q16_from_duty(0.4f / 65536.0f), 0U);
+	zassert_equal(foc_q16_from_duty(0.6f / 65536.0f), 1U);
+
+	for (uint32_t q = 0U; q <= UINT16_MAX; q++) {
+		zassert_equal(foc_q16_from_duty(foc_duty_from_q16((uint16_t)q)), q, "q %u", q);
+	}
+
+	/* Error of a duty in [0, 1): at most half a step. */
+	for (float d = 0.0f; d < 1.0f; d += 0.000731f) {
+		float e = foc_duty_from_q16(foc_q16_from_duty(d)) - d;
+
+		zassert_true(fabsf(e) <= 0.5f / 65536.0f + 1e-7f, "d %f e %e", (double)d,
+			     (double)e);
+	}
+
+	struct foc_duty_q16 q = foc_duty_q16((struct foc_abc){.a = 0.25f, .b = 0.5f, .c = 0.75f});
+
+	zassert_equal(q.a, 16384U);
+	zassert_equal(q.b, 32768U);
+	zassert_equal(q.c, 49152U);
+}
+
 ZTEST_SUITE(foc_svpwm, NULL, NULL, NULL, NULL, NULL);

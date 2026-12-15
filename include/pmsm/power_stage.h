@@ -28,8 +28,11 @@
  * #POWER_STAGE_FLAG_BREAK in the next sample; the outputs stay off until
  * power_stage_enable().
  *
- * Duties are 0..1 per phase, 0.5 = zero phase voltage (as in pmsm/foc.h).
- * Currents are positive into the motor, in A; the bus voltage is in V.
+ * Units are the hardware's, so drivers need no floating point: duties are
+ * Q16 per phase (duty = value / 65536, 32768 = zero phase voltage), samples
+ * are ADC counts. Currents are positive into the motor, with the offsets
+ * removed; power_stage_info gives the value of one count. The controller
+ * converts (one multiply per value).
  */
 
 #ifndef PMSM_POWER_STAGE_H_
@@ -37,6 +40,7 @@
 
 #include <stdint.h>
 #include <zephyr/device.h>
+#include <zephyr/sys/util.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,22 +55,34 @@ extern "C" {
 /** \brief The hardware break fired since the previous sample; the outputs are off. */
 #define POWER_STAGE_FLAG_BREAK BIT(0)
 
+/** \brief Q16 duty of zero phase voltage (0.5). */
+#define POWER_STAGE_DUTY_HALF 32768U
+
+/** \brief A duty in per mille (500..1000) as Q16, rounded, at most 65535; for drivers. */
+#define POWER_STAGE_Q16_PERMILLE(pm) MIN(((pm) * 65536U + 500U) / 1000U, 65535U)
+
 /** \brief One sample, delivered once per PWM period. */
 struct power_stage_sample {
-	float ia, ib, ic; /**< Phase currents, A, offsets removed. */
-	float vbus;       /**< Bus voltage, V. */
-	uint32_t flags;   /**< POWER_STAGE_FLAG_* bits. */
+	/**
+	 * Phase currents in counts of power_stage_info.current_lsb_ua,
+	 * positive into the motor, offsets removed.
+	 */
+	int16_t ia, ib, ic;
+	uint16_t vbus;  /**< Bus voltage in counts of power_stage_info.vbus_lsb_uv. */
+	uint32_t flags; /**< POWER_STAGE_FLAG_* bits. */
 };
 
 /** \brief Fixed properties of a power stage. */
 struct power_stage_info {
-	float ts;        /**< PWM period, s. */
-	float dead_time; /**< Dead time per switching edge, s. */
+	uint32_t ts_ns;          /**< PWM period, ns (rounded). */
+	uint32_t dead_time_ns;   /**< Dead time per switching edge, ns. */
+	uint32_t current_lsb_ua; /**< Value of one current count, uA. */
+	uint32_t vbus_lsb_uv;    /**< Value of one bus-voltage count, uV. */
 	/**
-	 * Highest duty the driver applies; the lowest is 1 - max_duty. Leaves
-	 * room for the current sampling window. Pass it to foc_svpwm().
+	 * Highest duty the driver applies, Q16; the lowest is 65536 - max_duty.
+	 * Leaves room for the current sampling window.
 	 */
-	float max_duty;
+	uint16_t max_duty;
 	uint8_t duty_delay; /**< PWM periods from set_duty() to the applied duty. */
 };
 
@@ -85,7 +101,7 @@ __subsystem struct power_stage_driver_api {
 	int (*calibrate_offsets)(const struct device *dev);
 	int (*enable)(const struct device *dev);
 	void (*disable)(const struct device *dev);
-	void (*set_duty)(const struct device *dev, float da, float db, float dc);
+	void (*set_duty)(const struct device *dev, uint16_t da, uint16_t db, uint16_t dc);
 	int (*register_cb)(const struct device *dev, power_stage_cb_t cb, void *user);
 	const struct power_stage_info *(*get_info)(const struct device *dev);
 };
@@ -122,7 +138,7 @@ static inline int power_stage_enable(const struct device *dev)
 /**
  * \brief Switch the bridge outputs off (all switches open) at once.
  *
- * The duty is reset to 0.5 on all phases. ISR-safe.
+ * The duty is reset to #POWER_STAGE_DUTY_HALF on all phases. ISR-safe.
  */
 static inline void power_stage_disable(const struct device *dev)
 {
@@ -132,10 +148,11 @@ static inline void power_stage_disable(const struct device *dev)
 /**
  * \brief Set the duties for the next period.
  *
- * Drivers clamp each duty to [1 - max_duty, max_duty] and treat NaN as 0.5.
- * Called from the per-cycle callback.
+ * Duties are Q16 (value / 65536). Drivers clamp each to
+ * [65536 - max_duty, max_duty]. Called from the per-cycle callback.
  */
-static inline void power_stage_set_duty(const struct device *dev, float da, float db, float dc)
+static inline void power_stage_set_duty(const struct device *dev, uint16_t da, uint16_t db,
+					uint16_t dc)
 {
 	DEVICE_API_GET(power_stage, dev)->set_duty(dev, da, db, dc);
 }
@@ -162,16 +179,18 @@ static inline const struct power_stage_info *power_stage_get_info(const struct d
 /**
  * \brief Clamp a duty as power_stage_set_duty() promises, for drivers.
  *
- * \return \p x limited to [1 - \p max_duty, \p max_duty]; 0.5 for NaN.
+ * \param x Q16 duty.
+ * \param max_duty power_stage_info.max_duty, in 32768..65535.
+ * \return \p x limited to [65536 - \p max_duty, \p max_duty].
  */
-static inline float power_stage_clamp_duty(float x, float max_duty)
+static inline uint16_t power_stage_clamp_duty(uint16_t x, uint16_t max_duty)
 {
-	float lo = 1.0f - max_duty;
+	uint16_t lo = (uint16_t)(65536U - max_duty);
 
-	if (x >= lo) {
-		return (x <= max_duty) ? x : max_duty;
+	if (x < lo) {
+		return lo;
 	}
-	return (x < lo) ? lo : 0.5f;
+	return (x <= max_duty) ? x : max_duty;
 }
 
 /** \} */

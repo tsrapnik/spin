@@ -269,12 +269,16 @@ docs/                           # PLAN.md (current phase) DESIGN.md LOG.md FEATU
 
 - `power_stage_calibrate_offsets(dev)` — thread, outputs off
 - `power_stage_enable(dev)` (re-arms BRK; `-EIO` while BRK active), `power_stage_disable(dev)` (duty → 0.5); ISR-safe
-- `power_stage_set_duty(dev, da, db, dc)` — 0..1, clamped to [1 − max_duty, max_duty], NaN → 0.5, latched at the
-  next update event
+- `power_stage_set_duty(dev, da, db, dc)` — Q16 `uint16_t` (duty = value / 65536, `POWER_STAGE_DUTY_HALF` = 32768 =
+  zero voltage), clamped to [65536 − max_duty, max_duty], latched at the next update event (v6, F1: raw hardware
+  units, so drivers need no float; the float core converts with `foc_duty_q16()`, NaN → 0.5)
 - `power_stage_register_cb(dev, fn(dev, const struct power_stage_sample *, user), user)` with
-  `power_stage_sample = {ia, ib, ic, vbus, flags}`; `POWER_STAGE_FLAG_BREAK` reports a hardware break.
+  `power_stage_sample = {ia, ib, ic (int16_t counts, offset removed), vbus (uint16_t counts), flags}`;
+  `POWER_STAGE_FLAG_BREAK` reports a hardware break.
   The callback runs every PWM period, outputs on or off; enable/disable switch the bridge only
-- `power_stage_get_info(dev)` — `ts`, `dead_time`, `max_duty` (sampling window), `duty_delay`
+- `power_stage_get_info(dev)` — `ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv` (value of one count),
+  `max_duty` (Q16, sampling window), `duty_delay`. Count values as integer constant expressions from the DT:
+  `include/pmsm/power_stage_scale.h`
 
 STM32 impl: TIM1 centre-aligned, CH1–3 PWM mode 1 with preload, RCR = 1 so the update (and the
 callback) falls on the counter peak = centre of the low-side window, duty_delay 1. No complementary

@@ -77,6 +77,7 @@ struct motor_data {
 	/* Interrupt side. */
 	struct foc_cycle cycle;
 	bool pwm_on;
+	float i_lsb, v_lsb; /* Power-stage counts, A and V; set at init. */
 
 	struct cmd_buf cmd;
 	struct status_buf status;
@@ -156,6 +157,17 @@ static bool is_on(enum foc_state s)
 	       s == FOC_STATE_HF_LOCK || s == FOC_STATE_POLARITY;
 }
 
+/* Phase currents of \p s in A. */
+static inline struct foc_abc sample_current(const struct motor_data *d,
+					    const struct power_stage_sample *s)
+{
+	return (struct foc_abc){
+		.a = (float)s->ia * d->i_lsb,
+		.b = (float)s->ib * d->i_lsb,
+		.c = (float)s->ic * d->i_lsb,
+	};
+}
+
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 /*
  * Per PWM cycle while the controller is off: the excitation current loop.
@@ -168,17 +180,18 @@ HOT static bool excite_step(const struct device *ps, struct motor_data *d,
 		return false;
 	}
 
-	struct foc_abc i = {.a = s->ia, .b = s->ib, .c = s->ic};
+	struct foc_abc i = sample_current(d, s);
+	float vbus = (float)s->vbus * d->v_lsb;
 	unsigned int f = 0U;
 
 	if (!(fabsf(i.a) <= d->ex_i_trip && fabsf(i.b) <= d->ex_i_trip &&
 	      fabsf(i.c) <= d->ex_i_trip)) {
 		f |= FOC_FAULT_OC;
 	}
-	if (!(s->vbus <= d->ex_vbus_max)) {
+	if (!(vbus <= d->ex_vbus_max)) {
 		f |= FOC_FAULT_OV;
 	}
-	if (!(s->vbus >= d->ex_vbus_min)) {
+	if (!(vbus >= d->ex_vbus_min)) {
 		f |= FOC_FAULT_UV;
 	}
 	if ((s->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
@@ -186,8 +199,8 @@ HOT static bool excite_step(const struct device *ps, struct motor_data *d,
 	}
 	if (f == 0U) {
 		float id = foc_sanitizef(d->ex_fn(d->ex_user), d->ex_i_max);
-		struct foc_abc duty = foc_current_step(&d->ex_cur, i, s->vbus, d->ex_theta, 0.0f,
-						       (struct foc_dq){.d = id, .q = 0.0f});
+		struct foc_duty_q16 duty = foc_duty_q16(foc_current_step(
+			&d->ex_cur, i, vbus, d->ex_theta, 0.0f, (struct foc_dq){.d = id, .q = 0.0f}));
 
 		power_stage_set_duty(ps, duty.a, duty.b, duty.c);
 		if (!d->pwm_on) {
@@ -215,13 +228,13 @@ HOT static void on_sample(const struct device *ps, const struct power_stage_samp
 	atomic_val_t n = atomic_get(&sb->n);
 	struct foc_status *st = &sb->b[(n + 1) & 1];
 	const struct foc_cmd *cmd = &d->cmd.b[atomic_get(&d->cmd.n) & 1];
-	struct foc_abc i = {.a = s->ia, .b = s->ib, .c = s->ic};
+	struct foc_abc i = sample_current(d, s);
 
 	if ((s->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
 		foc_cycle_trip(&d->cycle, FOC_FAULT_EXT);
 	}
 
-	struct foc_abc duty = foc_cycle_step(&d->cycle, cmd, i, s->vbus, st);
+	struct foc_abc duty = foc_cycle_step(&d->cycle, cmd, i, (float)s->vbus * d->v_lsb, st);
 
 	atomic_inc(&sb->n);
 #if defined(CONFIG_PMSM_MOTOR_TRACE)
@@ -253,7 +266,9 @@ HOT static void on_sample(const struct device *ps, const struct power_stage_samp
 		d->pwm_on = false;
 		return;
 	}
-	power_stage_set_duty(ps, duty.a, duty.b, duty.c);
+	struct foc_duty_q16 dq = foc_duty_q16(duty);
+
+	power_stage_set_duty(ps, dq.a, dq.b, dq.c);
 	if (!d->pwm_on) {
 		d->pwm_on = power_stage_enable(ps) == 0;
 		if (!d->pwm_on) {
@@ -726,7 +741,7 @@ float motor_cycle_period(const struct device *dev)
 {
 	const struct motor_config *cfg = dev->config;
 
-	return power_stage_get_info(cfg->ps)->ts;
+	return (float)power_stage_get_info(cfg->ps)->ts_ns * 1e-9f;
 }
 
 int motor_trace_start(const struct device *dev, unsigned int div)
@@ -786,12 +801,14 @@ static int motor_init(const struct device *dev)
 	struct foc_cycle_cfg cc = cfg->cycle;
 	struct foc_seq_cfg sc = cfg->seq;
 
-	cc.ts = info->ts;
-	cc.max_duty = info->max_duty;
-	cc.t_adv = FOC_ADVANCE_PERIODS * info->ts;
+	cc.ts = (float)info->ts_ns * 1e-9f;
+	cc.max_duty = foc_duty_from_q16(info->max_duty);
+	cc.t_adv = FOC_ADVANCE_PERIODS * cc.ts;
 	cc.delay = info->duty_delay;
 	sc.ts = SEQ_TS;
 
+	d->i_lsb = (float)info->current_lsb_ua * 1e-6f;
+	d->v_lsb = (float)info->vbus_lsb_uv * 1e-6f;
 	foc_cycle_init(&d->cycle, &cc);
 	foc_seq_init(&d->seq, &sc);
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
