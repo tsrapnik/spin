@@ -2484,3 +2484,73 @@ applied). Their numbers, kept as the reference to beat:
   sim, cost not measured.
 - Both leaked the number type into the app (`motor_excite_fn`, trace samples, `hfi_bench`), which led to the
   two-core design.
+
+### F0.2 Baseline (2026-12-15)
+
+- **Builds:** nucleo_c542rc, branch `fixed-point` as on main after v4, Zephyr SDK 1.0.1, `-Os`. "Soft float" =
+  `-DCONFIG_FPU=n` with the four `select FPU`/`FPU_SHARING` lines in `Kconfig` and `drivers/power_stage/Kconfig`
+  removed for the build only (they force the FPU on; F2.1 replaces them with the Kconfig choice).
+  `CONFIG_PMSM_RAM_TEXT=y` in both (default with the STM32 power stage).
+- **Flash / RAM** (whole image, linker summary; module text = linked `.text*`/`.ramfunc` input sections per
+  archive from `zephyr.map`):
+
+  | | motor_basic FPU | motor_basic soft | motor_demo FPU | motor_demo soft |
+  |---|---|---|---|---|
+  | Flash | 108 620 B | 107 148 B | 123 192 B | 122 160 B |
+  | RAM | 58 200 B | 59 096 B | 39 984 B | 40 888 B |
+  | lib/foc text (core) | **17 348 B** | 19 480 B | 17 424 B | 19 552 B |
+  | subsys/motor text | 8 174 B | 7 784 B | 7 408 B | 7 070 B |
+  | power-stage driver text | 4 700 B | 4 764 B | 4 860 B | 4 924 B |
+  | SRAM code (`.ram_text_reloc` + `.ramfunc`) | 9 216 + 1 728 B | 10 496 + 1 856 B | | |
+  | soft-float routines linked (`nm`) | 29 sym, 7 492 B | 51 sym, 9 874 B | 29 sym, 7 492 B | 51 sym, 9 874 B |
+
+  The soft-float image is ≈ 1–1.5 KB *smaller* in flash although the libgcc routines add 2.4 KB; probably the FPU
+  context handling and hard-float libc/libm variants (not checked). RAM +0.9 KB = the larger relocated per-cycle code. The
+  FPU build already links 18 soft-float routines (double: `__aeabi_dadd/dmul/ddiv`, `f2d`, `d2uiz`; float→int64
+  `f2lz`/`f2ulz`; also `__aeabi_fadd/fsub`, from library code): the F-plan "no float" check must look at the fixed
+  build only, these come from code outside the core (printing, int64 conversions).
+- **Timing method:** samples/motor_basic, 24.2 V, no load, HFI hold / speed mode, 3 s windows, 144 MHz.
+  `ps timing` from the unmodified build. Cycle counts from a scratch patch (not committed): DWT around
+  `foc_cycle_step` in `on_sample`, and around each `foc_seq_step` in the motor thread minus the ADC-ISR run cycles
+  in that window (counter pairs re-read until no ISR fell between them; the ISR entry/exit overhead is not
+  subtracted, so the seq max is high by a few tens of cycles per preemption).
+- **FPU build, 36 kHz:**
+
+  | State | ISR run mean / max | end max | `foc_cycle_step` mean (min–max) | `foc_seq_step` min / mean / max |
+  |---|---|---|---|---|
+  | stop | 7.1 / 7.5 µs (27 %) | 9.3 µs | 273 cyc | 276 / 288 / 1131 cyc |
+  | 0 rpm (HFI hold) | 21.8 / 22.0 µs (79 %) | 23.8 µs (86 %) | 2565 (2565–2571) = 17.8 µs | 1990 / 2117 / 2926 cyc (14.7 µs mean) |
+  | 150 rpm | 21.8 / 22.0 µs (79 %) | 23.8 µs | 2568 (2562–2576) | 1664 / 1791 / 2663 cyc |
+  | 400 rpm | 20.7 / 21.0 µs (75 %) | 22.8 µs | 2416 (2411–2420) | 1413 / 1537 / 2459 cyc |
+
+  `late` 0 in every window. The patch adds ≈ 0.3 µs to the ISR mean. `foc_cycle_step` grew from 2374 (Z5.3,
+  SRAM, 0 rpm) to 2565 cycles with the v3/v4 additions. The 1 ms step costs ≈ 1.5 % of the CPU. `motor status`
+  showed `late 5` (motor thread periods missed) after the runs in both builds, from the start; not followed up.
+- **Soft float, 36 kHz: does not run.** With the motor stopped the core never leaves the ADC ISR (sampled PCs in
+  `__aeabi_fadd`, `__mulsf3`, `__nesf2`, `fmaxf`, `duty_to_ccr`); the shell is starved.
+- **Soft float, 4 kHz PWM** (scratch overlay, `pwm-frequency-hz = <4000>`), motor stopped only:
+  ISR run mean / max 25.1 / 28.3 µs (FPU: 7.1 / 7.5), `foc_cycle_step` 739 cyc (733–812; FPU 273),
+  `foc_seq_step` 340 / 346 / 747 cyc (FPU 276 / 288 / 1131). Of the 18 µs added to the stopped ISR only 3.2 µs
+  (466 cyc) are the core; ≈ 15 µs are outside it: the driver's float sample conversion and duty path, and the
+  float in `timing_record` itself (F1 makes the driver integer).
+- **Soft float, 4 kHz, `motor start 0` (user's go): over-current trip** 1 ms after the offset calibration, bridge
+  off by the fault path, `motor stop` cleared it. In that window one interrupt ran 330 µs (`foc_cycle_step` max 44 936
+  cyc = 312 µs, 132 % of the 250 µs period, `late` 6 ISRs, `late` 63 motor-thread periods): the start path of the
+  core in soft float is longer than a 4 kHz period, so duties went stale. Whether that or the 4 kHz current
+  ripple (HFI 1.5 V over 250 µs on L_d 0.47 mH ≈ 0.8 A swing) tripped it is not known. Not retried: a running
+  soft-float ISR measurement on this motor would need a PWM period of several 100 µs, outside what the current
+  loop and HFI are designed for. The running-motor soft-float numbers need a different method (see the open point
+  in PLAN.md F0.2).
+- **On-target benchmark** (scratch app, FPU build only): plant (double) + `foc_seq_step` + `foc_cycle_step` with the
+  tests/sim HFI settings at 36 kHz, interrupts locked, DWT around the two calls. `foc_cycle_step` stop 259, HFI
+  start 2300 mean (2209–2516), RUN 0 / 150 rpm 2366 / 2369 cycles (max 2383); `foc_seq_step` 259 cycles. Close to
+  the drive for the cycle step (2565 at 0 rpm, the board's DT settings differ), but the sequencer costs 6–8 × less
+  than in motor_basic (1537–2117): the bench config leaves out what the board config enables. The double plant
+  makes it slow (≈ 1 min per simulated second). Not kept as the reference: the fixed build runs in the real drive,
+  so it is compared with the drive numbers above with the same instrumentation.
+- **Soft float dropped as a comparison (user):** the target comparison is float (FPU) vs fixed. The PLAN.md
+  acceptance rows, the target decision and F9.1 now compare float (FPU) vs fixed only (user, 2026-12-15).
+- **Instrumentation for later comparisons** (F8): DWT around `foc_cycle_step` in `on_sample`; around each
+  `foc_seq_step`, minus the ADC-ISR run cycles accumulated in `timing_record` in that window (both counters re-read
+  until no ISR fell between them), printed by a scratch shell command; ≈ 0.3 µs on the ISR mean. Not committed.
+
