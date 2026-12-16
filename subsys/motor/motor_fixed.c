@@ -197,6 +197,7 @@ static int32_t pos_m(const struct motor_num *m, int64_t p)
 	return (int32_t)CLAMP(r, INT32_MIN, INT32_MAX);
 }
 
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
 /* Electrical mrad to an angle, wrapped. */
 static foc_ang ang_q(int32_t mrad)
 {
@@ -213,6 +214,7 @@ static int32_t ang_m(foc_ang a)
 	return (int32_t)div_round((int64_t)foc_ang_diff(a, 0U) * 62831853LL,
 				  ((int64_t)1 << 32) * 10000);
 }
+#endif /* CONFIG_PMSM_MOTOR_EXCITE */
 
 /* ---- Interrupt side ---- */
 
