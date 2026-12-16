@@ -2868,3 +2868,11 @@ applied). Their numbers, kept as the reference to beat:
 - v6 goal, results and decisions moved to DESIGN.md ("v6 goal", "Decisions (v6)"); the v1 "Numerics" row points
   there. PLAN.md marked done and kept as the record. Open: double tap by hand in the fixed build; false double tap at
   a switch in the fixed build (FEATURES.md).
+
+### F9.2 Double tap by hand, fixed build (2026-12-16)
+
+- Fixed motor_demo at 20 kHz, 24 V, user tapping the housing: the counter in `demo touch` went 7 → 8 over ≈ 25 double
+  taps (one detected, app 1 → 2); a few earlier ones switched (3 in 1 min while the console was recorded). Float in v4:
+  81 of 84. Together with the false taps at a switch ("F9.2 motor_demo fixed"): **the housing touch does not work
+  in the fixed build.** Not investigated (user: note it in FEATURES.md); suspect the front end level at 20 kHz
+  (pump output ∝ f_PWM before the inversion) and thresholds tuned at 36 kHz. No `demo touch log` taken.

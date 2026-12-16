@@ -1,7 +1,7 @@
 # Fixed-point core — plan (v6)
 
-**Done 2026-12-16** (bench open: a double tap by hand in the fixed build; a false double tap at 2 of 20 switches,
-FEATURES.md). Goal, results, decisions and the not-chosen list are in [DESIGN.md](DESIGN.md), "v6"; this file stays as
+**Done 2026-12-16**, except the double tap in the fixed build (housing touch does not work at 20 kHz; accepted by
+the user, FEATURES.md). Goal, results, decisions and the not-chosen list are in [DESIGN.md](DESIGN.md), "v6"; this file stays as
 the record until the next plan replaces it.
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` skipped (user) · `[!]` blocked/needs decision.
@@ -154,8 +154,9 @@ Last twister run (2026-12-16): all of `tests` and `samples` on native_sim, nativ
   Earlier problems resolved: `motor speed 3000` → 1000 rpm is the DT clamp (`max-speed-rpm = <1000>`, same in the
   float build; acceptance changed to max-speed-rpm, user 2026-12-16), `motor pos 360` reached and held 360° (not
   reproduced), `late` +21 per `motor start` is the offset calibration under the motor lock (both builds).
-  motor_demo fixed at 24 V (LOG.md "F9.2 motor_demo fixed"): all apps OK, ISR max 71 %, late 0. Known issue: false
-  double tap at a switch (2/20, float 0/20), in FEATURES.md (low priority, user). A real tap by hand not tried yet.
+  motor_demo fixed at 24 V (LOG.md "F9.2 motor_demo fixed"): all apps OK, ISR max 71 %, late 0. Known issue (user
+  2026-12-16: accepted, in FEATURES.md): the housing touch does not work in the fixed build, 1 of ≈ 25 double taps by
+  hand, false double tap at 2 of 20 switches (float 0).
 
 ### F10 Docs and close
 - [x] F10.1 Done (2026-12-16): API.md (fixed core, `motor_value`, Kconfig choice), DESIGN.md module layout,
