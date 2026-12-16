@@ -14,7 +14,6 @@
 #include <zephyr/ztest.h>
 
 #include "drive.h"
-#include "sim.h"
 
 #define W_RUN   42.0f /* rad/s mechanical, 400 rpm */
 #define I_NOISE 0.01f /* A rms per phase */
@@ -35,7 +34,7 @@ static double sd(double sum, double sum2, unsigned int n)
 static struct spread run_on(const struct plant_params *prm, float bw_omega_hz, float avg_angle,
 			    float i_noise)
 {
-	struct foc_cycle_cfg cc = drive_cycle_cfg;
+	drive_cc_t cc = drive_cycle_cfg;
 	struct drive d;
 	double s[4] = {0}, s2[4] = {0};
 	unsigned int n = 0;
@@ -44,7 +43,7 @@ static struct spread run_on(const struct plant_params *prm, float bw_omega_hz, f
 	cc.omega_avg_angle = avg_angle;
 	drive_init(&d, prm, &cc, &drive_seq_cfg);
 	d.i_noise = i_noise;
-	foc_seq_start(&d.s, W_RUN);
+	drive_start(&d, W_RUN);
 	zassert_true(drive_until(&d, FOC_STATE_RUN, 1.0f) > 0.0);
 	drive_run(&d, T_SET);
 

@@ -4,8 +4,31 @@ cmake_minimum_required(VERSION 3.20.0)
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(pmsm_sim_test)
 
-FILE(GLOB app_sources src/*.c)
-target_sources(app PRIVATE ${app_sources})
+# The drive (drive.h) runs on either core; sim.c and the tests built on it use
+# the float core's building blocks directly and run in the float build only.
+target_sources(app PRIVATE
+  src/drive.c
+  src/test_faults.c
+  src/test_hfi_cycle.c
+  src/test_hfi_robust.c
+  src/test_hfi_start.c
+  src/test_low_speed.c
+  src/test_position.c
+  src/test_speed_noise.c
+  src/test_startup.c
+)
+if(CONFIG_PMSM_FOC_FIXED)
+  target_sources(app PRIVATE src/drive_fixed.c)
+else()
+  target_sources(app PRIVATE
+    src/sim.c
+    src/test_current_loop.c
+    src/test_observer.c
+    src/test_plant.c
+    src/test_saliency.c
+    src/test_speed_loop.c
+  )
+endif()
 
 # UBSan only reports and continues by default; make every finding abort the test.
 if(CONFIG_UBSAN)

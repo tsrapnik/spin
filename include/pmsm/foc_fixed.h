@@ -464,9 +464,9 @@ enum foc_state {
 
 /** \brief Command from the sequencer to the per-cycle controller. */
 struct foc_cmd {
-	enum foc_state state; /**< Requested state; FAULT means PWM off. */
-	struct foc_dq i_ref;  /**< Current reference in the control frame, per unit. */
-	foc_q w_forced;       /**< Forced-angle speed (ALIGN, IF), per unit electrical. */
+	enum foc_state state;   /**< Requested state; FAULT means PWM off. */
+	struct foc_dq i_ref;    /**< Current reference in the control frame, per unit. */
+	foc_q w_forced;         /**< Forced-angle speed (ALIGN, IF), per unit electrical. */
 	unsigned char pll_hold; /**< In IF: the PLL follows the forced angle. */
 	unsigned char hf_meas;  /**< HF measurement window id, 0: none. */
 	unsigned char flip;     /**< Each change turns the PLL angle by pi. */
@@ -479,20 +479,20 @@ struct foc_status {
 	foc_ang theta;        /**< PLL angle. */
 	/** Electrical turns of \p theta since leaving STOP, modulo 2^32. */
 	uint32_t turns;
-	foc_q omega;   /**< PLL speed, per unit electrical. */
-	foc_q omega_f; /**< Averaged, low-passed PLL speed, per unit electrical. */
-	int32_t delta; /**< Forced angle minus PLL angle, signed foc_ang; 0 in RUN. */
-	foc_q e_mag;   /**< Back-EMF estimate magnitude, per unit voltage. */
-	struct foc_dq i; /**< Measured current in the control frame, per unit. */
-	struct foc_dq v; /**< Voltage command in the control frame, per unit. */
-	foc_q vbus;      /**< Measured bus voltage, per unit. */
+	foc_q omega;           /**< PLL speed, per unit electrical. */
+	foc_q omega_f;         /**< Averaged, low-passed PLL speed, per unit electrical. */
+	int32_t delta;         /**< Forced angle minus PLL angle, signed foc_ang; 0 in RUN. */
+	foc_q e_mag;           /**< Back-EMF estimate magnitude, per unit voltage. */
+	struct foc_dq i;       /**< Measured current in the control frame, per unit. */
+	struct foc_dq v;       /**< Voltage command in the control frame, per unit. */
+	foc_q vbus;            /**< Measured bus voltage, per unit. */
 	unsigned int seq;      /**< Incremented on every step. */
 	unsigned char hf_meas; /**< Window id the following refer to. */
 	unsigned int hf_n;     /**< Valid HF samples in the window. */
-	foc_q hf_par;   /**< Mean along-axis HF response, current per voltage (per unit). */
-	foc_q hf_w;     /**< Weight of the HF error in the PLL, 0..1. */
-	foc_q hf_level; /**< Injection level 0..1. */
-	foc_q hf_eps;   /**< HF angle error of the last valid sample, [-1, 1] (~ rad). */
+	foc_q hf_par;          /**< Mean along-axis HF response, current per voltage (per unit). */
+	foc_q hf_w;            /**< Weight of the HF error in the PLL, 0..1. */
+	foc_q hf_level;        /**< Injection level 0..1. */
+	foc_q hf_eps;          /**< HF angle error of the last valid sample, [-1, 1] (~ rad). */
 };
 
 /** \brief Longest speed-average window, PWM cycles. */
@@ -506,37 +506,37 @@ struct foc_status {
  *        speed base (2 pi f / speed base).
  */
 struct foc_cycle_cfg {
-	foc_q ts;           /**< PWM period, per unit time (ts * speed base). */
-	foc_q rs;           /**< Phase resistance, per unit. */
-	foc_q ls;           /**< Phase inductance, per unit. */
-	uint16_t max_duty;  /**< Highest duty, Q16 (power_stage_info.max_duty). */
-	foc_q t_adv;        /**< Angle advance, per unit time (1.5 ts). */
-	unsigned int delay; /**< Duty-to-sample delay, periods. */
-	foc_q bw_current;   /**< Current-loop bandwidth. */
-	foc_q bw_obs;       /**< Observer bandwidth. */
-	foc_q bw_pll;       /**< PLL natural frequency. */
-	foc_q bw_omega;     /**< Low-pass corner of foc_status.omega_f; 0: none. */
-	foc_ang omega_avg_angle; /**< Speed-average window, angle; 0: off. */
+	foc_q ts;                     /**< PWM period, per unit time (ts * speed base). */
+	foc_q rs;                     /**< Phase resistance, per unit. */
+	foc_q ls;                     /**< Phase inductance, per unit. */
+	uint16_t max_duty;            /**< Highest duty, Q16 (power_stage_info.max_duty). */
+	foc_q t_adv;                  /**< Angle advance, per unit time (1.5 ts). */
+	unsigned int delay;           /**< Duty-to-sample delay, periods. */
+	foc_q bw_current;             /**< Current-loop bandwidth. */
+	foc_q bw_obs;                 /**< Observer bandwidth. */
+	foc_q bw_pll;                 /**< PLL natural frequency. */
+	foc_q bw_omega;               /**< Low-pass corner of foc_status.omega_f; 0: none. */
+	foc_ang omega_avg_angle;      /**< Speed-average window, angle; 0: off. */
 	unsigned int omega_avg_n_max; /**< Longest speed-average window, cycles. */
-	foc_q w_max;    /**< PLL and forced speed limit, per unit electrical. */
-	foc_q e_min;    /**< PLL gain fall-off below this EMF, per unit voltage. */
-	foc_q i_trip;   /**< Over-current trip level, per unit (peak phase). */
-	foc_q vbus_min; /**< Under-voltage trip level, per unit. */
-	foc_q vbus_max; /**< Over-voltage trip level, per unit. */
+	foc_q w_max;                  /**< PLL and forced speed limit, per unit electrical. */
+	foc_q e_min;                  /**< PLL gain fall-off below this EMF, per unit voltage. */
+	foc_q i_trip;                 /**< Over-current trip level, per unit (peak phase). */
+	foc_q vbus_min;               /**< Under-voltage trip level, per unit. */
+	foc_q vbus_max;               /**< Over-voltage trip level, per unit. */
 	/** \name HF injection, see pmsm/foc.h \{ */
-	foc_q hfi_vh;    /**< Injection amplitude, per unit voltage; 0: off. */
-	foc_q hfi_ks;    /**< Saliency (L_q - L_d) / (L_q + L_d). */
-	foc_q hfi_w_lo;  /**< Below: PLL on the HF error only, per unit speed. */
-	foc_q hfi_w_hi;  /**< Above: PLL on the EMF only. */
-	foc_q hfi_w_off; /**< Above: injection fades out. */
+	foc_q hfi_vh;             /**< Injection amplitude, per unit voltage; 0: off. */
+	foc_q hfi_ks;             /**< Saliency (L_q - L_d) / (L_q + L_d). */
+	foc_q hfi_w_lo;           /**< Below: PLL on the HF error only, per unit speed. */
+	foc_q hfi_w_hi;           /**< Above: PLL on the EMF only. */
+	foc_q hfi_w_off;          /**< Above: injection fades out. */
 	uint32_t hfi_fade_cycles; /**< Fade time towards the EMF, PWM cycles; 0: immediate. */
-	foc_q hfi_psi;   /**< Flux linkage for the schedule speed, per unit; 0: |omega_f| only. */
+	foc_q hfi_psi;     /**< Flux linkage for the schedule speed, per unit; 0: |omega_f| only. */
 	foc_q hfi_k_cross; /**< Axis turn per unit of i_q, rad (Q3.28). */
 	foc_ang hfi_offset; /**< Constant part of the HF axis offset. */
-	struct foc_harm hfi_map[FOC_HFI_MAP_MAX]; /**< Angle-dependent part, rad (Q3.28). */
+	/** Angle-dependent part, rad (Q3.28). */
+	struct foc_harm hfi_map[FOC_HFI_MAP_MAX];
 	/** \} */
 };
-
 
 /**
  * \brief Discrete PI controller with clamping anti-windup (as in pmsm/foc.h).
@@ -580,9 +580,9 @@ foc_q foc_pi_step(struct foc_pi *pi, foc_q err, foc_q lo, foc_q hi);
  */
 
 /** \brief 1/3, 1/sqrt(3), sqrt(3)/2 in Q3.28. */
-#define FOC_Q_THIRD      FOC_Q(1.0 / 3.0)
-#define FOC_Q_INV_SQRT3  FOC_Q(0.57735026918962576)
-#define FOC_Q_SQRT3_2    FOC_Q(0.86602540378443865)
+#define FOC_Q_THIRD     FOC_Q(1.0 / 3.0)
+#define FOC_Q_INV_SQRT3 FOC_Q(0.57735026918962576)
+#define FOC_Q_SQRT3_2   FOC_Q(0.86602540378443865)
 
 /** \brief Clarke transform (amplitude-invariant); ignores the common mode. */
 FOC_INLINE struct foc_ab foc_clarke(struct foc_abc x)
@@ -728,13 +728,13 @@ struct foc_pi_gains foc_gains_pll(foc_q bw, foc_q ts);
 
 /** \brief Current loop: d/q PIs, voltage limit, angle advance. */
 struct foc_current {
-	struct foc_pi d;      /**< d-axis PI, output per-unit voltage. */
-	struct foc_pi q;      /**< q-axis PI. */
-	uint16_t max_duty;    /**< Q16. */
-	struct foc_q_gain k_adv; /**< Speed (per unit) to advance angle (foc_ang). */
-	struct foc_dq i;      /**< Measured current of the last step. */
-	struct foc_dq v;      /**< Voltage command of the last step. */
-	foc_ang theta_v;      /**< Advanced angle of the last inverse Park. */
+	struct foc_pi d;          /**< d-axis PI, output per-unit voltage. */
+	struct foc_pi q;          /**< q-axis PI. */
+	uint16_t max_duty;        /**< Q16. */
+	struct foc_q_gain k_adv;  /**< Speed (per unit) to advance angle (foc_ang). */
+	struct foc_dq i;          /**< Measured current of the last step. */
+	struct foc_dq v;          /**< Voltage command of the last step. */
+	foc_ang theta_v;          /**< Advanced angle of the last inverse Park. */
 	struct foc_q_sincos sc_v; /**< sin/cos of theta_v. */
 };
 
@@ -747,8 +747,7 @@ struct foc_current {
  * \param t_adv Angle advance, per unit time (#FOC_ADVANCE_PERIODS_Q x ts);
  *        negative counts as 0.
  */
-void foc_current_init(struct foc_current *c, struct foc_pi_gains g, uint16_t max_duty,
-		      foc_q t_adv);
+void foc_current_init(struct foc_current *c, struct foc_pi_gains g, uint16_t max_duty, foc_q t_adv);
 
 /** \brief Clear the integrators and the last voltage. */
 FOC_INLINE void foc_current_reset(struct foc_current *c)
@@ -807,16 +806,16 @@ FOC_INLINE void foc_duty_hist_push(struct foc_duty_hist *h, struct foc_duty_q16 
 
 /** \brief Luenberger current/back-EMF observer (as pmsm/foc.h), per unit. */
 struct foc_obs {
-	struct foc_q_gain a;   /**< exp(-R ts / L). */
-	struct foc_q_gain b;   /**< (1 - a) / R. */
-	struct foc_q_gain g_i; /**< Current correction gain. */
-	struct foc_q_gain g_e; /**< Back-EMF correction gain. */
+	struct foc_q_gain a;      /**< exp(-R ts / L). */
+	struct foc_q_gain b;      /**< (1 - a) / R. */
+	struct foc_q_gain g_i;    /**< Current correction gain. */
+	struct foc_q_gain g_e;    /**< Back-EMF correction gain. */
 	struct foc_q_gain k_half; /**< Speed to half the rotation per period, foc_ang. */
-	foc_q i_lim;   /**< Clamp of the estimated current. */
-	foc_q v_lim;   /**< Clamp of the voltage input and the EMF. */
-	struct foc_ab i;   /**< Estimated current. */
-	struct foc_ab e;   /**< Estimated back-EMF. */
-	struct foc_ab err; /**< Prediction error of the latest step. */
+	foc_q i_lim;              /**< Clamp of the estimated current. */
+	foc_q v_lim;              /**< Clamp of the voltage input and the EMF. */
+	struct foc_ab i;          /**< Estimated current. */
+	struct foc_ab e;          /**< Estimated back-EMF. */
+	struct foc_ab err;        /**< Prediction error of the latest step. */
 };
 
 /**
@@ -839,18 +838,18 @@ struct foc_ab foc_obs_step(struct foc_obs *o, struct foc_ab i, struct foc_ab v, 
 
 /** \brief Back-EMF PLL with frequency aid (as pmsm/foc.h). */
 struct foc_pll {
-	struct foc_pi pi;       /**< Angle error (rad) to speed (per unit). */
-	struct foc_q_gain k_w;  /**< Speed (per unit) to angle per period (foc_ang). */
-	struct foc_q_gain k_f;  /**< Frequency-aid gain on the normalised EMF cross product. */
-	foc_q w_max;            /**< Speed limit. */
-	foc_q e_min;            /**< EMF magnitude below which the gain falls off. */
-	foc_ang theta;          /**< Angle estimate. */
-	foc_q omega;            /**< Speed estimate. */
-	foc_q err;              /**< Normalised angle error of the latest step. */
-	foc_q f_err;            /**< Normalised EMF rotation of the latest step (frequency aid). */
-	foc_q f_lim;            /**< Limit of f_err (2 w_max ts). */
-	foc_q e_mag;            /**< |e| of the latest EMF step. */
-	struct foc_dq e_prev;   /**< Normalised EMF of the previous step, its PLL frame. */
+	struct foc_pi pi;      /**< Angle error (rad) to speed (per unit). */
+	struct foc_q_gain k_w; /**< Speed (per unit) to angle per period (foc_ang). */
+	struct foc_q_gain k_f; /**< Frequency-aid gain on the normalised EMF cross product. */
+	foc_q w_max;           /**< Speed limit. */
+	foc_q e_min;           /**< EMF magnitude below which the gain falls off. */
+	foc_ang theta;         /**< Angle estimate. */
+	foc_q omega;           /**< Speed estimate. */
+	foc_q err;             /**< Normalised angle error of the latest step. */
+	foc_q f_err;           /**< Normalised EMF rotation of the latest step (frequency aid). */
+	foc_q f_lim;           /**< Limit of f_err (2 w_max ts). */
+	foc_q e_mag;           /**< |e| of the latest EMF step. */
+	struct foc_dq e_prev;  /**< Normalised EMF of the previous step, its PLL frame. */
 };
 
 /** \brief Frequency-aid gain relative to Kp (as pmsm/foc.h). */
@@ -895,12 +894,12 @@ struct foc_hfi {
 };
 
 /** \brief Accepted saliency range (as pmsm/foc.h). */
-#define FOC_HFI_KS_MAX_Q FOC_Q(0.9)
-#define FOC_HFI_KS_MIN_Q FOC_Q(0.01)
+#define FOC_HFI_KS_MAX_Q   FOC_Q(0.9)
+#define FOC_HFI_KS_MIN_Q   FOC_Q(0.01)
 /** \brief Largest HF angle correction, rad (Q3.28). */
 #define FOC_HFI_CORR_MAX_Q FOC_Q(0.5236)
 /** \brief Points of the tabulated HF angle map. */
-#define FOC_HFI_TAB_N 128U
+#define FOC_HFI_TAB_N      128U
 
 /** \brief Fundamental and HF part of a sample. */
 struct foc_hfi_split {
@@ -1004,15 +1003,15 @@ struct foc_cycle {
 	struct foc_pll pll;
 	struct foc_duty_hist hist;
 	foc_q ts;
-	struct foc_q_gain k_w;  /**< Speed to angle per period (foc_ang). */
+	struct foc_q_gain k_w; /**< Speed to angle per period (foc_ang). */
 	foc_q w_max;
 	foc_q i_trip, vbus_min, vbus_max;
-	foc_ang theta_f; /**< Forced angle. */
-	foc_q omega_f;   /**< Averaged, low-passed PLL speed. */
-	foc_q k_omega;   /**< Low-pass coefficient per cycle, 0..1. */
-	foc_q avg_rad;   /**< Speed-average window, rad (Q3.28); 0: off. */
-	int32_t avg_n_max;            /**< Longest window, cycles, Q16. */
-	struct foc_q_gain k_ang2w;    /**< Angle (foc_ang) per period to speed, Q20 output. */
+	foc_ang theta_f;           /**< Forced angle. */
+	foc_q omega_f;             /**< Averaged, low-passed PLL speed. */
+	foc_q k_omega;             /**< Low-pass coefficient per cycle, 0..1. */
+	foc_q avg_rad;             /**< Speed-average window, rad (Q3.28); 0: off. */
+	int32_t avg_n_max;         /**< Longest window, cycles, Q16. */
+	struct foc_q_gain k_ang2w; /**< Angle (foc_ang) per period to speed, Q20 output. */
 	foc_ang th_hist[FOC_OMEGA_AVG_MAX + 2U];
 	unsigned int th_k;
 	unsigned int th_n;
@@ -1028,8 +1027,8 @@ struct foc_cycle {
 	unsigned char hfi_run;
 	foc_q hfi_vh;
 	foc_q hfi_w_lo, hfi_w_hi, hfi_w_off;
-	struct foc_q_gain hfi_k_span; /**< 1 / (w_hi - w_lo). */
-	foc_q hfi_k_fade;             /**< Level change per cycle. */
+	struct foc_q_gain hfi_k_span;  /**< 1 / (w_hi - w_lo). */
+	foc_q hfi_k_fade;              /**< Level change per cycle. */
 	struct foc_q_gain hfi_inv_psi; /**< 1 / psi; m = 0: not used. */
 	foc_q e_mag;
 	foc_q hfi_level;
@@ -1037,7 +1036,7 @@ struct foc_cycle {
 	foc_q hfi_w;
 	foc_q hfi_eps;
 	foc_q hfi_k_cross;
-	foc_q hfi_offset; /**< rad, Q3.28. */
+	foc_q hfi_offset;                  /**< rad, Q3.28. */
 	foc_q hfi_tab[FOC_HFI_TAB_N + 1U]; /**< Map over one turn from 0, rad (Q3.28). */
 	unsigned char hfi_corr_on;
 	unsigned char meas_id;
@@ -1295,8 +1294,10 @@ void foc_seq_set_speed(struct foc_seq *s, foc_q w);
  * \return true if accepted.
  */
 bool foc_seq_set_position(struct foc_seq *s, foc_pos pos, foc_q w);
-/** \brief Replace the detent table: coefficients clamped to +-i_max, orders 0 or above
- * #FOC_HARM_ORDER_MAX dropped. */
+/**
+ * \brief Replace the detent table: coefficients clamped to +-i_max, orders 0 or above
+ *        #FOC_HARM_ORDER_MAX dropped.
+ */
 void foc_seq_set_detent(struct foc_seq *s, const struct foc_harm *h);
 /** \brief Start identifying the detent feedforward (see pmsm/foc.h). */
 void foc_seq_fit_start(struct foc_seq *s, const unsigned int *n);

@@ -57,7 +57,8 @@ extern "C" {
 				  DT_PROP(node, current_amp_gain_permille),                        \
 				  DT_PROP(node, current_sense_micro_ohms))
 #define Z_PMSM_PS_STM32_VBUS_LSB_UV(node)                                                          \
-	PMSM_ADC12_VBUS_LSB_UV(DT_PROP(node, adc_vref_millivolts), DT_PROP(node, vbus_gain_permille))
+	PMSM_ADC12_VBUS_LSB_UV(DT_PROP(node, adc_vref_millivolts),                                 \
+			       DT_PROP(node, vbus_gain_permille))
 /** \endcond */
 
 /**

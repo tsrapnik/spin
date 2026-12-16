@@ -95,8 +95,8 @@ extern "C" {
  */
 #define Z_PMSM_MAX_MEMBER(node, expr) char UTIL_CAT(z_m, DT_DEP_ORD(node))[expr(node)];
 #define Z_PMSM_MOTOR_MAX(expr)                                                                     \
-	((uint64_t)sizeof(union { DT_FOREACH_STATUS_OKAY_VARGS(pmsm_motor, Z_PMSM_MAX_MEMBER,      \
-							       expr) }))
+	((uint64_t)sizeof(                                                                         \
+		union {DT_FOREACH_STATUS_OKAY_VARGS(pmsm_motor, Z_PMSM_MAX_MEMBER, expr)}))
 /** \endcond */
 
 #if DT_HAS_COMPAT_STATUS_OKAY(pmsm_motor) || defined(__DOXYGEN__)
@@ -107,14 +107,15 @@ extern "C" {
  */
 
 /** \brief Current base, uA. */
-#define PMSM_BASE_CURRENT_UA Z_PMSM_MOTOR_MAX(PMSM_MOTOR_BASE_CURRENT_UA)
+#define PMSM_BASE_CURRENT_UA   Z_PMSM_MOTOR_MAX(PMSM_MOTOR_BASE_CURRENT_UA)
 /** \brief Voltage base, mV. */
-#define PMSM_BASE_VOLTAGE_MV Z_PMSM_MOTOR_MAX(PMSM_MOTOR_BASE_VOLTAGE_MV)
+#define PMSM_BASE_VOLTAGE_MV   Z_PMSM_MOTOR_MAX(PMSM_MOTOR_BASE_VOLTAGE_MV)
 /** \brief Electrical speed base, mrad/s. */
 #define PMSM_BASE_SPEED_MRAD_S Z_PMSM_MOTOR_MAX(PMSM_MOTOR_BASE_SPEED_MRAD_S)
 
 /** \brief Time base 1 / speed, ns, rounded. */
-#define PMSM_BASE_TIME_NS ((1000000000000ULL + PMSM_BASE_SPEED_MRAD_S / 2U) / PMSM_BASE_SPEED_MRAD_S)
+#define PMSM_BASE_TIME_NS                                                                          \
+	((1000000000000ULL + PMSM_BASE_SPEED_MRAD_S / 2U) / PMSM_BASE_SPEED_MRAD_S)
 /** \brief Resistance base V / I, uOhm, rounded. */
 #define PMSM_BASE_RESISTANCE_UOHM                                                                  \
 	((PMSM_BASE_VOLTAGE_MV * 1000000000ULL + PMSM_BASE_CURRENT_UA / 2U) / PMSM_BASE_CURRENT_UA)
@@ -135,19 +136,19 @@ extern "C" {
  */
 
 /** \brief Current \p ua (uA, >= 0) per unit. */
-#define PMSM_PU_CURRENT(ua)     PMSM_PU_Q28(ua, PMSM_BASE_CURRENT_UA)
+#define PMSM_PU_CURRENT(ua)      PMSM_PU_Q28(ua, PMSM_BASE_CURRENT_UA)
 /** \brief Voltage \p mv (mV, >= 0) per unit. */
-#define PMSM_PU_VOLTAGE(mv)     PMSM_PU_Q28(mv, PMSM_BASE_VOLTAGE_MV)
+#define PMSM_PU_VOLTAGE(mv)      PMSM_PU_Q28(mv, PMSM_BASE_VOLTAGE_MV)
 /** \brief Electrical speed \p mrad_s (mrad/s, >= 0) per unit. */
-#define PMSM_PU_SPEED(mrad_s)   PMSM_PU_Q28(mrad_s, PMSM_BASE_SPEED_MRAD_S)
+#define PMSM_PU_SPEED(mrad_s)    PMSM_PU_Q28(mrad_s, PMSM_BASE_SPEED_MRAD_S)
 /** \brief Resistance \p uohm (uOhm) per unit. */
 #define PMSM_PU_RESISTANCE(uohm) PMSM_PU_Q28(uohm, PMSM_BASE_RESISTANCE_UOHM)
 /** \brief Inductance \p nh (nH) per unit. */
-#define PMSM_PU_INDUCTANCE(nh)  PMSM_PU_Q28(nh, PMSM_BASE_INDUCTANCE_NH)
+#define PMSM_PU_INDUCTANCE(nh)   PMSM_PU_Q28(nh, PMSM_BASE_INDUCTANCE_NH)
 /** \brief Flux linkage \p uwb (uWb) per unit. */
-#define PMSM_PU_FLUX(uwb)       PMSM_PU_Q28((uint64_t)(uwb) * 1000U, PMSM_BASE_FLUX_NWB)
+#define PMSM_PU_FLUX(uwb)        PMSM_PU_Q28((uint64_t)(uwb) * 1000U, PMSM_BASE_FLUX_NWB)
 /** \brief A time of \p ns per unit (rounded to ns first). */
-#define PMSM_PU_TIME_NS(ns)     PMSM_PU_Q28(ns, PMSM_BASE_TIME_NS)
+#define PMSM_PU_TIME_NS(ns)      PMSM_PU_Q28(ns, PMSM_BASE_TIME_NS)
 
 /**
  * \brief PWM period of the power stage of motor \p node per unit:
@@ -174,43 +175,44 @@ extern "C" {
 /** \cond INTERNAL_HIDDEN */
 /* The parameters of motor node that must fit the per-unit range. */
 #define Z_PMSM_SCALE_CHECK(node)                                                                   \
-	BUILD_ASSERT(PMSM_PU_FITS(DT_PROP(node, resistance_micro_ohms),                            \
-				  PMSM_BASE_RESISTANCE_UOHM),                                      \
-		     DT_NODE_PATH(node) ": resistance-micro-ohms exceeds 8 resistance bases "      \
-				    "(vbus-max-millivolts / full-scale current): raise "           \
-				    "vbus-max-millivolts or lower the power stage's full-scale "   \
-				    "current (docs/INTEGRATION.md, Fixed-point scales)");          \
+	BUILD_ASSERT(                                                                              \
+		PMSM_PU_FITS(DT_PROP(node, resistance_micro_ohms), PMSM_BASE_RESISTANCE_UOHM),     \
+		DT_NODE_PATH(node) ": resistance-micro-ohms exceeds 8 resistance bases "           \
+				   "(vbus-max-millivolts / full-scale current): raise "            \
+				   "vbus-max-millivolts or lower the power stage's full-scale "    \
+				   "current (docs/INTEGRATION.md, Fixed-point scales)");           \
 	BUILD_ASSERT(PMSM_PU_FITS(MAX(DT_PROP(node, inductance_nano_henries),                      \
 				      MAX(DT_PROP(node, d_inductance_nano_henries),                \
 					  DT_PROP(node, q_inductance_nano_henries))),              \
 				  PMSM_BASE_INDUCTANCE_NH),                                        \
 		     DT_NODE_PATH(node) ": inductance-nano-henries (or d-/q-) exceeds 8 "          \
-				    "inductance bases (resistance base / speed base): lower "      \
-				    "max-speed-rpm, raise vbus-max-millivolts or lower the "       \
-				    "full-scale current (docs/INTEGRATION.md, Fixed-point "        \
-				    "scales)");                                                    \
+					"inductance bases (resistance base / speed base): lower "  \
+					"max-speed-rpm, raise vbus-max-millivolts or lower the "   \
+					"full-scale current (docs/INTEGRATION.md, Fixed-point "    \
+					"scales)");                                                \
 	BUILD_ASSERT(PMSM_PU_FITS((uint64_t)DT_PROP(node, flux_linkage_micro_webers) * 1000U,      \
 				  PMSM_BASE_FLUX_NWB),                                             \
 		     DT_NODE_PATH(node) ": flux-linkage-micro-webers x speed base exceeds 8 "      \
-				    "voltage bases: lower max-speed-rpm or raise "                 \
-				    "vbus-max-millivolts (docs/INTEGRATION.md, Fixed-point "       \
-				    "scales)");                                                    \
+					"voltage bases: lower max-speed-rpm or raise "             \
+					"vbus-max-millivolts (docs/INTEGRATION.md, Fixed-point "   \
+					"scales)");                                                \
 	BUILD_ASSERT(PMSM_PU_FITS(DT_PROP(node, trip_current_milliamps) * 1000ULL,                 \
 				  PMSM_BASE_CURRENT_UA),                                           \
 		     DT_NODE_PATH(node) ": trip-current-milliamps exceeds 8 current bases (the "   \
-				    "power stage's full-scale current)");                          \
-	BUILD_ASSERT(PMSM_PU_FITS(PMSM_BASE_SPEED_MRAD_S,                                          \
-				  (uint64_t)DT_PROP(DT_PHANDLE(node, power_stage),                 \
-						    pwm_frequency_hz) * 1000U),                    \
-		     DT_NODE_PATH(node) ": the PWM period exceeds 8 time bases: raise "            \
-				    "pwm-frequency-hz or lower max-speed-rpm");
+					"power stage's full-scale current)");                      \
+	BUILD_ASSERT(                                                                              \
+		PMSM_PU_FITS(PMSM_BASE_SPEED_MRAD_S,                                               \
+			     (uint64_t)DT_PROP(DT_PHANDLE(node, power_stage), pwm_frequency_hz) *  \
+				     1000U),                                                       \
+		DT_NODE_PATH(node) ": the PWM period exceeds 8 time bases: raise "                 \
+				   "pwm-frequency-hz or lower max-speed-rpm");
 
 /* Bases themselves: non-zero, and small enough for the conversions above. */
-BUILD_ASSERT(PMSM_BASE_CURRENT_UA > 0U && PMSM_BASE_CURRENT_UA < (1ULL << 31),
-	     "pmsm,motor: the power stage's full-scale current (2048 counts) must be in 1 uA..2 kA");
+BUILD_ASSERT(
+	PMSM_BASE_CURRENT_UA > 0U && PMSM_BASE_CURRENT_UA < (1ULL << 31),
+	"pmsm,motor: the power stage's full-scale current (2048 counts) must be in 1 uA..2 kA");
 BUILD_ASSERT(PMSM_BASE_VOLTAGE_MV > 0U, "pmsm,motor: vbus-max-millivolts must be > 0");
-BUILD_ASSERT(PMSM_BASE_SPEED_MRAD_S > 0U,
-	     "pmsm,motor: max-speed-rpm and pole-pairs must be > 0");
+BUILD_ASSERT(PMSM_BASE_SPEED_MRAD_S > 0U, "pmsm,motor: max-speed-rpm and pole-pairs must be > 0");
 BUILD_ASSERT(PMSM_BASE_INDUCTANCE_NH > 0U && PMSM_BASE_FLUX_NWB > 0U,
 	     "pmsm,motor: speed base too high for the voltage base: lower max-speed-rpm");
 

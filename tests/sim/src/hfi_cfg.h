@@ -11,7 +11,6 @@
 #include <pmsm/motors/fit1036.h>
 
 #include "drive.h"
-#include "sim.h"
 
 #define HFI_DEG (PLANT_PI / 180.0)
 
@@ -39,9 +38,9 @@ static inline struct plant_params hfi_detent(void)
 }
 
 /* 1.5 V injection (binding default), blend 100..200 rad/s el, off above 300, 20 ms fade. */
-static inline struct foc_cycle_cfg hfi_cycle_cfg(void)
+static inline drive_cc_t hfi_cycle_cfg(void)
 {
-	struct foc_cycle_cfg c = drive_cycle_cfg;
+	drive_cc_t c = drive_cycle_cfg;
 
 	c.hfi_vh = 1.5f;
 	c.hfi_ks = (FIT1036_LQ - FIT1036_LD) / (FIT1036_LQ + FIT1036_LD);
@@ -55,9 +54,9 @@ static inline struct foc_cycle_cfg hfi_cycle_cfg(void)
 
 /* Lock 50 ms, polarity 0.5 A with 5 ms windows and 3 ms ramps (binding defaults): RUN after 66 ms.
  */
-static inline struct foc_seq_cfg hfi_seq_cfg(void)
+static inline drive_sc_t hfi_seq_cfg(void)
 {
-	struct foc_seq_cfg s = drive_seq_cfg;
+	drive_sc_t s = drive_seq_cfg;
 
 	s.hfi = 1U;
 	s.t_lock = 0.05f;

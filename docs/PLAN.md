@@ -35,9 +35,9 @@ Acceptance (nucleo_c542rc + IHM16M1 + FIT1036, 24 V; the fixed build runs with `
 | No float | `motor_basic` fixed build for nucleo_c542rc links no soft-float routines (`nm`: no `__aeabi_f*`, `__aeabi_d*`, `__addsf3` …) |
 | Speed | `ps timing` ISR mean in the fixed build ≤ 3 × the FPU build; 1 ms sequencer step measured. Numbers for both builds in LOG.md, against the F0.2 baseline |
 | Flash / RAM | Fixed core text ≤ float core text; whole-image flash and RAM of `motor_basic` and `motor_demo` for both builds in LOG.md |
-| Tests | Every `tests/lib/foc`, `tests/sim`, `tests/motor` case runs in both builds on native_sim and native_sim/native/64 (ASan/UBSan); tolerances loosened only where quantisation needs it, each change listed in LOG.md |
+| Tests | Every `tests/lib/foc`, `tests/sim`, `tests/motor` case runs in both builds, or its fixed equivalent is tested (user, 2026-12-16: the float-only `tests/sim/src/sim.c` suites are covered by `tests/lib/foc` shared bodies and `tests/lib/foc_fixed`) on native_sim and native_sim/native/64 (ASan/UBSan); tolerances loosened only where quantisation needs it, each change listed in LOG.md |
 | Float build | Behaviour unchanged: existing tests pass without new tolerances, except where the Q16 duty (F1) shows |
-| Bench | Fixed build on hardware: start, speed 30–3000 rpm, position hold, HFI start from standstill, all five motor_demo applications incl. the double tap (F8.4) |
+| Bench | Fixed build on hardware: start, speed 30 rpm up to `max-speed-rpm` (1000 on the nucleo; user, 2026-12-16), position hold, HFI start from standstill, all five motor_demo applications incl. the double tap (F8.4) |
 | Docs | Scale guide in INTEGRATION.md: how each scale is derived, what the build errors mean, what to change |
 
 ## Decisions
@@ -124,24 +124,17 @@ MCSDK, TI MotorWare/C2000 IQmath, NXP RTCESL/AMMCLIB or similar.
 
 ### F8 Fixed motor API
 - [x] F8.1 `motor.h` fixed variant (milli-SI), `motor_fixed.c`, fixed shell part
-- [~] F8.2 `tests/sim`, `tests/motor`, `tests/lib/foc` fixed scenarios on native_sim and native_sim/native/64;
-  tolerance changes in LOG.md. Done: `tests/motor` (both cores), `tests/lib/foc`. Open: `tests/sim` fixed
-  drive. The plant has its own `plant_abc`/`plant_ab` types (done); `tests/sim/src/drive.h` was restructured
-  for two cores and `drive_fixed.c` is half written: it **does not build** (`drive.fs`, `foc_q` unknown:
-  `drive.h` still lacks the fixed state). Finish `drive.h` + `drive_fixed.c`, add the fixed scenario to
-  `tests/sim/testcase.yaml`, then run tests/sim float (must stay unchanged) and fixed.
+- [x] F8.2 `tests/sim`, `tests/motor`, `tests/lib/foc` fixed scenarios on native_sim and native_sim/native/64;
+  tolerance changes in LOG.md. `tests/sim`: the drive-based suites run on both cores (`pmsm.sim.fixed`,
+  `.fixed.sanitize`); `sim.c` and the suites on it test float building blocks and stay float-only (LOG.md, "F8.2,
+  F8.4 Sim drive and motor_demo in both builds")
 - [x] F8.3 `motor_basic` fixed scenario (native_sim, nucleo_c542rc with `CONFIG_FPU=n`); "No float" check
-- [~] F8.4 `motor_demo` in both builds (user, 2026-12-15): app logic (`demos.c`) and touch detector (`touch.c`)
-  in integers for the fixed build; `tests/touch` in both builds; fixed scenario for native_sim and nucleo_c542rc.
-  Done: integer `touch.c`/`touch.h` (matches the float detector on both traces; `tests/touch` passes),
-  integer `power_stage_stm32_read_aux()` (counts) and timing struct (ns), sounds in mA/degrees.
-  Open: `demos.h` is converted to integers but `demos.c` and `main.c` are not: **motor_demo does not build**
-  (`DEMO_PERIOD_S`, `fric_nm`, `TOUCH_CM_F`, `TOUCH_VD_V`, float `read_aux`). Convert `demos.c` + `main.c`,
-  add `tests` for demos if any, fixed scenarios in `sample.yaml`.
+- [x] F8.4 `motor_demo` in both builds (user, 2026-12-15): `demos.c`, `touch.c` and `main.c` in integers for
+  both builds (`main.c` converts at the `motor_value` boundary only); `tests/touch` and new `tests/demos` (integer
+  demos against double references); fixed scenarios for native_sim and nucleo_c542rc (no soft float)
 
-Last twister run (2026-12-16, uncommitted tree = this commit): tests/motor (4 scenarios), tests/touch,
-tests/power_stage, motor_basic (float + fixed, native_sim + nucleo build), hfi_bench pass; tests/sim and
-motor_demo fail to build (above). Not run on native_sim/native/64 since F8.
+Last twister run (2026-12-16): all of `tests` and `samples` on native_sim, native_sim/native/64 and nucleo_c542rc
+(see LOG.md, "F8.2, F8.4").
 
 ### F9 Measure and bench
 - [~] F9.1 Float (FPU) vs fixed numbers: flash, RAM, core text, ISR, 1 ms step. LOG.md.
@@ -154,10 +147,12 @@ motor_demo fail to build (above). Not run on native_sim/native/64 since F8.
   Open: why the fixed cycle step is ~1.7× the float one (profile `foc_cycle_step` with DWT, check
   RAM_TEXT placement, `__aeabi_*` calls in the ISR path); decide the fixed build's default PWM frequency;
   1 ms step time; core text sizes; write all to LOG.md.
-- [~] F9.2 Bench run of the fixed build (acceptance "Bench"). At 20 kHz: start (HFI), 0/30/150/1000 rpm OK.
-  Problems: `motor speed 3000` stayed at ~990 rpm (speed limit or voltage limit? check), `motor pos 360` ran
-  at -1000 rpm in position mode with target 36.0 deg (position command scaling bug in the fixed path:
-  deg vs. ×10?), status `late 21` from start. Open: these, position hold, HFI start, motor_demo apps + double tap.
+- [~] F9.2 Bench run of the fixed build (acceptance "Bench"). At 20 kHz (2026-12-16, LOG.md "F9.2 Bench"): HFI start,
+  speed 30–1000 rpm, position moves and hold (±720°, 3600°), all five motor_demo applications via the shell: OK.
+  Earlier problems resolved: `motor speed 3000` → 1000 rpm is the DT clamp (`max-speed-rpm = <1000>`, same in the
+  float build; acceptance changed to max-speed-rpm, user 2026-12-16), `motor pos 360` reached and held 360° (not
+  reproduced), `late` +21 per `motor start` is the offset calibration under the motor lock (both builds).
+  Open: double tap on the housing (needs a hand), PWM frequency decision (F9.1).
 
 ### F10 Docs and close
 - [ ] F10.1 DESIGN.md (v6 decisions, power-stage contract), API.md, INTEGRATION.md (scale guide), CLAUDE.md

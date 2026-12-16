@@ -8,19 +8,6 @@
 
 #include "sim.h"
 
-const struct plant_params sim_motor = {
-	.rs = FIT1036_RS,
-	.ls = FIT1036_LS,
-	.psi = FIT1036_PSI,
-	.pole_pairs = FIT1036_PP,
-	.j = FIT1036_J,
-	.b = 1e-6f,
-	.vbus = 24.0f,
-	.ts = 50e-6f,
-	.duty_delay = 1U,
-	.substeps = 8U,
-};
-
 const struct sim_cfg sim_default_cfg = {
 	.bw_current_hz = 500.0f,
 	.bw_speed_hz = 50.0f,

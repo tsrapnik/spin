@@ -189,7 +189,7 @@ struct plant {
 	double theta_e; /**< Electrical angle, rad, kept in [-pi, pi]. */
 	/** Mechanical angle, rad, not wrapped: 0 at plant_init(), follows theta_e. */
 	double theta_m;
-	double t;         /**< Simulated time, s. */
+	double t;           /**< Simulated time, s. */
 	struct plant_ab va; /**< Stationary-frame voltage applied during the last step. */
 
 	/* Duties waiting to be applied; hist[0] is applied next. */

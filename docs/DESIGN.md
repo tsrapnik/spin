@@ -251,6 +251,7 @@ tests/sim/                      # closed-loop scenarios on the plant (no devices
                                 # test_low_speed.c (v2 baseline), test_position.c (v3 acceptance)
 tests/power_stage/              # sim power-stage driver: API contract + closed loop through the API
 tests/touch/                    # double-tap detector of samples/motor_demo on synthetic and recorded bench traces
+tests/demos/                    # integer applications of samples/motor_demo against double references
 tests/motor/                    # device layer on sim power stage; hfi.overlay + test_hfi.c, test_position.c (pmsm.motor.hfi),
                                 # test_excite.c, test_shell.c, test_trace.c
 samples/motor_basic/            # shell sample (native_sim: align + I/f; nucleo: HFI, sounds, ps timing, trace)

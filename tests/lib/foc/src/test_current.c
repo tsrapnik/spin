@@ -110,8 +110,8 @@ ZTEST(foc_current, test_voltage_limit_d_first)
 /* After saturation the integrators sit at the limit, not beyond it. */
 ZTEST(foc_current, test_no_windup)
 {
-	struct foc_current c;
 	const ft_q vmax = foc_svpwm_vmax(ft_v(VBUS), ft_max_duty(MAX_DUTY));
+	struct foc_current c;
 
 	ft_current_init(&c, KP, KI, TS, MAX_DUTY, 0.0f);
 	for (int k = 0; k < 1000; k++) {

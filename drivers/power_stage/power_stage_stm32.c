@@ -76,7 +76,7 @@ LOG_MODULE_REGISTER(pmsm_power_stage_stm32, CONFIG_PMSM_POWER_STAGE_LOG_LEVEL);
 /* Highest ADC clock, Hz (STM32C542 datasheet, fADC). */
 #define ADC_CLK_MAX 36000000U
 
-#define ADC_COUNTS     PMSM_ADC12_COUNTS
+#define ADC_COUNTS PMSM_ADC12_COUNTS
 
 /* Samples averaged by power_stage_calibrate_offsets(). */
 #define CAL_SAMPLES 256
@@ -129,7 +129,7 @@ struct ps_stm32_config {
 	uint8_t n_aux;
 	uint8_t aux_smp; /* Index into adc_smp_ll. */
 	uint32_t lead_ns;
-	uint32_t brk_pol;  /* LL_TIM_BREAK_POLARITY_*, or BRK_NONE. */
+	uint32_t brk_pol; /* LL_TIM_BREAK_POLARITY_*, or BRK_NONE. */
 	/* Value of a current count, uA (count above offset = current out of the motor). */
 	uint32_t i_lsb_ua;
 	uint32_t vbus_lsb_uv; /* Value of a bus-voltage count, uV. */
@@ -143,7 +143,7 @@ struct ps_stm32_data {
 	power_stage_cb_t cb;
 	void *user;
 	bool enabled;
-	bool brk_seen;       /* Break flag set at the previous poll (already reported). */
+	bool brk_seen;         /* Break flag set at the previous poll (already reported). */
 	int32_t off[N_PHASES]; /* Current offsets, counts. */
 	/* Duties written last (latched at the next peak) and the two before, Q16. */
 	uint16_t d_next[N_PHASES];
@@ -162,7 +162,7 @@ struct ps_stm32_data {
 		uint64_t run_sum;              /* CPU cycles. */
 		uint32_t run_max;
 		uint32_t end_max; /* CPU cycles after the peak. */
-		uint32_t late; /* Ended after the next peak. */
+		uint32_t late;    /* Ended after the next peak. */
 	} tm;
 #endif
 };
@@ -597,8 +597,7 @@ static void ps_stm32_disable(const struct device *dev)
 	write_duty(dev, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF);
 }
 
-HOT static void ps_stm32_set_duty(const struct device *dev, uint16_t da, uint16_t db,
-				  uint16_t dc)
+HOT static void ps_stm32_set_duty(const struct device *dev, uint16_t da, uint16_t db, uint16_t dc)
 {
 	write_duty(dev, da, db, dc);
 }
@@ -948,15 +947,15 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 	.get_info = ps_stm32_get_info,
 };
 
-#define TIMER(n)   DT_INST_PARENT(n)
-#define ADC(n)     DT_INST_PHANDLE(n, adc)
-#define ADC_CC(n)  DT_PARENT(ADC(n)) /* Common node: clocks. */
+#define TIMER(n)       DT_INST_PARENT(n)
+#define ADC(n)         DT_INST_PHANDLE(n, adc)
+#define ADC_CC(n)      DT_PARENT(ADC(n)) /* Common node: clocks. */
 #define VREF_MV(n)     ((uint64_t)DT_INST_PROP(n, adc_vref_millivolts))
 #define I_LSB_UA(n)    PMSM_PS_CURRENT_LSB_UA(DT_DRV_INST(n))
 #define VBUS_LSB_UV(n) PMSM_PS_VBUS_LSB_UV(DT_DRV_INST(n))
 /* Nominal current offset, counts; rounded. */
 #define OFF_NOMINAL(n)                                                                             \
-	((int32_t)(((uint64_t)DT_INST_PROP(n, current_offset_millivolts) * ADC_COUNTS +           \
+	((int32_t)(((uint64_t)DT_INST_PROP(n, current_offset_millivolts) * ADC_COUNTS +            \
 		    VREF_MV(n) / 2U) /                                                             \
 		   VREF_MV(n)))
 

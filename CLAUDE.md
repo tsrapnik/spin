@@ -101,7 +101,8 @@ Layers (see the module layout and power-stage API in `docs/DESIGN.md`):
 Demo sample `samples/motor_demo` (nucleo_c542rc; native_sim with `demo pot` / `sim load`): user button cycles five
 applications driven by the IHM16M1 pot R17 (PC2, `aux-adc-channels` → `power_stage_stm32_read_aux()`): speed,
 position, multiturn, haptic detent knob and zero friction (both torque mode, `motor_set_torque()` =
-`FOC_SEQ_CURRENT`; 1 ms loop). Logic in plain C (`src/demos.c`), I/O and shell in `src/main.c`. A double tap on
+`FOC_SEQ_CURRENT`; 1 ms loop). Logic in plain C integers for both builds (`src/demos.c`, `tests/demos`), I/O and
+shell in `src/main.c` (converts at the `motor_value` boundary only). A double tap on
 the motor housing switches like the button (`src/touch.c`, plain C, `tests/touch`; front end on PA4 as the second
 aux channel, `demo touch`, `scripts/touch_log.py`; bench recordings replayed as `tests/touch/src/trace_*.h`). On a switch: hold, stop, the
 application's sound, restart. Printable guide `doc/motor_demo.pdf` from `scripts/gen_demo_pdf.py` (reportlab).

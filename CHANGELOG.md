@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `samples/motor_demo`: application logic (`src/demos.c`), touch detector and `src/main.c` in integer arithmetic
+  in both builds; `demos.h` units mrad, mrad/s, µNm, µs, pot in ppm. `demo show` and `demo log` print without
+  floating point (same columns and units).
 - Power-stage API in raw hardware units (v6, F1), so drivers need no floating point: samples are ADC counts
   (`int16_t` currents with the offset removed, `uint16_t` bus voltage), duties Q16 `uint16_t` (value / 65536);
   `power_stage_info` gives `ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv` and `max_duty` in Q16
@@ -20,6 +23,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Fixed-point build (v6, in progress): Kconfig choice `CONFIG_PMSM_FOC_FIXED` for Cortex-M without FPU. A second
+  core (`include/pmsm/foc_fixed.h`, `lib/foc_fixed/`, per-unit Q3.28 on bases derived from the devicetree);
+  `motor.h` keeps its functions with `motor_value` = `int32_t` milli-SI units (torque µNm). `motor_basic` and
+  `motor_demo` build and run in both; `tests/lib/foc`, `tests/sim`, `tests/motor` have fixed scenarios.
+- `tests/demos`: the motor_demo applications against double-precision references.
 - `samples/motor_demo`: a double tap on the motor housing switches the application, like the button. Needs the
   housing touch front end on PA4 (`docs/HARDWARE.md`); detector in `src/touch.c`, tests in `tests/touch`. Shell
   `demo touch` (state), `demo touch log <s>` (1 ms recording, `scripts/touch_log.py`), `demo touch <permille>`

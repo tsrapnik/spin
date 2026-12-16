@@ -2735,3 +2735,65 @@ applied). Their numbers, kept as the reference to beat:
   UBSan, nucleo_c542rc build `CONFIG_FPU=n`), 486/486 cases.
 - For F8: `foc_fixed.h` reuses the `foc.h` names, and `plant.h` includes `foc.h`: a fixed-build file must not
   include both (the plant needs its own types).
+
+### F8.2, F8.4 Sim drive and motor_demo in both builds (2026-12-16)
+
+- **tests/sim:** the eight drive-based suites (faults, startup, speed noise, HF injection cycle/start/robust, low
+  speed, position) now talk to `drive.h` only (`drive_start()`, `drive_cc_t` …) and run on both cores; the fixed
+  drive (`drive_fixed.c`) converts the SI settings to per unit and samples the plant in ADC counts (1.598 mA,
+  1 mV) as the sim power stage does. `sim.c` and its five suites (current loop, observer, speed loop, plant,
+  saliency) use the float building blocks directly and stay float-only (CMake picks the sources); the fixed
+  equivalents are covered by the shared bodies in `tests/lib/foc` and by `tests/lib/foc_fixed`. `sim_motor` moved
+  to `drive.c`.
+- Fixed results: 47/47 cases on native_sim and under ASan/UBSan; float unchanged (94/94 incl. the float-only
+  suites, no tolerance touched). Fixed-only tolerances:
+
+  | Test | Float | Fixed | Why |
+  |---|---|---|---|
+  | steady speed (faults, startup) | 10⁻³ rad/s | 3 · 10⁻² rad/s (`DRIVE_WM_TOL`) | ADC counts: the speed ripples ±0.016 rad/s around an exact mean (49.99989 rad/s over 0.2 s at 50); the float drive samples unquantised (±3 · 10⁻⁴) |
+  | per-turn detent alignment, lag spread after the new frame | < before compensation (l0) | < misaligned frame (l2) | the spread scatters by ~0.1° (float: l0 0.83°, l3 0.82°); fixed l0 0.75°, l1 0.73°, l2 0.94°, l3 0.87°. The exact frame check (10⁻⁴ rad, k = 3) passes in both |
+
+- Bugs found: `drive_fixed.c` converted counts with `counts · 2¹⁷` in `int`: INT16_MIN (a NaN sample) overflowed
+  to 0 and hid the over-current trip (`test_nan_reading`); then a left shift of a negative value (UBSan). Now
+  `foc_q_sat((int64_t)counts · 2¹⁷)`, as `motor_fixed.c`.
+- **motor_demo:** `demos.c` rewritten in integers (demos.h units: mrad, µrad/s inside, µNm, nNm for the residual
+  friction, µs, knob angles in mdeg, ppm). Sines of the knob profile from an odd fifth-order fit of
+  sin(π/2 · u) in Q30 (error 1.04 · 10⁻⁴); the raised cosine as 1 − sin²; damping constants 2√(kJ) at init
+  (integer square root; the π of the detent spring cancels against degrees). `main.c` is integer in both builds:
+  `mv_to()` / `mv_from()` / `tq_from()` convert at the `motor_value` boundary (the only per-build code); pot in
+  ppm, touch path in counts / µV / mV / µA, logs and `demo show` printed without `%f`
+  (`CONFIG_CBPRINTF_FP_SUPPORT` only in the native_sim conf, as before).
+- New `tests/demos` (6 cases, native_sim + ASan/UBSan): knob torque at rest across all detents and both walls,
+  up and down, against the v4 float formula in double: largest error 9.9 µNm of 58 mNm; detent bookkeeping
+  identical; c_detent, c_wall within 10⁻³; damping at 5 rpm within 10 µNm; speed map ±1 mrad/s; friction table and
+  the zero-friction hold; every input at the int32 extremes.
+- Sim (native_sim, the same shell script on both builds: pot 800 in speed, app 2 pot 300, app 3 pot 900, knob +
+  kick 40 mNm, zero friction + kick 20 mNm): the same commands (61.045 rad/s, −2.356 rad; multiturn 62.835 vs
+  62.831 rad: the base is the rotor position at entry), positions held within 0.2°, both hold 999 rpm after the
+  kick with 4.09–4.11 mNm.
+- nucleo_c542rc motor_demo: float (FPU) flash 119 824 B, RAM 40 096 B; fixed (`CONFIG_FPU=n`) flash 125 020 B,
+  RAM 46 696 B; no soft-float routine in the fixed image (`nm`).
+- Twister (2026-12-16, all of `tests` and `samples`, native_sim + native_sim/native/64 + nucleo_c542rc builds):
+  tests/lib, scale, power_stage, touch, demos 570/570; tests/motor + samples 178/178; tests/sim 94 float + 94
+  fixed. Lint clean (format, checkpatch, analyzer); the reformat touched WIP files of F3–F8.
+
+### F9.2 Bench, fixed build at 20 kHz (2026-12-16)
+
+- nucleo_c542rc + IHM16M1 + FIT1036, 24.2 V, `CONFIG_PMSM_FOC_FIXED=y`, `CONFIG_FPU=n`, overlay
+  `pwm-frequency-hz = <20000>; max-duty-permille = <950>`. motor_basic (with `CONFIG_LOG_MODE_IMMEDIATE`, RAM
+  95.6 %): HFI start, polarity test, `motor pos 360` reached and held 360.0° within 0.3 s, `pos -720 300`,
+  `pos 3600` exact, `speed 500` 488–501 rpm, back to rest. The earlier "−1000 rpm in position mode" did not
+  recur. `motor speed 3000` stays at 1000 rpm: the nucleo overlay's `max-speed-rpm = <1000>` (the float build
+  clamps the same).
+- `late` grows by 21 per `motor start`: `power_stage_calibrate_offsets()` (256 PWM periods plus 1 ms polling)
+  runs under the motor lock and the motor thread misses those periods; the code is shared by both builds. Not a
+  fault (STOP, nothing to control); could be excluded from the count later.
+- motor_demo fixed (flash 125 020 B, RAM 46 696 B): per-turn detent placed (k 4, correlation 51 %); speed;
+  multiturn ±62.832 rad held within 0.1°; knob: a 120 mNm / 150 ms kick ends at detent 3 (end wall), 1.4° off;
+  zero friction: a 15 mNm kick, then held at 884–890 rpm, residual friction learnt within ±51 µNm.
+- `ps timing` (motor_demo, fixed, 20 kHz, RUN): ADC interrupt mean 35.8 µs, max 36.3–37.7 µs (72–75 % of
+  50 µs), late 0. Float (FPU) at 36 kHz: 22.0 µs (F1.3): 1.63 ×. The first call after boot warns (cycle counter
+  was off) and its mean is invalid.
+- Container note: the ST-LINK VCP was attached after the devcontainer started; `/dev/ttyACM0` was missing although
+  `/sys/class/tty/ttyACM0` existed (`mknod /dev/ttyACM0 c 166 0`). The pyOCD C5 pack was not installed
+  (`pyocd pack install stm32c542rct6`).

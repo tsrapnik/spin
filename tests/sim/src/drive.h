@@ -297,6 +297,15 @@ static inline void drive_mech_shift(struct drive *d, unsigned int k)
 
 #endif /* CONFIG_PMSM_FOC_FIXED */
 
+/** \brief FIT1036 on the IHM16M1 (pmsm/motors/fit1036.h), 24 V, 20 kHz, delay 1. */
+extern const struct plant_params sim_motor;
+/**
+ * \brief Steady-speed tolerance, rad/s mechanical. The fixed drive samples the
+ *        currents in ADC counts (1.6 mA): the speed ripples by +-0.016 rad/s
+ *        around the exact mean (float drive, unquantised: +-3e-4).
+ */
+#define DRIVE_WM_TOL DRIVE_TOL(1e-3, 3e-2)
+
 /** \brief Controller settings for the FIT1036 (see sim_motor). */
 extern const drive_cc_t drive_cycle_cfg;
 extern const drive_sc_t drive_seq_cfg;

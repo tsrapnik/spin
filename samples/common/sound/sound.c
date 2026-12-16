@@ -297,8 +297,7 @@ int sound_play(const struct device *motor, const char *name, uint32_t amp_ma)
 	return sound_play_at(motor, name, amp_ma, axis_deg);
 }
 
-int sound_play_at(const struct device *motor, const char *name, uint32_t amp_ma,
-		  int32_t offset_deg)
+int sound_play_at(const struct device *motor, const char *name, uint32_t amp_ma, int32_t offset_deg)
 {
 	const struct tune *t = find_tune(name);
 

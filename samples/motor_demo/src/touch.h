@@ -100,8 +100,7 @@ struct touch {
  * TOUCH_CM_PF, TOUCH_VD_UV). A pump gain k = R_L f_pwm C_m below 0.001,
  * or a negative \p vd_uv, gives a detector that never reports.
  */
-void touch_init(struct touch *t, uint32_t f_pwm_hz, uint32_t rl_ohm, uint32_t cm_pf,
-		int32_t vd_uv);
+void touch_init(struct touch *t, uint32_t f_pwm_hz, uint32_t rl_ohm, uint32_t cm_pf, int32_t vd_uv);
 
 /** \brief Forget the reference and the taps (keeps the front-end values). */
 void touch_reset(struct touch *t);

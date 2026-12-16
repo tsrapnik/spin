@@ -10,7 +10,6 @@
 #include <pmsm/motors/fit1036.h>
 
 #include "drive.h"
-#include "sim.h"
 
 /*
  * With the bearing friction measured at standstill (Z1.1 map). Without any,
@@ -23,7 +22,7 @@ static void start(struct drive *d, double theta0, float w)
 	drive_init(d, &sim_motor, &drive_cycle_cfg, &drive_seq_cfg);
 	d->p.t_fric = FIT1036_FRICTION;
 	d->p.theta_e = theta0;
-	foc_seq_start(&d->s, w);
+	drive_start(d, w);
 }
 
 /* Largest |angle error| and speed range over t seconds. */
@@ -83,7 +82,7 @@ ZTEST(sim_startup, test_start_any_angle)
 			zassert_true(fabs(r.hi) < 1.25 * 50.0 && fabs(r.lo) < 1.25 * 50.0,
 				     "th0 %f: overshoot %f %f", th0[n], r.lo, r.hi);
 			r = watch(&d, 0.1f);
-			zassert_within(d.p.wm, (double)ws[w], 1e-3, "th0 %f: wm %f", th0[n],
+			zassert_within(d.p.wm, (double)ws[w], DRIVE_WM_TOL, "th0 %f: wm %f", th0[n],
 				       d.p.wm);
 			zassert_true(r.ang < 1e-3, "th0 %f: steady angle %e", th0[n], r.ang);
 		}
@@ -98,7 +97,7 @@ ZTEST(sim_startup, test_start_any_angle)
 ZTEST(sim_startup, test_start_loaded)
 {
 	const double load = 0.05;
-	const double kt = (double)foc_torque_constant(sim_motor.psi, sim_motor.pole_pairs);
+	const double kt = (double)drive_torque_constant(sim_motor.psi, sim_motor.pole_pairs);
 	struct drive d;
 	struct span r;
 
@@ -128,7 +127,7 @@ ZTEST(sim_startup, test_start_loaded)
 	zassert_true(r.lo > 0.9 * (double)drive_seq_cfg.w_handover, "dip to %f", r.lo);
 	zassert_true(r.ang < 0.1, "angle %e", r.ang);
 	r = watch(&d, 0.3f);
-	zassert_within(d.p.wm, 50.0, 1e-3);
+	zassert_within(d.p.wm, 50.0, DRIVE_WM_TOL);
 	zassert_within(d.p.iq, load / kt, 1e-2 * load / kt);
 }
 
@@ -140,26 +139,26 @@ ZTEST(sim_startup, test_speed_and_load_steps)
 
 	start(&d, 0.0, 40.0f);
 	(void)watch(&d, 0.4f);
-	zassert_within(d.p.wm, 40.0, 1e-3);
+	zassert_within(d.p.wm, 40.0, DRIVE_WM_TOL);
 
-	foc_seq_set_speed(&d.s, 90.0f);
+	drive_set_speed(&d, 90.0f);
 	r = watch(&d, 0.3f);
 	zassert_true(r.hi < 1.03 * 90.0, "overshoot %f", r.hi);
 	zassert_true(r.ang < 0.05, "up: angle %e", r.ang);
-	zassert_within(d.p.wm, 90.0, 1e-3);
+	zassert_within(d.p.wm, 90.0, DRIVE_WM_TOL);
 
 	d.p.t_load = 0.05;
 	r = watch(&d, 0.3f);
 	zassert_true(r.lo > 0.6 * 90.0, "dip %f", r.lo);
 	/* 0.051: the 60 degree speed average delays the speed feedback by about 0.5 ms here. */
 	zassert_true(r.ang < 0.06, "load: angle %e", r.ang);
-	zassert_within(d.p.wm, 90.0, 1e-3);
+	zassert_within(d.p.wm, 90.0, DRIVE_WM_TOL);
 
 	/* Below the handover speed, or reversed: held at w_handover. */
-	foc_seq_set_speed(&d.s, -40.0f);
+	drive_set_speed(&d, -40.0f);
 	r = watch(&d, 0.4f);
 	zassert_true(r.ang < 0.05, "down: angle %e", r.ang);
-	zassert_within(d.p.wm, (double)drive_seq_cfg.w_handover, 1e-3, "wm %f", d.p.wm);
+	zassert_within(d.p.wm, (double)drive_seq_cfg.w_handover, DRIVE_WM_TOL, "wm %f", d.p.wm);
 	zassert_true(r.lo > 0.8 * (double)drive_seq_cfg.w_handover, "low %f", r.lo);
 }
 
@@ -170,9 +169,9 @@ ZTEST(sim_startup, test_stop_and_restart)
 
 	start(&d, 0.0, 50.0f);
 	drive_run(&d, 0.4f);
-	zassert_within(d.p.wm, 50.0, 1e-3);
+	zassert_within(d.p.wm, 50.0, DRIVE_WM_TOL);
 	d.p.t_fric = 0.02;
-	foc_seq_stop(&d.s);
+	drive_stop(&d);
 	drive_run(&d, 0.002f);
 	zassert_equal(d.s.state, FOC_STATE_STOP);
 	zassert_equal(d.st.state, FOC_STATE_STOP);
@@ -182,10 +181,10 @@ ZTEST(sim_startup, test_stop_and_restart)
 	drive_run(&d, 0.3f);
 	zassert_true(fabs(d.p.wm) < 0.1, "still turning at %f", d.p.wm);
 	zassert_equal(d.st.state, FOC_STATE_STOP);
-	foc_seq_start(&d.s, -40.0f);
+	drive_start(&d, -40.0f);
 	zassert_true(drive_until(&d, FOC_STATE_RUN, 0.3f) > 0.0);
 	(void)watch(&d, 0.3f);
-	zassert_within(d.p.wm, -40.0, 1e-3);
+	zassert_within(d.p.wm, -40.0, DRIVE_WM_TOL);
 }
 
 /*
@@ -200,7 +199,7 @@ ZTEST(sim_startup, test_start_parameter_error)
 
 	for (size_t i = 0; i < ARRAY_SIZE(sc); i++) {
 		for (size_t k = 0; k < 2U; k++) {
-			struct foc_cycle_cfg cc = drive_cycle_cfg;
+			drive_cc_t cc = drive_cycle_cfg;
 			struct drive d;
 			struct span hand, r;
 
@@ -211,7 +210,7 @@ ZTEST(sim_startup, test_start_parameter_error)
 			}
 			drive_init(&d, &sim_motor, &cc, &drive_seq_cfg);
 			d.p.t_fric = 0.03;
-			foc_seq_start(&d.s, 50.0f);
+			drive_start(&d, 50.0f);
 			zassert_true(drive_until(&d, FOC_STATE_RUN, 0.3f) > 0.0);
 			hand = watch(&d, 0.05f);
 			r = watch(&d, 0.35f);

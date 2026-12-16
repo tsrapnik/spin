@@ -36,9 +36,9 @@ ZTEST(foc_fixed_hfi, test_init_saliency)
 ZTEST(foc_fixed_hfi, test_inject_alternates_with_delay)
 {
 	for (unsigned int delay = 0U; delay <= FOC_DUTY_DELAY_MAX; delay++) {
-		struct foc_hfi h;
 		const foc_q vh = ft_v(1.5f);
 		struct foc_q_sincos sc = ft_sincos(0.5f);
+		struct foc_hfi h;
 
 		foc_hfi_init(&h, ft_pu(0.2f), delay, FOC_Q_GAIN_ZERO);
 		for (int k = 0; k < 6; k++) {

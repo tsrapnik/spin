@@ -125,8 +125,8 @@ static void cycle_cfg_of(struct foc_cycle_cfg *c, const drive_cc_t *s)
 		.bw_omega = bw_of(s->bw_omega_hz),
 		.omega_avg_angle = ang_of((double)s->omega_avg_angle),
 		/* 6.4 ms as motor_fixed.c, at most FOC_OMEGA_AVG_MAX cycles. */
-		.omega_avg_n_max = MIN((unsigned int)lround(6.4e-3 / (double)s->ts),
-				       FOC_OMEGA_AVG_MAX),
+		.omega_avg_n_max =
+			MIN((unsigned int)lround(6.4e-3 / (double)s->ts), FOC_OMEGA_AVG_MAX),
 		.w_max = q_of((double)s->w_max / DRIVE_W_BASE),
 		.e_min = q_of((double)s->e_min / DRIVE_V_BASE),
 		.i_trip = i_of(s->i_trip),
@@ -297,10 +297,13 @@ static int32_t counts(float x, double lsb, int32_t lo, int32_t hi)
 	return (n <= (double)hi) ? (int32_t)n : hi;
 }
 
-/* Counts to per unit: the current base is 2048 counts (a multiply by 2^17). */
+/*
+ * Counts to per unit: the current base is 2048 counts (a multiply by 2^17).
+ * Full scale is +-16 bases: saturated to the Q3.28 range (as motor_fixed.c).
+ */
 static foc_q i_counts(float x)
 {
-	return (foc_q)(counts(x, DRIVE_I_LSB, INT16_MIN, INT16_MAX) * (1 << 17));
+	return foc_q_sat((int64_t)counts(x, DRIVE_I_LSB, INT16_MIN, INT16_MAX) * (1 << 17));
 }
 
 void drive_cycle(struct drive *d)

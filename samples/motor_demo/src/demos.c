@@ -1,87 +1,186 @@
 /*
  * SPDX-License-Identifier: MIT
+ *
+ * Integers only (see demos.h): positions mrad, speeds urad/s inside (mrad/s
+ * in and out), torques uNm (nNm for the residual friction), times us, knob
+ * angles mdeg, ratios ppm. 64-bit intermediates where products grow.
  */
 
-#include <math.h>
 #include <stddef.h>
 #include "demos.h"
 
-#define TWO_PI 6.28318530718f
-#define RPM    (TWO_PI / 60.0f)
-#define DEG    (TWO_PI / 360.0f)
-#define PI     (0.5f * TWO_PI)
+/* 2 pi, 1e-6. */
+#define TWO_PI_U6       6283185LL
+/* urad/s per rpm (2 pi 1e6 / 60). */
+#define URAD_S_PER_RPM  104720LL
+/* Millidegrees per rad, 1e-3 (180e3 / pi = 57295.78). */
+#define MDEG_PER_RAD_M3 57295780LL
+#define PPM             1000000
 
-/* Position steps below this are not sent (pot noise), rad. */
-#define POS_STEP_MIN   (0.1f * DEG)
-/* Speed steps below this are not sent (pot noise), rad/s. */
-#define SPEED_STEP_MIN (0.5f * RPM)
-/* Multiturn: pot thresholds with hysteresis. */
-#define POT_UP         0.55f
-#define POT_DOWN       0.45f
-static float clampf(float x, float lo, float hi)
+/* Position steps below this are not sent (pot noise): 0.1 deg, mrad. */
+#define POS_STEP_MIN   2
+/* Speed steps below this are not sent (pot noise): 0.5 rpm, mrad/s. */
+#define SPEED_STEP_MIN 52
+/* Multiturn: pot thresholds with hysteresis, ppm. */
+#define POT_UP         550000
+#define POT_DOWN       450000
+
+/* Knob profile, mdeg from the edge of the dead band (see detent_shape()). */
+#define KNOB_P   ((int32_t)((int64_t)DEMO_KNOB_PEAK_PPM * DEMO_DETENT_MDEG / PPM))
+#define KNOB_F   ((int32_t)((int64_t)DEMO_KNOB_FALL_PPM * DEMO_DETENT_MDEG / PPM))
+#define KNOB_MID (DEMO_DETENT_MDEG / 2 - DEMO_KNOB_DEAD_MDEG)
+/* DEMO_KNOB_MID_UNM / DEMO_KNOB_UNM, ppm. */
+#define KNOB_M   ((int32_t)((int64_t)DEMO_KNOB_MID_UNM * PPM / DEMO_KNOB_UNM))
+
+static int64_t abs64(int64_t x)
 {
-	return fminf(fmaxf(x, lo), hi);
+	return (x < 0) ? -x : x;
 }
 
-static struct demo_cmd speed_cmd(float w)
+static int64_t clamp64(int64_t x, int64_t lo, int64_t hi)
 {
-	return (struct demo_cmd){.kind = DEMO_CMD_SPEED, .value = w};
+	return (x < lo) ? lo : ((x > hi) ? hi : x);
 }
 
-static struct demo_cmd torque_cmd(float t)
+static int32_t sat32(int64_t x)
 {
-	return (struct demo_cmd){.kind = DEMO_CMD_TORQUE, .value = t};
+	return (int32_t)clamp64(x, INT32_MIN, INT32_MAX);
 }
 
-static struct demo_cmd pos_cmd(float p, float w)
+/* a / b rounded to nearest (b > 0). */
+static int64_t div_round(int64_t a, int64_t b)
 {
-	return (struct demo_cmd){.kind = DEMO_CMD_POSITION, .value = p, .speed = w};
+	return (a >= 0) ? (a + b / 2) / b : -((-a + b / 2) / b);
 }
 
-/* Pot 0..1 -> -1..1 with a dead band at the centre, continuous at its edges. */
-static float pot_bipolar(float pot)
+static int64_t sign_of(int64_t mag, int64_t s)
 {
-	float x = clampf(2.0f * pot - 1.0f, -1.0f, 1.0f);
-	float a = fabsf(x) - DEMO_SPEED_DEAD;
-
-	return (a <= 0.0f) ? 0.0f : copysignf(a / (1.0f - DEMO_SPEED_DEAD), x);
+	return (s < 0) ? -mag : mag;
 }
 
-static float speed_target(const struct demo *d, float pot)
+/* x += dt / tau (at most 1) of (target - x): a first-order low-pass. */
+static int32_t lowpass(int32_t x, int64_t target, uint32_t dt, uint32_t tau)
 {
-	return d->cfg.cw * pot_bipolar(pot) * DEMO_SPEED_MAX_RPM * RPM;
+	uint32_t k = (dt < tau) ? dt : tau;
+
+	return sat32(x + div_round((target - x) * k, tau));
 }
 
-static float pot_angle(const struct demo *d, float pot)
+/* Integer square root of \p v (floor). */
+static uint64_t isqrt64(uint64_t v)
 {
-	return d->cfg.cw * (clampf(pot, 0.0f, 1.0f) - 0.5f) * d->cfg.pot_range;
+	uint64_t r = 0;
+	uint64_t b = (uint64_t)1 << 62;
+
+	while (b > v) {
+		b >>= 2;
+	}
+	while (b != 0U) {
+		if (v >= r + b) {
+			v -= r + b;
+			r = (r >> 1) + b;
+		} else {
+			r >>= 1;
+		}
+		b >>= 2;
+	}
+	return r;
 }
 
-static float multiturn_target(const struct demo *d)
+/*
+ * sin(pi/2 u) for u = 0..PPM, ppm: odd fifth-order fit with the end at 1
+ * exactly, error below 1.1e-4.
+ */
+static int32_t sin_quarter(int64_t u)
 {
-	return d->base + (d->upper ? d->cfg.cw * DEMO_TURNS * TWO_PI : 0.0f);
+	int64_t x = clamp64(u, 0, PPM) * (1LL << 30) / PPM; /* Q30 */
+	int64_t x2 = (x * x) >> 30;
+	int64_t r = 77062736;
+
+	r = -689457190 + ((r * x2) >> 30);
+	r = 1686136279 + ((r * x2) >> 30);
+	r = (r * x) >> 30;
+	return (int32_t)div_round(r * PPM, 1LL << 30);
 }
 
-/* Friction torque at speed |w| from the table, Nm, sign of w. */
-static float friction(const struct demo *d, float w)
+static struct demo_cmd speed_cmd(int64_t w)
 {
-	const float *x = d->cfg.fric_rpm;
-	const float *y = d->cfg.fric_nm;
+	return (struct demo_cmd){.kind = DEMO_CMD_SPEED, .value = sat32(w)};
+}
+
+static struct demo_cmd torque_cmd(int64_t t)
+{
+	return (struct demo_cmd){.kind = DEMO_CMD_TORQUE, .value = sat32(t)};
+}
+
+static struct demo_cmd pos_cmd(int64_t p, int32_t w)
+{
+	return (struct demo_cmd){.kind = DEMO_CMD_POSITION, .value = sat32(p), .speed = w};
+}
+
+/* Pot 0..PPM -> -PPM..PPM with a dead band at the centre, continuous at its edges. */
+static int64_t pot_bipolar(int32_t pot)
+{
+	int64_t x = clamp64(2LL * pot - PPM, -PPM, PPM);
+	int64_t a = abs64(x) - DEMO_SPEED_DEAD_PPM;
+
+	return (a <= 0) ? 0 : sign_of(div_round(a * PPM, PPM - DEMO_SPEED_DEAD_PPM), x);
+}
+
+/* mrad/s. */
+static int64_t speed_target(const struct demo *d, int32_t pot)
+{
+	return d->cfg.cw *
+	       div_round(pot_bipolar(pot) * DEMO_SPEED_MAX_RPM * URAD_S_PER_RPM, 1000LL * PPM);
+}
+
+/* mrad. */
+static int64_t pot_angle(const struct demo *d, int32_t pot)
+{
+	return d->cfg.cw * div_round((clamp64(pot, 0, PPM) - PPM / 2) * d->cfg.pot_range, PPM);
+}
+
+/* DEMO_TURNS turns, mrad. */
+static int64_t turns_mrad(void)
+{
+	return div_round((int64_t)DEMO_TURNS * TWO_PI_U6, 1000);
+}
+
+static int64_t multiturn_target(const struct demo *d)
+{
+	return (int64_t)d->base + (d->upper ? d->cfg.cw * turns_mrad() : 0);
+}
+
+/* Friction torque at speed |w| (urad/s) from the table, uNm, sign of w. */
+static int64_t friction(const struct demo *d, int64_t w)
+{
+	const int32_t *x = d->cfg.fric_rpm;
+	const int32_t *y = d->cfg.fric_unm;
 	unsigned int n = d->cfg.fric_n;
-	float a = fabsf(w) / RPM;
+	int64_t a = abs64(w);
 	unsigned int k = 1;
 
 	if (n == 0U) {
-		return 0.0f;
+		return 0;
 	}
-	if (n == 1U || a <= x[0]) {
-		return copysignf(y[0], w);
+	if (n == 1U || a <= x[0] * URAD_S_PER_RPM) {
+		return sign_of(y[0], w);
 	}
-	while (k < n - 1U && a > x[k]) {
+	while (k < n - 1U && a > x[k] * URAD_S_PER_RPM) {
 		k++;
 	}
-	return copysignf(y[k - 1] + (y[k] - y[k - 1]) * (a - x[k - 1]) / (x[k] - x[k - 1]), w);
+
+	int64_t x0 = x[k - 1] * URAD_S_PER_RPM;
+	int64_t dx = (x[k] - x[k - 1]) * URAD_S_PER_RPM;
+
+	if (dx <= 0) {
+		return sign_of(y[k], w);
+	}
+	return sign_of(y[k - 1] + div_round((int64_t)(y[k] - y[k - 1]) * (a - x0), dx), w);
 }
+
+/* rpm to urad/s. */
+#define RPM_U(r) ((int64_t)(r) * URAD_S_PER_RPM)
 
 /*
  * Zero friction (torque mode): the rotor keeps the speed the hand gave it.
@@ -92,182 +191,193 @@ static float friction(const struct demo *d, float w)
  * - Free (a hand on it, or just let go): the measured friction curve as
  *   feedforward plus the residual estimate, nothing else: the hand moves the
  *   rotor freely. Once J dw/dt stays steady and small for
- *   DEMO_FREE_SETTLE_S, the hand is gone: the present speed is held.
+ *   DEMO_FREE_SETTLE_US, the hand is gone: the present speed is held.
  *   Nothing is learnt from that: a steady finger looks just like friction.
  * - Hold: feedforward + residual + a proportional push back towards the
- *   held speed, DEMO_FREE_HAND_NM at DEMO_FREE_HAND_RPM off. Further off is
+ *   held speed, DEMO_FREE_HAND_UNM at DEMO_FREE_HAND_RPM off. Further off is
  *   a hand: free again. Close to the held speed the residual is learnt (an
- *   integral, DEMO_FREE_LEARN_S); not further off, so a light finger is not
+ *   integral, DEMO_FREE_LEARN_US); not further off, so a light finger is not
  *   learnt as friction.
  * - Below DEMO_FREE_MIN_RPM the torque is 0: a rotor stopped by hand stays
  *   stopped and starts freely when pushed. Below DEMO_FREE_HOLD_MIN_RPM the
  *   speed is not held.
  */
 /* Zero friction, free: time J dw/dt has been steady and small (no hand). */
-static void calm_step(struct demo *d, float dt)
+static void calm_step(struct demo *d, uint32_t dt)
 {
-	float t = d->t_un;
+	int32_t t = d->t_un;
 
-	if (d->calm_s == 0.0f) {
+	if (d->calm == 0U) {
 		d->t_min = t;
 		d->t_max = t;
 	}
-	d->t_min = fminf(d->t_min, t);
-	d->t_max = fmaxf(d->t_max, t);
-	if (!(fabsf(t) <= DEMO_FREE_SETTLE_NM) || d->t_max - d->t_min > DEMO_FREE_STEADY_NM) {
-		d->calm_s = 0.0f;
+	d->t_min = (t < d->t_min) ? t : d->t_min;
+	d->t_max = (t > d->t_max) ? t : d->t_max;
+	if (abs64(t) > DEMO_FREE_SETTLE_UNM ||
+	    (int64_t)d->t_max - d->t_min > DEMO_FREE_STEADY_UNM) {
+		d->calm = 0U;
 		return;
 	}
-	d->calm_s += dt;
+	d->calm = (d->calm < UINT32_MAX - dt) ? d->calm + dt : UINT32_MAX;
 }
 
-static struct demo_cmd free_step(struct demo *d, float speed, float dt)
+/* The hold's push back for the speed error \p e (urad/s), in uNm times \p unit. */
+static int64_t hand_push(int64_t e, int64_t unit)
 {
-	float j = d->cfg.inertia;
-	float kp = DEMO_FREE_HAND_NM / (DEMO_FREE_HAND_RPM * RPM);
+	return div_round(e * DEMO_FREE_HAND_UNM * unit, RPM_U(DEMO_FREE_HAND_RPM));
+}
 
-	if (dt > 0.0f && isfinite(speed)) {
-		d->w += fminf(dt / DEMO_FREE_MEAS_TAU_S, 1.0f) * (speed - d->w);
-	}
-	d->t_un = j * (d->w - d->w_hat) / DEMO_FREE_ACC_TAU_S;
-	if (dt > 0.0f) {
-		d->w_hat += fminf(dt / DEMO_FREE_ACC_TAU_S, 1.0f) * (d->w - d->w_hat);
-	}
-	if (fabsf(d->w) < DEMO_FREE_MIN_RPM * RPM || !(j > 0.0f)) {
+static struct demo_cmd free_step(struct demo *d, int32_t speed, uint32_t dt)
+{
+	int64_t j = d->cfg.inertia;
+
+	d->w = lowpass(d->w, (int64_t)speed * 1000, dt, DEMO_FREE_MEAS_TAU_US);
+	/* J (1e-9 kg m^2) dw (urad/s) / tau (us) = 1e-9 J dw / tau Nm. */
+	d->t_un = sat32(div_round(j * ((int64_t)d->w - d->w_hat), 1000LL * DEMO_FREE_ACC_TAU_US));
+	d->w_hat = lowpass(d->w_hat, d->w, dt, DEMO_FREE_ACC_TAU_US);
+	if (abs64(d->w) < RPM_U(DEMO_FREE_MIN_RPM) || j <= 0) {
 		d->hold = false;
-		d->calm_s = 0.0f;
-		return torque_cmd(0.0f);
+		d->calm = 0U;
+		return torque_cmd(0);
 	}
 
-	float e = d->w_set - d->w;
+	int64_t e = (int64_t)d->w_set - d->w;
 
-	if (d->hold && !(fabsf(e) <= DEMO_FREE_HAND_RPM * RPM)) {
+	if (d->hold && abs64(e) > RPM_U(DEMO_FREE_HAND_RPM)) {
 		d->hold = false;
-		d->calm_s = 0.0f;
+		d->calm = 0U;
 	}
 	if (!d->hold) {
 		calm_step(d, dt);
-		if (d->calm_s >= DEMO_FREE_SETTLE_S &&
-		    fabsf(d->w) >= DEMO_FREE_HOLD_MIN_RPM * RPM) {
+		if (d->calm >= DEMO_FREE_SETTLE_US &&
+		    abs64(d->w) >= RPM_U(DEMO_FREE_HOLD_MIN_RPM)) {
 			d->hold = true;
 			d->w_set = d->w;
-			e = 0.0f;
+			e = 0;
 		}
 	}
 	if (!d->hold) {
-		return torque_cmd(friction(d, d->w) + d->t_hat);
+		return torque_cmd(friction(d, d->w) + div_round(d->t_hat, 1000));
 	}
 	/* Near the top speed the drive cuts the torque: nothing to learn. */
-	if (fabsf(e) <= DEMO_FREE_LEARN_RPM * RPM &&
-	    fabsf(d->w) < 0.9f * DEMO_SPEED_MAX_RPM * RPM) {
-		d->t_hat = clampf(d->t_hat + kp * e * dt / DEMO_FREE_LEARN_S, -DEMO_FREE_RES_MAX_NM,
-				  DEMO_FREE_RES_MAX_NM);
+	if (abs64(e) <= RPM_U(DEMO_FREE_LEARN_RPM) &&
+	    abs64(d->w) < RPM_U(DEMO_SPEED_MAX_RPM) * 9 / 10) {
+		/* nNm: the push (uNm x 1000) times dt / DEMO_FREE_LEARN_US. */
+		int64_t step = div_round(hand_push(e, 1000) * dt, DEMO_FREE_LEARN_US);
+
+		d->t_hat = (int32_t)clamp64(d->t_hat + step, -1000LL * DEMO_FREE_RES_MAX_UNM,
+					    1000LL * DEMO_FREE_RES_MAX_UNM);
 	}
-	return torque_cmd(friction(d, d->w_set) + d->t_hat + kp * e);
+	return torque_cmd(friction(d, d->w_set) + div_round(d->t_hat, 1000) + hand_push(e, 1));
 }
 
 /*
- * Detent profile 0..1 (of DEMO_KNOB_NM) over the distance a (fraction of the
- * spacing, 0..0.5) from a detent: a quarter sine up to the peak, a raised
- * cosine down to the middle level, then flat, and a quarter sine to zero at
- * the midpoint (DEMO_KNOB_MID_RAMP_DEG).
+ * Detent profile 0..PPM (of DEMO_KNOB_UNM) over the distance a (mdeg from
+ * the edge of the dead band, up to the midpoint): a quarter sine up to the
+ * peak, a raised cosine down to the middle level, then flat, and a quarter
+ * sine to zero at the midpoint (DEMO_KNOB_MID_RAMP_MDEG). The raised cosine
+ * 0.5 (1 + cos(pi v)) is cos^2(pi v / 2) = 1 - sin^2(pi v / 2).
  */
-static float detent_shape(float a)
+static int64_t detent_shape(int64_t a)
 {
-	const float p = DEMO_KNOB_PEAK;
-	const float f = DEMO_KNOB_FALL;
-	const float m = DEMO_KNOB_MID_NM / DEMO_KNOB_NM;
-	const float z = DEMO_KNOB_MID_RAMP_DEG / DEMO_DETENT_DEG;
-	/* a is measured from the edge of the dead band: the midpoint is at 0.5 - dead. */
-	const float mid = 0.5f - DEMO_KNOB_DEAD_DEG / DEMO_DETENT_DEG;
-	float g = sinf(0.5f * PI * clampf((mid - a) / z, 0.0f, 1.0f));
+	if (a < KNOB_P) {
+		return sin_quarter(div_round(a * PPM, KNOB_P));
+	}
+	if (a < KNOB_F) {
+		int64_t s = sin_quarter(div_round((a - KNOB_P) * PPM, KNOB_F - KNOB_P));
+		int64_t c2 = PPM - div_round(s * s, PPM);
 
-	if (a < p) {
-		return sinf(0.5f * PI * a / p);
+		return KNOB_M + div_round((PPM - KNOB_M) * c2, PPM);
 	}
-	if (a < f) {
-		return m + (1.0f - m) * 0.5f * (1.0f + cosf(PI * (a - p) / (f - p)));
-	}
-	return m * g;
+
+	int64_t g = sin_quarter(div_round(clamp64(KNOB_MID - a, 0, DEMO_KNOB_MID_RAMP_MDEG) * PPM,
+					  DEMO_KNOB_MID_RAMP_MDEG));
+
+	return div_round(KNOB_M * g, PPM);
+}
+
+static int64_t knob_torque(int64_t shape)
+{
+	return div_round(DEMO_KNOB_UNM * shape, PPM);
 }
 
 /*
  * Knob (torque mode, a haptic detent). The rotor is attracted to the
- * present detent #detent, which changes only DEMO_KNOB_HYST_DEG past the
+ * present detent #detent, which changes only DEMO_KNOB_HYST_MDEG past the
  * midpoint, so angle noise there cannot flip the torque. Around it a
- * periodic detent torque (0 within DEMO_KNOB_DEAD_DEG of the detent, so
+ * periodic detent torque (0 within DEMO_KNOB_DEAD_MDEG of the detent, so
  * the noisy HFI angle drives nothing at rest: cogging and friction hold the
  * rotor there), beyond the end detents a stiff wall up to the full current.
  * The detent spring (slope at a detent) and the wall are damped with
- * DEMO_KNOB_ZETA, in the dead band on the smooth 10 ms speed, from
- * DEMO_KNOB_DAMP_FADE_DEG past it on the 1 ms speed; while
+ * DEMO_KNOB_ZETA_PERMILLE, in the dead band on the smooth 10 ms speed, from
+ * DEMO_KNOB_DAMP_FADE_MDEG past it on the 1 ms speed; while
  * turning, the friction curve is fed forward so the detents alone are felt.
  * Above DEMO_KNOB_RUN_RPM no torque pushes along the motion.
  */
-float demo_knob_damp = 1.0f;
+int32_t demo_knob_damp_pct = 100;
 
 static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 {
-	const float s = DEMO_DETENT_DEG * DEG;
-	const float h = DEMO_KNOB_HYST_DEG / DEMO_DETENT_DEG;
-	const float dead = DEMO_KNOB_DEAD_DEG / DEMO_DETENT_DEG;
+	const int64_t s = DEMO_DETENT_MDEG;
+	const int64_t h = DEMO_KNOB_HYST_MDEG;
 	const int last = DEMO_DETENTS - 1;
-	float rel = d->cfg.cw * (in->pos - d->base);
-	float x;
-	float a;
-	float t;
-	float k;
+	/* Position relative to detent 0, mdeg. */
+	int64_t rel = div_round(d->cfg.cw * ((int64_t)in->pos - d->base) * MDEG_PER_RAD_M3, PPM);
+	int64_t x;
+	int64_t a;
+	int64_t t;
+	int64_t c;
 
-	if (isfinite(in->speed_obs)) {
+	if (in->has_obs) {
 		/* The observer: quiet and without lag, no further filter. */
-		d->w_knob = in->speed_obs;
-	} else if (isfinite(in->speed_fast)) {
-		d->w_knob += fminf(in->dt / DEMO_KNOB_TAU_S, 1.0f) * (in->speed_fast - d->w_knob);
+		d->w_knob = sat32((int64_t)in->speed_obs * 1000);
+	} else {
+		d->w_knob = lowpass(d->w_knob, (int64_t)in->speed_fast * 1000, in->dt,
+				    DEMO_KNOB_TAU_US);
 	}
-	if (isfinite(in->speed)) {
-		d->w += fminf(in->dt / DEMO_FREE_MEAS_TAU_S, 1.0f) * (in->speed - d->w);
-	}
-	if (!isfinite(rel)) {
-		return torque_cmd(0.0f);
-	}
+	d->w = lowpass(d->w, (int64_t)in->speed * 1000, in->dt, DEMO_FREE_MEAS_TAU_US);
 
-	float w = d->cfg.cw * d->w_knob;
+	int64_t w = d->cfg.cw * (int64_t)d->w_knob;
 
 	/* Next detent only past the midpoint plus the hysteresis. */
-	x = rel / s - (float)d->detent;
-	while (x > 0.5f + h && d->detent < last) {
+	x = rel - d->detent * s;
+	while (x > s / 2 + h && d->detent < last) {
 		d->detent++;
-		x -= 1.0f;
+		x -= s;
 	}
-	while (x < -0.5f - h && d->detent > 0) {
+	while (x < -s / 2 - h && d->detent > 0) {
 		d->detent--;
-		x += 1.0f;
+		x += s;
 	}
-	/* Distance from the edge of the dead band, fraction of the spacing. */
-	a = fmaxf(fabsf(x) - dead, 0.0f);
+	/* Distance from the edge of the dead band, mdeg. */
+	a = abs64(x) - DEMO_KNOB_DEAD_MDEG;
+	a = (a > 0) ? a : 0;
 
-	if ((d->detent == 0 && x < 0.0f) || (d->detent == last && x > 0.0f)) {
+	if ((d->detent == 0 && x < 0) || (d->detent == last && x > 0)) {
 		/* Beyond an end detent: as a detent up to its peak, then a ramp to the wall. */
-		if (a < DEMO_KNOB_PEAK) {
-			k = DEMO_KNOB_NM * 0.5f * PI / (DEMO_KNOB_PEAK * s);
-			t = DEMO_KNOB_NM * detent_shape(a);
+		if (a < KNOB_P) {
+			c = d->c_detent;
+			t = knob_torque(detent_shape(a));
 		} else {
-			k = (DEMO_KNOB_WALL_NM - DEMO_KNOB_NM) / (DEMO_KNOB_WALL_DEG * DEG);
-			t = fminf(DEMO_KNOB_NM + k * (a - DEMO_KNOB_PEAK) * s, DEMO_KNOB_WALL_NM);
+			c = d->c_wall;
+			t = DEMO_KNOB_UNM +
+			    div_round((int64_t)(DEMO_KNOB_WALL_UNM - DEMO_KNOB_UNM) * (a - KNOB_P),
+				      DEMO_KNOB_WALL_MDEG);
+			t = (t < DEMO_KNOB_WALL_UNM) ? t : DEMO_KNOB_WALL_UNM;
 		}
-		t = -copysignf(t, x);
+		t = -sign_of(t, x);
 	} else {
-		k = DEMO_KNOB_NM * 0.5f * PI / (DEMO_KNOB_PEAK * s);
+		c = d->c_detent;
 		/*
 		 * Past the midpoint (up to the hysteresis) the next detent pulls:
 		 * the profile mirrored there, continuous through zero.
 		 */
-		t = (fabsf(x) <= 0.5f)
-			    ? -copysignf(DEMO_KNOB_NM * detent_shape(a), x)
-			    : copysignf(DEMO_KNOB_NM * detent_shape(1.0f - fabsf(x) - dead), x);
+		t = (abs64(x) <= s / 2)
+			    ? -sign_of(knob_torque(detent_shape(a)), x)
+			    : sign_of(knob_torque(detent_shape(s - abs64(x) - DEMO_KNOB_DEAD_MDEG)),
+				      x);
 		/* Not close to a detent: there it would feed an oscillation. */
-		if (fabsf(d->w) >= DEMO_FREE_MIN_RPM * RPM &&
-		    fabsf(x) > DEMO_KNOB_FF_OFF_DEG / DEMO_DETENT_DEG) {
+		if (abs64(d->w) >= RPM_U(DEMO_FREE_MIN_RPM) && abs64(x) > DEMO_KNOB_FF_OFF_MDEG) {
 			t += d->cfg.cw * friction(d, d->w);
 		}
 	}
@@ -275,37 +385,61 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 	 * Damping ratio zeta for the spring k on the rotor inertia: on the
 	 * smooth 10 ms speed in the dead band, blended to the 1 ms speed past it.
 	 */
-	float r = fminf(a * (DEMO_DETENT_DEG / DEMO_KNOB_DAMP_FADE_DEG), 1.0f);
-	float wd = r * w + (1.0f - r) * d->cfg.cw * d->w;
+	int64_t r =
+		(a < DEMO_KNOB_DAMP_FADE_MDEG) ? div_round(a * PPM, DEMO_KNOB_DAMP_FADE_MDEG) : PPM;
+	int64_t wd = div_round(r * w + (PPM - r) * d->cfg.cw * d->w, PPM);
 
-	t -= demo_knob_damp * 2.0f * DEMO_KNOB_ZETA * sqrtf(k * d->cfg.inertia) * wd;
+	/*
+	 * c (1e-9 Nm s/rad) wd (urad/s) = 1e-15 Nm = 1e-9 uNm, times zeta
+	 * (per mille) and the percentage: / 1e14 in all. Both are int32: c wd
+	 * / 1e6 (1e-3 uNm) < 4.7e12, times 700 x 1000 % stays in int64.
+	 */
+	t -= div_round(div_round(c * wd, 1000000) * DEMO_KNOB_ZETA_PERMILLE *
+			       clamp64(demo_knob_damp_pct, 0, 1000),
+		       100000000LL);
 	/* Never drive a runaway: above DEMO_KNOB_RUN_RPM only braking torque. */
-	if (fabsf(w) > DEMO_KNOB_RUN_RPM * RPM && t * w > 0.0f) {
-		t = 0.0f;
+	if (abs64(w) > RPM_U(DEMO_KNOB_RUN_RPM) && ((t > 0 && w > 0) || (t < 0 && w < 0))) {
+		t = 0;
 	}
 	return torque_cmd(d->cfg.cw * t);
+}
+
+/* 2 sqrt(k J), 1e-9 Nm s/rad, for the stiffness \p k_unm_rad (uNm/rad). */
+static int32_t damping(int64_t k_unm_rad, int64_t j)
+{
+	/* k J = k_u 1e-6 J 1e-9; sqrt in units of 1e-9: sqrt(k_u J 1e3). */
+	if (k_unm_rad <= 0 || j <= 0) {
+		return 0;
+	}
+	return sat32(2 * (int64_t)isqrt64((uint64_t)k_unm_rad * (uint64_t)j * 1000U));
 }
 
 void demo_init(struct demo *d, const struct demo_cfg *cfg)
 {
 	*d = (struct demo){.cfg = *cfg, .app = DEMO_SPEED};
-	if (!(d->cfg.cw < 0.0f)) {
-		d->cfg.cw = 1.0f;
-	} else {
-		d->cfg.cw = -1.0f;
+	d->cfg.cw = (d->cfg.cw < 0) ? -1 : 1;
+	if (!(d->cfg.pot_range > 0 && d->cfg.pot_range <= TWO_PI_U6 / 1000)) {
+		d->cfg.pot_range = (int32_t)div_round(270LL * TWO_PI_U6, 360000);
 	}
-	if (!(d->cfg.pot_range > 0.0f && d->cfg.pot_range <= TWO_PI)) {
-		d->cfg.pot_range = 270.0f * DEG;
+	if (d->cfg.inertia < 0) {
+		d->cfg.inertia = 0;
 	}
-	if (!(d->cfg.inertia >= 0.0f && d->cfg.inertia < 1.0f)) {
-		d->cfg.inertia = 0.0f;
-	}
-	if (d->cfg.fric_rpm == NULL || d->cfg.fric_nm == NULL) {
+	if (d->cfg.fric_rpm == NULL || d->cfg.fric_unm == NULL) {
 		d->cfg.fric_n = 0U;
 	}
+	/*
+	 * Detent spring at a detent: DEMO_KNOB_UNM (pi/2) / peak; with the
+	 * peak in degrees the pi cancels: DEMO_KNOB_UNM 90 / peak_deg.
+	 */
+	d->c_detent = damping(div_round((int64_t)DEMO_KNOB_UNM * 90000, KNOB_P), d->cfg.inertia);
+	/* Wall: (DEMO_KNOB_WALL_UNM - DEMO_KNOB_UNM) over DEMO_KNOB_WALL_MDEG. */
+	d->c_wall =
+		damping(div_round((int64_t)(DEMO_KNOB_WALL_UNM - DEMO_KNOB_UNM) * MDEG_PER_RAD_M3,
+				  1000LL * DEMO_KNOB_WALL_MDEG),
+			d->cfg.inertia);
 }
 
-struct demo_cmd demo_enter(struct demo *d, enum demo_app app, float pot, float pos)
+struct demo_cmd demo_enter(struct demo *d, enum demo_app app, int32_t pot, int32_t pos)
 {
 	struct demo_cmd c;
 
@@ -313,32 +447,32 @@ struct demo_cmd demo_enter(struct demo *d, enum demo_app app, float pot, float p
 	switch (d->app) {
 	case DEMO_POSITION:
 		/* The present rotor position belongs to the present pot angle. */
-		d->base = pos - pot_angle(d, pot);
-		c = pos_cmd(pos, 0.0f);
+		d->base = sat32(pos - pot_angle(d, pot));
+		c = pos_cmd(pos, 0);
 		break;
 	case DEMO_MULTITURN:
 		/* Entered in the upper half: here is the far position. */
-		d->upper = pot > 0.5f;
-		d->base = pos - (d->upper ? d->cfg.cw * DEMO_TURNS * TWO_PI : 0.0f);
-		c = pos_cmd(pos, 0.0f);
+		d->upper = pot > PPM / 2;
+		d->base = sat32(pos - (d->upper ? d->cfg.cw * turns_mrad() : 0));
+		c = pos_cmd(pos, 0);
 		break;
 	case DEMO_KNOB:
 		/* Detent 0 here; the others follow clockwise. */
 		d->base = pos;
 		d->detent = 0;
-		d->w_knob = 0.0f;
-		d->w = 0.0f;
-		c = torque_cmd(0.0f);
+		d->w_knob = 0;
+		d->w = 0;
+		c = torque_cmd(0);
 		break;
 	case DEMO_FREE:
-		d->w = 0.0f;
-		d->w_hat = 0.0f;
-		d->t_hat = 0.0f;
-		d->t_un = 0.0f;
-		d->w_set = 0.0f;
-		d->calm_s = 0.0f;
+		d->w = 0;
+		d->w_hat = 0;
+		d->t_hat = 0;
+		d->t_un = 0;
+		d->w_set = 0;
+		d->calm = 0U;
 		d->hold = false;
-		c = torque_cmd(0.0f);
+		c = torque_cmd(0);
 		break;
 	case DEMO_SPEED:
 	default:
@@ -351,25 +485,24 @@ struct demo_cmd demo_enter(struct demo *d, enum demo_app app, float pot, float p
 
 struct demo_cmd demo_step(struct demo *d, const struct demo_in *in)
 {
-	float pot = in->pot;
-
+	int32_t pot = in->pot;
 	struct demo_cmd c = {.kind = DEMO_CMD_NONE};
 
 	switch (d->app) {
 	case DEMO_SPEED: {
-		float w = speed_target(d, pot);
+		int64_t w = speed_target(d, pot);
 
 		/* Exact 0 always gets through: it holds position. */
-		if (fabsf(w - d->last) >= SPEED_STEP_MIN || (w == 0.0f && d->last != 0.0f)) {
+		if (abs64(w - d->last) >= SPEED_STEP_MIN || (w == 0 && d->last != 0)) {
 			c = speed_cmd(w);
 		}
 		break;
 	}
 	case DEMO_POSITION: {
-		float p = d->base + pot_angle(d, pot);
+		int64_t p = d->base + pot_angle(d, pot);
 
-		if (fabsf(p - d->last) >= POS_STEP_MIN) {
-			c = pos_cmd(p, 0.0f);
+		if (abs64(p - d->last) >= POS_STEP_MIN) {
+			c = pos_cmd(p, 0);
 		}
 		break;
 	}
@@ -378,7 +511,7 @@ struct demo_cmd demo_step(struct demo *d, const struct demo_in *in)
 
 		if (up != d->upper) {
 			d->upper = up;
-			c = pos_cmd(multiturn_target(d), 0.0f);
+			c = pos_cmd(multiturn_target(d), 0);
 		}
 		break;
 	}
