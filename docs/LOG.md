@@ -2862,3 +2862,9 @@ applied). Their numbers, kept as the reference to beat:
   PWM (HFI and offset calibration excite the housing differently from 36 kHz). Not fixed (low priority, user
   2026-12-16); a real double tap by hand still to be tried. Candidate fix: gate the detector for the restart time
   after a switch (as it is gated after a detection). In FEATURES.md.
+
+### F10 Close (2026-12-16)
+
+- v6 goal, results and decisions moved to DESIGN.md ("v6 goal", "Decisions (v6)"); the v1 "Numerics" row points
+  there. PLAN.md marked done and kept as the record. Open: double tap by hand in the fixed build; false double tap at
+  a switch in the fixed build (FEATURES.md).
