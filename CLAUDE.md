@@ -7,8 +7,8 @@ X-NUCLEO-IHM16M1 + DFRobot FIT1036; CI runs on `native_sim`.
 
 ## Living docs — update after every step
 
-- `docs/PLAN.md`: the **current phase** (v6 fixed-point core done 2026-12-16; the next plan replaces it): goal, decisions (binding),
-  IP rules and rejected alternatives, milestones (F0…) with status markers. Mark progress as you go.
+- `docs/PLAN.md`: the **current phase** (v7 split-rate cycle, branch `v7-split-rate`): goal, decisions (binding),
+  IP rules and rejected alternatives, milestones (S0…) with status markers. Mark progress as you go.
 - `docs/DESIGN.md`: **binding decisions of finished phases** (v1–v4 and v6 tables, post-v3 follow-ups), module layout,
   power-stage contract, verification. Read it and the plan's decisions before designing anything.
 - `docs/LOG.md`: **engineering log**, append-only: findings with numbers, cause and fix after every step, in the

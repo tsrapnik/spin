@@ -2899,3 +2899,21 @@ applied). Their numbers, kept as the reference to beat:
   build at 36 kHz too (r = V_d / V_bus = 209 · 10⁻⁴, motor at 270 rpm, 24.2 V): the front end gives no signal now,
   so the float/fixed comparison at 20 kHz without a hand was not possible. Expected from the front end alone at
   20 kHz: k = R_L f C_m 0.080 → 0.044, v_out −43 %, ratio noise ≈ 1.75 × (FEATURES.md item stands).
+
+## v7: split-rate cycle (branch v7-split-rate, from fixed-point, 2026-12-16)
+
+### S0.1 Plan (2026-12-16)
+
+- Plan agreed with the user: PWM and HF injection at the high rate, controller at half that rate in a software
+  interrupt one priority below the ADC ISR (PLAN.md). Reference: fixed build at 40 kHz PWM / 20 kHz injection /
+  20 kHz control instead of 20 / 10 / 20.
+- HF signal: Δi = v_h · T_PWM / L, so it is 0.5 × the fixed build's today and 36/40 = 0.9 × the float build's at
+  36 kHz, which works. v_h stays unchanged at first.
+- Not chosen: 20 kHz PWM with peak and valley updates. With low-side shunts the valley has no current to sample.
+
+### S0.2 Divider and placement (2026-12-16)
+
+- User: support a general divider N. The split's placement was left to Claude: numerics in the cores
+  (`foc_cycle_fast`/`foc_cycle_slow`, host-testable) and the deferred interrupt in the power-stage class (per MCU).
+  `control-divider` is a DT property on the power stage. Injection stays at f_PWM / 2 for any N; the slow path
+  demodulates all N differences of its window, so odd N works too. The observer uses the fundamental duty.
