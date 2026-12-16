@@ -105,13 +105,24 @@ FOC_INLINE foc_q foc_q_sat(int64_t x)
 /** \brief Saturating a + b. */
 FOC_INLINE foc_q foc_q_add(foc_q a, foc_q b)
 {
-	return foc_q_sat((int64_t)a + b);
+	int32_t r;
+
+	/* ADDS + a branch on overflow: smaller than the 64-bit sum and foc_q_sat(). */
+	if (__builtin_add_overflow(a, b, &r)) {
+		return (a < 0) ? -FOC_Q_MAX : FOC_Q_MAX;
+	}
+	return (r == INT32_MIN) ? -FOC_Q_MAX : r;
 }
 
 /** \brief Saturating a - b. */
 FOC_INLINE foc_q foc_q_sub(foc_q a, foc_q b)
 {
-	return foc_q_sat((int64_t)a - b);
+	int32_t r;
+
+	if (__builtin_sub_overflow(a, b, &r)) {
+		return (a < 0) ? -FOC_Q_MAX : FOC_Q_MAX;
+	}
+	return (r == INT32_MIN) ? -FOC_Q_MAX : r;
 }
 
 /** \brief Saturating -x. */
