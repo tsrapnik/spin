@@ -34,7 +34,7 @@ Acceptance (nucleo_c542rc + IHM16M1 + FIT1036, 24 V; the fixed build runs with `
 |---|---|
 | No float | `motor_basic` fixed build for nucleo_c542rc links no soft-float routines (`nm`: no `__aeabi_f*`, `__aeabi_d*`, `__addsf3` …) |
 | Speed | `ps timing` ISR mean in the fixed build ≤ 3 × the FPU build; 1 ms sequencer step measured. Numbers for both builds in LOG.md, against the F0.2 baseline |
-| Flash / RAM | Fixed core text ≤ float core text; whole-image flash and RAM of `motor_basic` and `motor_demo` for both builds in LOG.md |
+| Flash / RAM | Fixed core text ≤ 1.5 × float core text (user, 2026-12-16; was ≤ 1 ×: every fixed operation saturates inline, LOG.md "F9.1 Sizes"); whole-image flash and RAM of `motor_basic` and `motor_demo` for both builds in LOG.md |
 | Tests | Every `tests/lib/foc`, `tests/sim`, `tests/motor` case runs in both builds, or its fixed equivalent is tested (user, 2026-12-16: the float-only `tests/sim/src/sim.c` suites are covered by `tests/lib/foc` shared bodies and `tests/lib/foc_fixed`) on native_sim and native_sim/native/64 (ASan/UBSan); tolerances loosened only where quantisation needs it, each change listed in LOG.md |
 | Float build | Behaviour unchanged: existing tests pass without new tolerances, except where the Q16 duty (F1) shows |
 | Bench | Fixed build on hardware: start, speed 30 rpm up to `max-speed-rpm` (1000 on the nucleo; user, 2026-12-16), position hold, HFI start from standstill, all five motor_demo applications incl. the double tap (F8.4) |
@@ -60,6 +60,7 @@ The v1–v4 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row here r
 | Plant | Stays double precision (simulation only), unchanged |
 | Sim sample scale (F1) | Counts need a step: `pmsm,sim-power-stage` `current-lsb-microamps` default 1000 (was 0 = no quantisation), new `vbus-lsb-microvolts` (default 1000). `power_stage_info` all-integer (`ts_ns`, `dead_time_ns`, LSBs, Q16 `max_duty`) so the STM32 init links no float either. Q16 duty = value / 65536 (0.5 = 32768 exact) |
 | Gains (fixed, F3) | Mantissa + shift, `struct foc_q_gain {int32_t m; uint8_t sh;}`, value m·2⁻ˢʰ, sh 1..62: applied like `foc_q_mul` (SMULL, add, shift, no branch), 30–31 significant bits from 2⁻³¹ to 2³⁰ per unit. Q16.16 rejected (a 1e-3 gain gets 66 steps). Built at init from integer ratios (`foc_q_gain_ratio`) |
+| PWM frequency (fixed, user, 2026-12-16) | 20 kHz, max duty 950 ‰ on the nucleo (`samples/motor_basic/boards/nucleo_c542rc_fixed.overlay`, extra DT overlay of the fixed scenarios); the fixed ISR (35.8 µs) does not fit the 27.8 µs of 36 kHz. The float build stays at 36 kHz |
 
 ## IP
 
@@ -138,10 +139,11 @@ Last twister run (2026-12-16): all of `tests` and `samples` on native_sim, nativ
 
 ### F9 Measure and bench
 - [~] F9.1 Float (FPU) vs fixed numbers: flash, RAM, core text, ISR, 1 ms step. LOG.md, "F9.1 Sizes and
-  stopped-state timing". Done: flash/RAM of both apps, core text (fixed 1.42 × float: acceptance missed, see the
-  open decision), stopped-state step cycles, running ISR at 20 kHz (35.8 µs, 1.63 × float at 36 kHz). Open:
-  running `foc_cycle_step` / `foc_seq_step` cycles (scratch patch in the F0.2 method; needs 24 V), default PWM
-  frequency of the fixed build (36 kHz does not fit: 20 kHz?), core text decision.
+  stopped-state timing". Done: flash/RAM of both apps, core text (fixed 1.42 × float), stopped-state step cycles, running ISR at 20 kHz (35.8 µs, 1.63 × float at 36 kHz). Open:
+  running `foc_cycle_step` / `foc_seq_step` cycles (scratch patch in the F0.2 method; needs 24 V). Decided (user,
+  2026-12-16): core text ≤ 1.5 × float (1.42 ×, met); the fixed build runs at 20 kHz
+  (`samples/motor_basic/boards/nucleo_c542rc_fixed.overlay`, used by the fixed nucleo scenarios), float stays at
+  36 kHz.
 - [~] F9.2 Bench run of the fixed build (acceptance "Bench"). At 20 kHz (2026-12-16, LOG.md "F9.2 Bench"): HFI start,
   speed 30–1000 rpm, position moves and hold (±720°, 3600°), all five motor_demo applications via the shell: OK.
   Earlier problems resolved: `motor speed 3000` → 1000 rpm is the DT clamp (`max-speed-rpm = <1000>`, same in the

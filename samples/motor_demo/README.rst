@@ -65,6 +65,12 @@ baud::
    west build -b nucleo_c542rc spin/samples/motor_demo -d <build>
    pyocd flash -t stm32c542rct6 <build>/zephyr/zephyr.hex
 
+Fixed-point build (no FPU needed; 20 kHz PWM, see the overlay)::
+
+   west build -b nucleo_c542rc spin/samples/motor_demo -d <build> -- \
+      -DCONFIG_PMSM_FOC_FIXED=y -DCONFIG_FPU=n \
+      -DEXTRA_DTC_OVERLAY_FILE=$PWD/spin/samples/motor_basic/boards/nucleo_c542rc_fixed.overlay
+
 The motor starts at power-up (HF lock and polarity test, about 0.3 s, the
 rotor must be free), and again after each switch. Once after power-up it
 turns 90° forward and back at 10 rpm (about 4.5 s, leave the knob alone) to

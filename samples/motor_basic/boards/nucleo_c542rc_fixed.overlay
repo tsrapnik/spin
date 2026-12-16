@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * Fixed-point build (CONFIG_PMSM_FOC_FIXED=y, CONFIG_FPU=n): add this to the
+ * nucleo overlay with -DEXTRA_DTC_OVERLAY_FILE=<this file> (motor_basic and
+ * motor_demo). The fixed ADC interrupt takes 35.8 us with HF injection, more
+ * than the 27.8 us of 36 kHz: 20 kHz, and the max duty that keeps the 2.5 us
+ * low-side sampling window there (docs/LOG.md, F9.2; user, 2026-12-16).
+ */
+
+&ps {
+	pwm-frequency-hz = <20000>;
+	max-duty-permille = <950>;
+};

@@ -2825,3 +2825,7 @@ applied). Their numbers, kept as the reference to beat:
   FPU 273), `foc_seq_step` 266 / 270 / 381 min / mean / max (float 276 / 288 / 1131); ISR run 7.37 µs mean
   (float 7.1 µs at 36 kHz). Running-state numbers not taken: the 24 V supply was off (vbus 0.12 V,
   under-voltage fault at `motor start`). From F9.2: running ISR 35.8 µs fixed (20 kHz) vs 22.0 µs float.
+- Decisions (user): core text ≤ 1.5 × float (acceptance row changed); the fixed build runs at 20 kHz via
+  `samples/motor_basic/boards/nucleo_c542rc_fixed.overlay` (fixed nucleo scenarios of motor_basic and motor_demo).
+  The F9.1 boot fault with deferred logging (fixed motor_basic, 20 kHz) no longer occurs (RAM 98.3 %, booted and
+  `motor status` answered); root cause not identified.
