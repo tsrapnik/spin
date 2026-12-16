@@ -23,7 +23,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Fixed-point build (v6, in progress): Kconfig choice `CONFIG_PMSM_FOC_FIXED` for Cortex-M without FPU. A second
+- Fixed-point build (v6): Kconfig choice `CONFIG_PMSM_FOC_FIXED` for Cortex-M without FPU. A second
   core (`include/pmsm/foc_fixed.h`, `lib/foc_fixed/`, per-unit Q3.28 on bases derived from the devicetree);
   `motor.h` keeps its functions with `motor_value` = `int32_t` milli-SI units (torque µNm). `motor_basic` and
   `motor_demo` build and run in both; `tests/lib/foc`, `tests/sim`, `tests/motor` have fixed scenarios. On the nucleo the fixed

@@ -22,9 +22,8 @@ driver.
 shunts), and on `native_sim` against a motor model in CI.
 
 **Status:** v1 (sensorless speed control, 2026-11-29), v2 (zero speed, 2026-12-01), v3 (position control,
-2026-12-02; low-speed accuracy target missed) and v4 (touch on the motor housing, 2026-12-11) are done, with bench
-tuning in between ([docs/DESIGN.md](docs/DESIGN.md)). v6 (fixed-point core for MCUs without an FPU) is in progress
-([docs/PLAN.md](docs/PLAN.md)). Most of the code is not yet human-reviewed: see
+2026-12-02; low-speed accuracy target missed), v4 (touch on the motor housing, 2026-12-11) and v6 (fixed-point
+build for MCUs without an FPU, 2026-12-16) are done, with bench tuning in between ([docs/DESIGN.md](docs/DESIGN.md)). Most of the code is not yet human-reviewed: see
 [docs/REVIEW_GUIDE.md](docs/REVIEW_GUIDE.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Where to read on

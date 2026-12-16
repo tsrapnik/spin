@@ -3,7 +3,7 @@
 Binding design decisions of the finished phases, with the module layout and the power-stage contract. Read the
 decisions table before designing anything; a change to a decision is a decision of its own (record it here and
 in [LOG.md](LOG.md)). The current phase is planned in [PLAN.md](PLAN.md); its decisions move here when it is done
-(v4 moved 2026-12-11).
+(v6 moved 2026-12-16).
 
 ## v1 goal (reached 2026-11-29)
 
@@ -20,7 +20,7 @@ SVPWM, PI, Luenberger observer + PLL); no code copied from ST MCSDK, TI, or othe
 |---|---|
 | Abstraction boundary | Power-stage driver class (synchronised PWM + current/Vbus sampling), not Zephyr `pwm`/`adc` APIs → full TIM1/ADC HW acceleration kept. Portable = math core + motor subsystem; per-MCU = one power-stage driver. Cost: one indirect call per PWM cycle |
 | Target | nucleo_c542rc (STM32C542RC; C562RE unavailable) + X-NUCLEO-IHM16M1 + DFRobot FIT1036, see `docs/HARDWARE.md`. v1 uses only what the cheapest C5 (C531) also has: TIM1 + ADC1 |
-| Numerics | `float32` (FPU), no fixed-point |
+| Numerics | `float32` (FPU). v6 adds a fixed-point build for Cortex-M without FPU: see "Decisions (v6)" |
 | PWM | Frequency from DT (default 20 kHz; the nucleo_c542rc motor samples use 36 kHz so the HF injection tone is at 18 kHz, LOG.md, PWM 36 kHz), center-aligned, FOC loop every cycle |
 | Current sensing | 3 low-side shunts, ADC1 only: per cycle convert all three currents + Vbus (one fixed injected sequence, the C5 has no JSQR queue); the driver keeps the 2 phases with the longest low-side window and rebuilds the 3rd from ia+ib+ic=0 |
 | Phase voltages | Computed from duties: `v_x = (d_x − mean(d)) · Vbus`. Duty→sample delay modelled explicitly (duty history buffer); the observer uses the duty actually applied during the interval preceding the sample. Sim models the same delay; M5 verifies it on a scope |
@@ -164,6 +164,52 @@ gestures; the shunt sum after a probe edge; a second hand on a pad; a sensor in 
 the housing to GND; a fourth shunt; synchronous sampling of the housing; own excitation; higher shunt gain;
 loading the housing (resistor, capacitor, op amp); a current transformer around the motor leads, also with the
 housing's return wire (user, 2026-12-11: the present circuit works, no alternative is pursued).
+
+## v6 goal (reached 2026-12-16)
+
+The whole module runs on a **Cortex-M33 without FPU** with a fixed-point build chosen by one Kconfig option
+(`CONFIG_PMSM_FOC_FIXED`): a second, independent core in integer arithmetic (current loop, observer, PLL, HF
+injection, cycle, sequencer); `motor.h` with the same functions, states and commands in both builds (number types
+differ only); all scales from the devicetree at compile time; two plain cores, no `#if` forest. Measured on the
+nucleo_c542rc with `CONFIG_FPU=n` (LOG.md, v6, "F9.1 Sizes", "F9.1 Running-state", "F9.2 Bench"):
+
+| Test | Result |
+|---|---|
+| No float | Fixed `motor_basic` and `motor_demo` link no soft-float routine (`nm`) |
+| Speed | ISR 35.8 µs fixed vs 24.4 µs float at 20 kHz (1.47 ×, target ≤ 3 ×); `foc_cycle_step` 4 493 vs 2 826 cycles, `foc_seq_step` 3 354 vs 1 938 mean (0 rpm, HFI) |
+| Core text | 25 132 B fixed vs 17 768 B float (1.41 ×, target ≤ 1.5 × after the user relaxed it from 1 ×) |
+| Flash / RAM | motor_basic 111.7 / 64.8 KB fixed vs 106.1 / 58.2 KB float; motor_demo 124.3 / 46.3 KB vs 119.8 / 40.1 KB |
+| Tests | `tests/lib/foc` shared bodies on both cores, `tests/lib/foc_fixed`, `tests/sim` drive suites, `tests/motor`, `tests/demos`, `tests/touch` on native_sim and native_sim/native/64 (ASan/UBSan); `tests/sim/src/sim.c` suites float-only (fixed equivalents in `tests/lib`) |
+| Bench | Fixed at 20 kHz: HFI start, speed 30 rpm up to `max-speed-rpm`, position moves and hold, all five motor_demo applications. **Open:** a double tap by hand in the fixed build; a false double tap at 2 of 20 application switches (float 0 of 20, FEATURES.md) |
+
+## Decisions (v6: fixed-point core)
+
+The v1–v4 decisions stay binding unless a row here replaces one.
+
+| Topic | Decision |
+|---|---|
+| Target (user) | Cortex-M33 without FPU (`SMULL`/`SMLAL`, 32×32→64 in one cycle), measured on the nucleo_c542rc with `CONFIG_FPU=n`. Soft float is no option (it cannot run the motor, LOG.md "F0.2 Baseline"). Cortex-M0 (Q15) in FEATURES.md |
+| Build option | Kconfig choice `PMSM_FOC_FLOAT` (default) / `PMSM_FOC_FIXED`. Only the float choice selects `FPU`/`FPU_SHARING` |
+| Two cores | Float `include/pmsm/foc.h` + `lib/foc/`; fixed `include/pmsm/foc_fixed.h` + `lib/foc_fixed/`, written separately, same structure and function names, only one linked. No shared scalar type, no macros switching arithmetic |
+| Number format (fixed) | Per unit Q3.28 `int32_t` (±8 bases); electrical angle `uint32_t`, 2³² = one turn; `int64_t` only where values outgrow the bases (multi-turn position, accumulators). Products by `SMULL` + rounding shift, saturating where a result can leave the range; add/sub saturate symmetrically |
+| Gains (fixed) | `struct foc_q_gain {m, sh}` = m·2⁻ˢʰ, sh 1..62, built at init from integer ratios (`foc_q_gain_ratio`); never float, not even at init. Q16.16 rejected (a 1e-3 gain gets 66 steps) |
+| Division (fixed) | None per cycle (`foc_q_recip`); 64-bit division at init and in the 1 ms sequencer only |
+| Non-finite policy (fixed) | Saturation instead of NaN/Inf. Every API function has extreme-value tests (`INT32_MIN`/`MAX`, ± full scale, ±1 LSB, angle wraps) in `tests/lib/foc_fixed/src/test_extreme.c`; UBSan catches undefined shifts |
+| Scales | Compile-time constants from the devicetree, nothing new for the user (`include/pmsm/scale.h`): current base = power stage full scale, voltage base from `vbus-max-millivolts`, speed base = `max-speed-rpm` × `pole-pairs` × 2; time, R, L, ψ derived; cycle time from `pwm-frequency-hz`; the largest over all `pmsm,motor` nodes. `BUILD_ASSERT` messages name the DT property to change (INTEGRATION.md §8) |
+| `motor.h` API (user) | Same functions, states and commands; `motor_value` = float SI or `int32_t` milli-SI (mA, mV, mrad/s, mrad, mΩ; torque µNm, cycle period ns). Excitation callback and trace samples in the same units. No float wrappers in the fixed build |
+| Motor subsystem split (user) | `motor.c` keeps the kernel glue and touches no number type; DT → config, API conversions, excitation loop and still check in `motor_float.c` / `motor_fixed.c` behind `motor_num.h`; shell the same (`motor_shell_{float,fixed}.c`) |
+| Power-stage class (user) | Raw hardware units in both builds: ADC counts (offset removed), Q16 duties, integer scales in `power_stage_info`. Replaces the float sample/duty of the v1 contract (see "Power-stage API" below) |
+| Unit tests (user) | One adapter header per core (`tests/lib/foc/include/foc_test_core.h`); shared test bodies; float tolerances never change for the fixed build. `tests/sim`, `tests/motor` share their sources with a fixed scenario each |
+| Applications | `samples/motor_demo` logic in integers for both builds (`demos.c`, `touch.c`, `main.c` converts at the `motor_value` boundary only). `samples/hfi_bench` float only |
+| Plant | Double precision, sim only, unchanged. The sim power stage always quantises (`current-lsb-microamps`, `vbus-lsb-microvolts`, default 1000) |
+| PWM frequency (user) | Fixed build on the nucleo at 20 kHz, max duty 950 ‰ (`samples/motor_basic/boards/nucleo_c542rc_fixed.overlay`): its ISR (35.8 µs) does not fit the 27.8 µs of 36 kHz. Float stays at 36 kHz |
+
+Not chosen (do not re-evaluate from scratch): one `foc.h` with a switchable scalar type (the type leaked into the
+app, every core line became a helper call); Q32.32 in `int64_t` (10 k instructions per cycle, 60 KB core); bases
+in Kconfig (a second place for numbers the devicetree knows); a float `motor.h` in the fixed build (pulls soft
+float into every app); a float sequencer in the fixed build (soft float in flash, slow 1 ms step); Q15 for
+Cortex-M0 (backlog). IP: fixed-point, per-unit and table sine are textbook; no code, structure or naming from
+vendor libraries (ST MCSDK, TI IQmath, NXP RTCESL/AMMCLIB).
 
 ## IP / patents
 
@@ -317,6 +363,8 @@ for the sequencer.
 - `scripts/lint.sh`: Zephyr clang-format + checkpatch, GCC `-fanalyzer` on the ARM build, and the
   tests on `native_sim/native/64` under ASan + UBSan (a finding fails the test).
 - `west build -b nucleo_c542rc samples/motor_basic` builds.
+- Fixed build (v6): the `*.fixed*` scenarios; the nucleo fixed build links no soft-float routine (`nm` on
+  `zephyr.elf`: no `__aeabi_f*`, `__aeabi_d*`, `__addsf3` …).
 - On target: shell commands; ISR ends before the next peak (`late` = 0) and runs < 80 % of the PWM period (`ps timing`).
 - v2 on target, against the AS5600 (`samples/hfi_bench`): `zs pol 72` (polarity right at every start position,
   motion before RUN < 5° mech), `zs prof` through zero and the blend region, hold at 0 by hand.
