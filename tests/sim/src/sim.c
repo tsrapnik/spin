@@ -76,7 +76,7 @@ void sim_cycle(struct sim *s)
 	struct foc_abc duty =
 		foc_current_step(&s->cur, i_abc, smp.vbus, theta, (float)s->p.pp * wm, s->i_ref);
 
-	plant_step(&s->p, duty);
+	plant_step(&s->p, PLANT_ABC(duty));
 	foc_duty_hist_push(&s->hist, duty);
 	s->k++;
 }

@@ -56,3 +56,63 @@ tests:
     integration_platforms:
       - nucleo_c542rc
 
+  # Fixed-point core (CONFIG_PMSM_FOC_FIXED): the same sources, milli-SI motor.h (src/motor_si.h).
+  pmsm.motor.fixed:
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+  pmsm.motor.fixed.sanitize:
+    platform_allow:
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim/native/64
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_ASAN=y
+      - CONFIG_ASAN_RECOVER=n
+      - CONFIG_UBSAN=y
+  pmsm.motor.fixed.build:
+    # The target: Cortex-M33 without FPU.
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_FPU=n
+  pmsm.motor.hfi.fixed:
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=hfi.overlay
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+  pmsm.motor.hfi.fixed.sanitize:
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=hfi.overlay
+    platform_allow:
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim/native/64
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_ASAN=y
+      - CONFIG_ASAN_RECOVER=n
+      - CONFIG_UBSAN=y
+  pmsm.motor.hfi.fixed.build:
+    build_only: true
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=hfi.overlay
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_FPU=n

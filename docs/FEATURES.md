@@ -192,6 +192,15 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   briefly (start, hold, stop, ≈ 170 ms) at power-up and after a fault so that axis is known. Left: a bench check
   that the first sound after a reset is as loud as the ones after a switch.
 
+## Fixed point: beyond v6
+
+- **Cortex-M0/M0+ (no 64-bit multiply, no `SMULL`):** a Q15 data variant of the fixed core (16 × 16 → 32
+  products), maybe back-EMF only (no HFI: its sample differences need more than 15 bits). v6 targets the
+  Cortex-M33 without FPU (PLAN v6, "Target").
+- **Board timing of the fixed core per function** (observer ≈ 530, three PIs ≈ 360 instructions per cycle,
+  qemu): 64-bit variable shifts in `foc_q_gmul` dominate; a fixed shift per gain (chosen at init) would remove
+  them.
+
 ## Hardware
 - **Housing touch, real implementation** (PLAN.md v4, user 2026-12-08): the demo prototype has R_m 22 kΩ since
   2026-12-08 (it removed the dependence of the pump output on the motor current and the rotor angle, LOG.md v4,

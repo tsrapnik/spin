@@ -10,9 +10,7 @@
 #include <math.h>
 #include <zephyr/ztest.h>
 #include <pmsm/motor.h>
-#include <pmsm/plant.h>
 #include <pmsm/power_stage.h>
-#include <pmsm/power_stage_sim.h>
 #include <pmsm/motors/fit1036.h>
 
 #include "common.h"
@@ -27,21 +25,21 @@ struct src {
 	uint32_t calls;
 	uint32_t ramp; /* Attack, cycles; 0: none. */
 	/* Peak plant current after the first `skip` calls, recorded every cycle. */
-	const struct plant *pl;
+	bool track;
 	uint32_t skip;
 	double peak;
 };
 
-static float src_fn(void *user)
+static motor_value src_fn(void *user)
 {
 	struct src *s = user;
 
 	s->calls++;
-	if (s->pl != NULL && s->calls > s->skip) {
-		s->peak = fmax(s->peak, hypot(s->pl->id, s->pl->iq));
+	if (s->track && s->calls > s->skip) {
+		s->peak = fmax(s->peak, plant_current_now());
 	}
 	if (s->nan) {
-		return NAN;
+		return M_NAN;
 	}
 	s->ph += s->dph;
 	if (s->ph >= 1.0f) {
@@ -51,27 +49,14 @@ static float src_fn(void *user)
 	float a = (s->calls < s->ramp) ? s->amp * (float)s->calls / (float)s->ramp : s->amp;
 
 	if (s->square) {
-		return (s->ph < 0.5f) ? a : -a;
+		return mv((s->ph < 0.5f) ? a : -a);
 	}
-	return a * sinf(2.0f * PI_F * s->ph);
+	return mv(a * sinf(2.0f * PI_F * s->ph));
 }
 
 static struct src src_make(float amp, float hz, bool square)
 {
-	return (struct src){.amp = amp, .dph = hz * motor_cycle_period(motor), .square = square};
-}
-
-/*
- * The simulated motor, for reading in the source (the same context as the
- * plant step, so every cycle).
- */
-static const struct plant *plant_ptr(void)
-{
-	k_spinlock_key_t key;
-	const struct plant *p = power_stage_sim_lock(ps, &key);
-
-	power_stage_sim_unlock(ps, key);
-	return p;
+	return (struct src){.amp = amp, .dph = hz * (float)cycle_s(motor), .square = square};
 }
 
 /*
@@ -84,7 +69,7 @@ static double peak_current(unsigned int ms)
 	int64_t end = k_uptime_get() + ms;
 
 	while (k_uptime_get() < end) {
-		struct plant p = plant_get();
+		struct sim_rotor p = plant_get();
 
 		peak = fmax(peak, hypot(p.id, p.iq));
 		k_sleep(K_TICKS(1));
@@ -110,9 +95,9 @@ ZTEST(motor_excite, test_tracks_reference)
 {
 	/* 100 Hz: well inside the 1 kHz excitation loop. */
 	struct src s = src_make(0.5f, 100.0f, false);
-	uint32_t skip = (uint32_t)(20e-3f / motor_cycle_period(motor));
+	uint32_t skip = (uint32_t)(20e-3 / cycle_s(motor));
 
-	s.pl = plant_ptr();
+	s.track = true;
 	s.skip = skip;
 	zassert_ok(motor_excite_start(motor, src_fn, &s));
 	k_msleep(50);
@@ -130,7 +115,7 @@ ZTEST(motor_excite, test_tracks_reference)
 		zassert_ok(motor_excite_stop(motor));
 		k_msleep(2);
 		s = src_make(0.5f, 1000.0f * (float)k, false);
-		s.pl = plant_ptr();
+		s.track = true;
 		s.skip = skip;
 		zassert_ok(motor_excite_start(motor, src_fn, &s));
 		k_msleep(40);
@@ -144,7 +129,7 @@ ZTEST(motor_excite, test_tracks_reference)
 	k_msleep(2);
 
 	uint32_t calls = s.calls;
-	struct plant p = plant_get();
+	struct sim_rotor p = plant_get();
 
 	k_msleep(5);
 	zassert_equal(s.calls, calls);
@@ -160,25 +145,14 @@ ZTEST(motor_excite, test_tracks_reference)
 static double wobble(float amp, float hz, unsigned int ms)
 {
 	struct src s = src_make(amp, hz, true);
-	k_spinlock_key_t key;
 	double dev = 0.0;
 
-	s.ramp = (uint32_t)(5e-3f / motor_cycle_period(motor));
+	s.ramp = (uint32_t)(5e-3 / cycle_s(motor));
 	zassert_ok(motor_excite_start(motor, src_fn, &s));
 
-	struct plant *pl = power_stage_sim_lock(ps, &key);
-	double th = 1.0 + (double)status().excite_axis;
+	plant_detent_rest(1.0 + si(status().excite_axis));
 
-	/* Detent rests (t sin(2 theta + ph) = 0, falling) at th and th + pi. */
-	pl->det[0].n = 2.0;
-	pl->det[0].t = FIT1036_DETENT2;
-	pl->det[0].phase = 3.14159265358979 - 2.0 * th;
-	pl->theta_e = th;
-	pl->t_fric = FIT1036_FRICTION;
-	pl->fric_w_eps = 0.01;
-	power_stage_sim_unlock(ps, key);
-
-	struct plant p0 = plant_get();
+	struct sim_rotor p0 = plant_get();
 	int64_t end = k_uptime_get() + ms;
 
 	while (k_uptime_get() < end) {
@@ -209,8 +183,13 @@ ZTEST(motor_excite, test_rotor_stays)
 	TC_PRINT("max deviation at 1.4 A, 400 Hz: %.2g rad (mechanical)\n", dev);
 }
 
+/* A NaN from the source: the float build only. */
 ZTEST(motor_excite, test_nan_source)
 {
+	if (!MOTOR_NONFINITE) {
+		ztest_test_skip();
+	}
+
 	struct src s = src_make(0.5f, 100.0f, false);
 
 	s.nan = true;
@@ -229,27 +208,29 @@ ZTEST(motor_excite, test_axis_offset)
 
 	zassert_ok(motor_excite_start(motor, src_fn, &s));
 
-	float base = status().excite_axis;
+	double base = si(status().excite_axis);
 
 	zassert_ok(motor_excite_stop(motor));
 
 	static const float offs[] = {PI_F / 2.0f, -PI_F / 2.0f, PI_F, 3.0f * PI_F, -7.0f};
 
 	for (size_t k = 0; k < ARRAY_SIZE(offs); k++) {
-		zassert_ok(motor_excite_start_at(motor, src_fn, &s, offs[k]));
+		zassert_ok(motor_excite_start_at(motor, src_fn, &s, mv(offs[k])));
 
-		float diff = status().excite_axis - base - offs[k];
+		double diff = si(status().excite_axis) - base - si(mv(offs[k]));
 
-		/* A whole number of turns apart. */
-		diff -= 2.0f * PI_F * roundf(diff / (2.0f * PI_F));
-		zassert_within(diff, 0.0f, 1e-4f, "offset %f: axis %f, base %f", (double)offs[k],
-			       (double)status().excite_axis, (double)base);
-		zassert_true(fabsf(status().excite_axis) <= PI_F + 1e-6f);
+		/* A whole number of turns apart (fixed: the axis rounded to mrad twice). */
+		diff -= 2.0 * (double)PI_F * round(diff / (2.0 * (double)PI_F));
+		zassert_within(diff, 0.0, 1e-4 + 2.0 * M_TOL, "offset %f: axis %f, base %f",
+			       (double)offs[k], si(status().excite_axis), base);
+		zassert_true(fabs(si(status().excite_axis)) <= (double)PI_F + 1e-6);
 		zassert_ok(motor_excite_stop(motor));
 	}
 
-	zassert_equal(motor_excite_start_at(motor, src_fn, &s, NAN), -EINVAL);
-	zassert_equal(motor_excite_start_at(motor, src_fn, &s, INFINITY), -EINVAL);
+	if (MOTOR_NONFINITE) {
+		zassert_equal(motor_excite_start_at(motor, src_fn, &s, M_NAN), -EINVAL);
+		zassert_equal(motor_excite_start_at(motor, src_fn, &s, M_INF), -EINVAL);
+	}
 	zassert_false(status().excite);
 }
 
@@ -260,14 +241,14 @@ ZTEST(motor_excite, test_gating)
 	zassert_equal(motor_excite_start(motor, NULL, &s), -EINVAL);
 	zassert_ok(motor_excite_start(motor, src_fn, &s));
 	zassert_equal(motor_excite_start(motor, src_fn, &s), -EALREADY);
-	zassert_equal(motor_start(motor, 0.0f), -EBUSY);
+	zassert_equal(motor_start(motor, 0), -EBUSY);
 
 	/* motor_stop() ends it too. */
 	zassert_ok(motor_stop(motor));
 	zassert_false(status().excite);
 
 	/* Not in STOP. */
-	zassert_ok(motor_start(motor, MOTOR_HFI ? 0.0f : 50.0f));
+	zassert_ok(motor_start(motor, mv(MOTOR_HFI ? 0.0 : 50.0)));
 	zassert_equal(motor_excite_start(motor, src_fn, &s), -EBUSY);
 	k_msleep(MOTOR_HFI ? 200 : 600);
 	zassert_equal(motor_excite_start(motor, src_fn, &s), -EBUSY);
@@ -290,7 +271,7 @@ ZTEST(motor_excite, test_break_ends)
 
 	zassert_ok(motor_excite_start(motor, src_fn, &s));
 	k_msleep(5);
-	power_stage_sim_brk(ps, true);
+	sim_brk(true);
 	k_msleep(2);
 
 	struct motor_status st = status();
@@ -305,7 +286,7 @@ ZTEST(motor_excite, test_break_ends)
 	k_msleep(2);
 	zassert_false(status().excite);
 
-	power_stage_sim_brk(ps, false);
+	sim_brk(false);
 	zassert_ok(motor_excite_start(motor, src_fn, &s));
 	k_msleep(2);
 	st = status();
@@ -317,14 +298,9 @@ ZTEST(motor_excite, test_break_ends)
 /* After a hold at 0 the axis is the rotor d axis: d current only, no torque. */
 ZTEST(motor_excite, test_d_axis_after_hold)
 {
-	k_spinlock_key_t key;
-	struct plant *pl = power_stage_sim_lock(ps, &key);
+	plant_rotor_at(1.0, 0.005);
 
-	pl->theta_e = 1.0;
-	pl->t_fric = 0.005;
-	power_stage_sim_unlock(ps, key);
-
-	zassert_ok(motor_start(motor, 0.0f));
+	zassert_ok(motor_start(motor, 0));
 	zassert_true(wait_state(FOC_STATE_RUN, 500));
 	k_msleep(200);
 	zassert_ok(motor_stop(motor));
@@ -341,7 +317,7 @@ ZTEST(motor_excite, test_d_axis_after_hold)
 	double q_pk = 0.0;
 
 	for (int k = 0; k < 300; k++) {
-		struct plant p = plant_get();
+		struct sim_rotor p = plant_get();
 
 		d_pk = fmax(d_pk, fabs(p.id));
 		q_pk = fmax(q_pk, fabs(p.iq));
@@ -354,14 +330,9 @@ ZTEST(motor_excite, test_d_axis_after_hold)
 /* After a hold, offset pi/2 puts the current on the real q axis. */
 ZTEST(motor_excite, test_q_axis_offset_after_hold)
 {
-	k_spinlock_key_t key;
-	struct plant *pl = power_stage_sim_lock(ps, &key);
+	plant_rotor_at(1.0, 0.005);
 
-	pl->theta_e = 1.0;
-	pl->t_fric = 0.005;
-	power_stage_sim_unlock(ps, key);
-
-	zassert_ok(motor_start(motor, 0.0f));
+	zassert_ok(motor_start(motor, 0));
 	zassert_true(wait_state(FOC_STATE_RUN, 500));
 	k_msleep(200);
 	zassert_ok(motor_stop(motor));
@@ -372,14 +343,14 @@ ZTEST(motor_excite, test_q_axis_offset_after_hold)
 	struct src s = src_make(0.3f, 400.0f, false);
 
 	s.ramp = 200U;
-	zassert_ok(motor_excite_start_at(motor, src_fn, &s, PI_F / 2.0f));
+	zassert_ok(motor_excite_start_at(motor, src_fn, &s, mv((double)PI_F / 2.0)));
 	k_msleep(15);
 
 	double d_pk = 0.0;
 	double q_pk = 0.0;
 
 	for (int k = 0; k < 100; k++) {
-		struct plant p = plant_get();
+		struct sim_rotor p = plant_get();
 
 		d_pk = fmax(d_pk, fabs(p.id));
 		q_pk = fmax(q_pk, fabs(p.iq));

@@ -19,11 +19,6 @@
 static const struct device *const motor = DEVICE_DT_GET(DT_NODELABEL(motor0));
 
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
-static unsigned int ns(float s)
-{
-	return (unsigned int)(s * 1e9f + 0.5f);
-}
-
 /* \p part_ns in percent of \p whole_ns, rounded. */
 static unsigned int pct(unsigned int part_ns, uint32_t whole_ns)
 {
@@ -47,11 +42,11 @@ static int cmd_ps_timing(const struct shell *sh, size_t argc, char **argv)
 	}
 	shell_print(sh,
 		    "%u interrupts since the last call, times in ns after the counter peak:", t.n);
-	shell_print(sh, "  entry   %u..%u", ns(t.entry_min), ns(t.entry_max));
-	shell_print(sh, "  run     mean %u, max %u (%u %% of the period)", ns(t.run_mean),
-		    ns(t.run_max), pct(ns(t.run_max), info->ts_ns));
-	shell_print(sh, "  end     max %u (%u %% of the period)", ns(t.end_max),
-		    pct(ns(t.end_max), info->ts_ns));
+	shell_print(sh, "  entry   %u..%u", t.entry_min_ns, t.entry_max_ns);
+	shell_print(sh, "  run     mean %u, max %u (%u %% of the period)", t.run_mean_ns,
+		    t.run_max_ns, pct(t.run_max_ns, info->ts_ns));
+	shell_print(sh, "  end     max %u (%u %% of the period)", t.end_max_ns,
+		    pct(t.end_max_ns, info->ts_ns));
 	shell_print(sh, "  late    %u (ended after the next peak; must be 0)", t.late);
 	if (t.late != 0U) {
 		shell_warn(sh, "ADC interrupt overran the period %u times", t.late);

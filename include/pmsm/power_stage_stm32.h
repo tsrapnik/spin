@@ -20,17 +20,17 @@ extern "C" {
 /**
  * \brief Timing of the per-period ADC interrupt, which runs the callback.
  *
- * Times are in seconds. "After the peak" is measured from the timer
+ * Times are in ns. "After the peak" is measured from the timer
  * counter peak, where the low-side window is centred and the update event
  * latches the next duty.
  */
 struct power_stage_stm32_timing {
-	uint32_t n;      /**< Interrupts measured. */
-	float entry_min; /**< Earliest interrupt entry after the peak. */
-	float entry_max; /**< Latest interrupt entry after the peak. */
-	float run_mean;  /**< Mean run time, entry to exit (callback included). */
-	float run_max;   /**< Longest run time. */
-	float end_max;   /**< Latest exit after the peak. */
+	uint32_t n;            /**< Interrupts measured. */
+	uint32_t entry_min_ns; /**< Earliest interrupt entry after the peak. */
+	uint32_t entry_max_ns; /**< Latest interrupt entry after the peak. */
+	uint32_t run_mean_ns;  /**< Mean run time, entry to exit (callback included). */
+	uint32_t run_max_ns;   /**< Longest run time. */
+	uint32_t end_max_ns;   /**< Latest exit after the peak. */
 	/**
 	 * Interrupts that ended after the next peak: the duty they wrote was
 	 * latched one period late. Must stay 0.
@@ -56,13 +56,14 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
  * Thread context; blocks for a few microseconds. The injected current
  * sampling has priority and keeps its timing.
  *
- * \param ratio Set to the reading as a fraction of the ADC reference, 0..1.
+ * \param raw Set to the reading in 12-bit ADC counts, 0..4095 (fraction
+ *            of the ADC reference times 4096).
  *
- * \retval 0 \p ratio is set.
+ * \retval 0 \p raw is set.
  * \retval -EINVAL No such input.
  * \retval -EIO The conversion did not finish.
  */
-int power_stage_stm32_read_aux(const struct device *dev, unsigned int idx, float *ratio);
+int power_stage_stm32_read_aux(const struct device *dev, unsigned int idx, uint16_t *raw);
 
 /**
  * \brief Keep the callback from running: masks the ADC interrupt.

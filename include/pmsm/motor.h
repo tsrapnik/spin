@@ -18,6 +18,17 @@
  * The functions here are called from threads (not from interrupts) and
  * take the device's mutex. Speeds are mechanical rad/s, the sign is the
  * direction.
+ *
+ * Number type: every quantity is a motor_value. The float build
+ * (CONFIG_PMSM_FOC_FLOAT) uses float in the SI units written in this
+ * header. The fixed-point build (CONFIG_PMSM_FOC_FIXED, no FPU needed)
+ * uses int32_t in milli-SI units: the same quantity times 1000, so rad/s
+ * becomes mrad/s, rad mrad, A mA, V mV, Hz mHz and a ratio 0..1 per mille
+ * (0..1000). Two exceptions where a milli unit is too coarse: torque in
+ * uNm (micro-Nm), and motor_cycle_period() in ns. Positions span
+ * +-2.1e6 rad (mrad in int32_t). Where the float build rejects a NaN or
+ * Inf, the fixed build has no such value: out-of-range numbers saturate.
+ * Functions, states, commands and return codes are the same in both.
  */
 
 #ifndef PMSM_MOTOR_H_
@@ -26,7 +37,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/device.h>
+#if defined(CONFIG_PMSM_FOC_FIXED)
+#include <pmsm/foc_fixed.h>
+#else
 #include <pmsm/foc.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,6 +53,20 @@ extern "C" {
  * \{
  */
 
+#if defined(CONFIG_PMSM_FOC_FIXED)
+/** \brief A quantity in milli-SI units (see the top of this header). */
+typedef int32_t motor_value;
+#else
+/** \brief A quantity in SI units (see the top of this header). */
+typedef float motor_value;
+#endif
+
+/** \brief A vector in the control frame (d at the rotor flux, q leading by 90 degrees). */
+struct motor_dq {
+	motor_value d;
+	motor_value q;
+};
+
 /** \brief Snapshot of a motor, see motor_get_status(). */
 struct motor_status {
 	/**
@@ -47,26 +76,28 @@ struct motor_status {
 	enum foc_state state;
 	unsigned int faults; /**< FOC_FAULT_* bits that caused FAULT, else 0. */
 	/** Estimated speed (PLL averaged over speed-average-degrees), rad/s; 0 when off. */
-	float speed;
+	motor_value speed;
 	/** Unfiltered PLL speed at the last motor-thread step, rad/s (diagnostics). */
-	float speed_pll;
-	float speed_ref;    /**< Ramped speed reference (RUN), rad/s. */
-	float speed_target; /**< Target after clamping, rad/s. */
-	struct foc_dq i;    /**< Measured current in the control frame, A. */
-	struct foc_dq v;    /**< Voltage command in the control frame, V. */
-	float vbus;         /**< Measured bus voltage, V. */
-	float emf;          /**< Back-EMF estimate magnitude, V. */
+	motor_value speed_pll;
+	motor_value speed_ref;    /**< Ramped speed reference (RUN), rad/s. */
+	motor_value speed_target; /**< Target after clamping, rad/s. */
+	struct motor_dq i;        /**< Measured current in the control frame, A. */
+	struct motor_dq v;        /**< Voltage command in the control frame, V. */
+	motor_value vbus;         /**< Measured bus voltage, V. */
+	motor_value emf;          /**< Back-EMF estimate magnitude, V. */
 	/** Motor-thread periods missed since init (the thread ran late). */
 	uint32_t late;
 	/** zero-speed = "hfi": the fields below are valid. */
 	bool hfi;
-	float hfi_level;  /**< Injection level 0..1 (amplitude = level * hfi-voltage). */
-	float hfi_weight; /**< Weight of the HF angle in the PLL, 0..1 (1 - observer weight). */
+	/** Injection level 0..1 (amplitude = level * hfi-voltage). */
+	motor_value hfi_level;
+	/** Weight of the HF angle in the PLL, 0..1 (1 - observer weight). */
+	motor_value hfi_weight;
 	/**
 	 * Last polarity test: HF response with the bias / without; > 1 kept,
 	 * < 1 flipped; 0 before the first test.
 	 */
-	float pol_ratio;
+	motor_value pol_ratio;
 	bool pol_flipped; /**< The last polarity test turned the angle by pi. */
 	/**
 	 * The position loop runs (zero-speed = "hfi"): the fields below are
@@ -74,24 +105,24 @@ struct motor_status {
 	 * after the start; the sign is the direction of positive speed.
 	 */
 	bool position_loop;
-	bool position_mode;    /**< Following motor_set_position(). */
-	bool torque_mode;      /**< Following motor_set_torque(). Neither: a speed. */
-	float position;        /**< Estimated rotor position, rad. */
-	float position_ref;    /**< Position reference (profile), rad. */
-	float position_target; /**< Target of the last motor_set_position(), rad. */
+	bool position_mode;          /**< Following motor_set_position(). */
+	bool torque_mode;            /**< Following motor_set_torque(). Neither: a speed. */
+	motor_value position;        /**< Estimated rotor position, rad. */
+	motor_value position_ref;    /**< Position reference (profile), rad. */
+	motor_value position_target; /**< Target of the last motor_set_position(), rad. */
 	/**
 	 * Speed of the position feedback: the angle difference over the last
 	 * motor-thread step, rad/s. Not averaged (noisy at standstill), but
 	 * without the lag of \p speed: for fast outer loops such as haptics.
 	 */
-	float position_speed;
+	motor_value position_speed;
 	/**
 	 * Speed from the observer (speed-observer-hz), rad/s: the rotor model
 	 * driven by the current it is given, corrected by the angle. Low noise
 	 * and no lag for what the drive does itself; position_speed low-passed
 	 * by position-speed-filter-hz when the observer is off.
 	 */
-	float observer_speed;
+	motor_value observer_speed;
 	/** An excitation runs (motor_excite_start()). */
 	bool excite;
 	/**
@@ -103,7 +134,7 @@ struct motor_status {
 	 * Electrical angle of the excitation axis, rad: the estimated d axis plus
 	 * the offset (see motor_excite_start_at()).
 	 */
-	float excite_axis;
+	motor_value excite_axis;
 };
 
 /**
@@ -125,7 +156,7 @@ struct motor_status {
  * \retval -EBUSY A stop is still in progress (within one thread period).
  * \retval -ERANGE The offset calibration failed (sensing fault).
  */
-int motor_start(const struct device *dev, float speed);
+int motor_start(const struct device *dev, motor_value speed);
 
 /**
  * \brief Stop: the outputs go off and the motor coasts. Also clears FAULT.
@@ -148,7 +179,7 @@ int motor_stop(const struct device *dev);
  * \retval 0 Done.
  * \retval -EINVAL \p speed is not finite.
  */
-int motor_set_speed(const struct device *dev, float speed);
+int motor_set_speed(const struct device *dev, motor_value speed);
 
 /**
  * \brief Move to \p position (mechanical rad) at up to \p speed (rad/s).
@@ -166,7 +197,7 @@ int motor_set_speed(const struct device *dev, float speed);
  * \retval -ENOTSUP No position loop (zero-speed = "align-if").
  * \retval -EAGAIN Not started, or in FAULT.
  */
-int motor_set_position(const struct device *dev, float position, float speed);
+int motor_set_position(const struct device *dev, motor_value position, motor_value speed);
 
 /**
  * \brief Torque mode: a fixed torque \p torque (Nm, sign = direction of
@@ -185,7 +216,7 @@ int motor_set_position(const struct device *dev, float position, float speed);
  * \retval -ENOTSUP No position loop (zero-speed = "align-if").
  * \retval -EAGAIN Not started, or in FAULT.
  */
-int motor_set_torque(const struct device *dev, float torque);
+int motor_set_torque(const struct device *dev, motor_value torque);
 
 /**
  * \brief Change the loop bandwidths at any time, for tuning (as
@@ -199,7 +230,7 @@ int motor_set_torque(const struct device *dev, float torque);
  * \retval 0 Accepted; kept until the next call or reset.
  * \retval -EINVAL Out of range or not finite.
  */
-int motor_set_gains(const struct device *dev, float speed_hz, float position_hz);
+int motor_set_gains(const struct device *dev, motor_value speed_hz, motor_value position_hz);
 
 /**
  * \brief Place the per-turn detent feedforward (detent-feedforward-mech)
@@ -226,7 +257,8 @@ int motor_set_gains(const struct device *dev, float speed_hz, float position_hz)
  * \retval -EAGAIN Not running, or in FAULT.
  * \retval -EIO No samples (the loop did not run in position or speed mode).
  */
-int motor_align_detent(const struct device *dev, float sweep, float speed, float *corr);
+int motor_align_detent(const struct device *dev, motor_value sweep, motor_value speed,
+		       motor_value *corr);
 
 /**
  * \brief Change the low-pass on the position loop's speed feedback
@@ -238,7 +270,7 @@ int motor_align_detent(const struct device *dev, float sweep, float speed, float
  * \retval -EINVAL \p hz is negative or not finite.
  * \retval -ENOTSUP No position loop (zero-speed = "align-if").
  */
-int motor_set_speed_filter(const struct device *dev, float hz);
+int motor_set_speed_filter(const struct device *dev, motor_value hz);
 
 /**
  * \brief Change the speed observer (speed-observer-hz) at any time, for
@@ -251,7 +283,7 @@ int motor_set_speed_filter(const struct device *dev, float hz);
  * \retval -EINVAL \p hz is negative or not finite.
  * \retval -ENOTSUP No position loop (zero-speed = "align-if").
  */
-int motor_set_observer(const struct device *dev, float hz);
+int motor_set_observer(const struct device *dev, motor_value hz);
 
 /**
  * \brief Run the speed loop on the observer (speed-loop-observer-hz) or
@@ -264,7 +296,7 @@ int motor_set_observer(const struct device *dev, float hz);
  * \retval -EINVAL \p hz is negative or not finite.
  * \retval -ENOTSUP No position loop (zero-speed = "align-if").
  */
-int motor_set_observer_loop(const struct device *dev, float hz);
+int motor_set_observer_loop(const struct device *dev, motor_value hz);
 
 /**
  * \brief Read a consistent snapshot, at most one motor-thread period old.
@@ -283,7 +315,7 @@ int motor_get_status(const struct device *dev, struct motor_status *st);
  * \param user The pointer given to motor_excite_start().
  * \return d-current reference, A.
  */
-typedef float (*motor_excite_fn)(void *user);
+typedef motor_value (*motor_excite_fn)(void *user);
 
 /**
  * \brief Drive a current along a fixed axis with the motor stopped.
@@ -341,7 +373,8 @@ int motor_excite_start(const struct device *dev, motor_excite_fn fn, void *user)
  * \retval -EINVAL \p fn is NULL or \p offset is not finite.
  * \return Otherwise as motor_excite_start().
  */
-int motor_excite_start_at(const struct device *dev, motor_excite_fn fn, void *user, float offset);
+int motor_excite_start_at(const struct device *dev, motor_excite_fn fn, void *user,
+			  motor_value offset);
 
 /**
  * \brief End the excitation; returns once the outputs are off.
@@ -355,17 +388,20 @@ int motor_excite_start_at(const struct device *dev, motor_excite_fn fn, void *us
  */
 int motor_excite_stop(const struct device *dev);
 
-/** \brief PWM period of the motor's power stage, s: the excitation's sample period. */
-float motor_cycle_period(const struct device *dev);
+/**
+ * \brief PWM period of the motor's power stage, s (fixed build: ns): the
+ *        excitation's sample period.
+ */
+motor_value motor_cycle_period(const struct device *dev);
 
 /** \brief One trace sample, taken in the motor interrupt (CONFIG_PMSM_MOTOR_TRACE). */
 struct motor_trace_sample {
-	float omega;   /**< PLL speed, rad/s electrical. */
-	float omega_f; /**< Low-passed PLL speed, rad/s electrical. */
-	float e_mag;   /**< Back-EMF estimate magnitude, V. */
-	float id, iq;  /**< Measured current in the control frame, A. */
-	float hf_eps;  /**< HF angle error of the last valid sample (~ rad); hfi only. */
-	float hf_w;    /**< Weight of the HF angle in the PLL, 0..1; hfi only. */
+	motor_value omega;   /**< PLL speed, rad/s electrical. */
+	motor_value omega_f; /**< Low-passed PLL speed, rad/s electrical. */
+	motor_value e_mag;   /**< Back-EMF estimate magnitude, V. */
+	motor_value id, iq;  /**< Measured current in the control frame, A. */
+	motor_value hf_eps;  /**< HF angle error of the last valid sample (~ rad); hfi only. */
+	motor_value hf_w;    /**< Weight of the HF angle in the PLL, 0..1; hfi only. */
 };
 
 /**

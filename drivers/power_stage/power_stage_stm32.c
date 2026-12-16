@@ -76,7 +76,6 @@ LOG_MODULE_REGISTER(pmsm_power_stage_stm32, CONFIG_PMSM_POWER_STAGE_LOG_LEVEL);
 /* Highest ADC clock, Hz (STM32C542 datasheet, fADC). */
 #define ADC_CLK_MAX 36000000U
 
-#define ADC_FULL_SCALE 4096.0f
 #define ADC_COUNTS     PMSM_ADC12_COUNTS
 
 /* Samples averaged by power_stage_calibrate_offsets(). */
@@ -154,8 +153,8 @@ struct ps_stm32_data {
 	uint32_t cal_sum[N_PHASES];
 	struct k_mutex aux_lock; /* One regular conversion at a time. */
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
-	float tick;            /* Timer tick, s. */
-	float cpu_tick;        /* CPU cycle, s. */
+	uint32_t tick_hz;      /* Timer ticks per second. */
+	uint32_t cpu_hz;       /* CPU cycles per second. */
 	uint32_t cyc_per_tick; /* CPU cycles per timer tick, Q16. */
 	struct {
 		uint32_t n;
@@ -395,6 +394,14 @@ HOT static void ps_stm32_adc_isr(const struct device *dev)
 #endif
 }
 
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+/* \p count periods of a \p hz clock in ns, rounded. */
+static uint32_t to_ns(uint64_t count, uint32_t hz)
+{
+	return (uint32_t)((count * 1000000000ULL + hz / 2U) / hz);
+}
+#endif
+
 int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_timing *t,
 			     bool reset)
 {
@@ -425,11 +432,11 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 	}
 	*t = (struct power_stage_stm32_timing){
 		.n = tm.n,
-		.entry_min = (float)tm.entry_min * data->tick,
-		.entry_max = (float)tm.entry_max * data->tick,
-		.run_mean = (float)tm.run_sum / (float)tm.n * data->cpu_tick,
-		.run_max = (float)tm.run_max * data->cpu_tick,
-		.end_max = (float)tm.end_max * data->cpu_tick,
+		.entry_min_ns = to_ns(tm.entry_min, data->tick_hz),
+		.entry_max_ns = to_ns(tm.entry_max, data->tick_hz),
+		.run_mean_ns = to_ns((tm.run_sum + tm.n / 2U) / tm.n, data->cpu_hz),
+		.run_max_ns = to_ns(tm.run_max, data->cpu_hz),
+		.end_max_ns = to_ns(tm.end_max, data->cpu_hz),
 		.late = tm.late,
 	};
 	return 0;
@@ -452,7 +459,7 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 		(cond);                                                                            \
 	})
 
-int power_stage_stm32_read_aux(const struct device *dev, unsigned int idx, float *ratio)
+int power_stage_stm32_read_aux(const struct device *dev, unsigned int idx, uint16_t *raw)
 {
 	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
@@ -477,7 +484,7 @@ int power_stage_stm32_read_aux(const struct device *dev, unsigned int idx, float
 	if (!POLL_US(LL_ADC_IsActiveFlag_EOC(adc) != 0U, 100U)) {
 		ret = -EIO;
 	} else {
-		*ratio = (float)LL_ADC_REG_ReadConversionData12(adc) / ADC_FULL_SCALE;
+		*raw = (uint16_t)LL_ADC_REG_ReadConversionData12(adc);
 	}
 	k_mutex_unlock(&data->aux_lock);
 	return ret;
@@ -709,8 +716,8 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 
 	data->arr = arr;
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
-	data->tick = (float)(psc + 1U) / (float)tim_clk;
-	data->cpu_tick = 1.0f / (float)sys_clock_hw_cycles_per_sec();
+	data->tick_hz = tim_clk / (psc + 1U);
+	data->cpu_hz = sys_clock_hw_cycles_per_sec();
 	data->cyc_per_tick =
 		(uint32_t)(((uint64_t)sys_clock_hw_cycles_per_sec() * (psc + 1U) << 16) / tim_clk);
 	cyccnt_on();

@@ -13,8 +13,6 @@
 #include <zephyr/shell/shell_dummy.h>
 #include <zephyr/ztest.h>
 #include <pmsm/motor.h>
-#include <pmsm/plant.h>
-#include <pmsm/power_stage_sim.h>
 #include <pmsm/motors/fit1036.h>
 
 #include "common.h"
@@ -26,12 +24,7 @@
 /* Rotor to electrical angle th, with some Coulomb friction (a real rotor has it). */
 static void rotor_at(double th)
 {
-	k_spinlock_key_t key;
-	struct plant *p = power_stage_sim_lock(ps, &key);
-
-	p->theta_e = th;
-	p->t_fric = 0.005;
-	power_stage_sim_unlock(ps, key);
+	plant_rotor_at(th, 0.005);
 }
 
 /* Start at 0 and wait for RUN; returns the states seen on the way, as bits. */
@@ -39,7 +32,7 @@ static unsigned int start_zero(void)
 {
 	unsigned int seen = 0U;
 
-	zassert_ok(motor_start(motor, 0.0f));
+	zassert_ok(motor_start(motor, 0));
 	for (int t = 0; t < 500; t++) {
 		enum foc_state s = status().state;
 
@@ -70,14 +63,14 @@ ZTEST(motor_hfi, test_start_hold)
 	zassert_false(seen & ((1U << FOC_STATE_ALIGN) | (1U << FOC_STATE_IF)));
 	zassert_true(st.hfi);
 	/* PLL starts at 0, rotor at +17 deg: no flip, about the bench ratio. */
-	zassert_within((double)st.pol_ratio, 1.09, 0.03, "ratio %f", (double)st.pol_ratio);
+	zassert_within(si(st.pol_ratio), 1.09, 0.03, "ratio %f", si(st.pol_ratio));
 	zassert_false(st.pol_flipped);
 
 	k_msleep(200);
 	st = status();
 	zassert_equal(st.state, FOC_STATE_RUN);
-	zassert_equal((double)st.hfi_level, 1.0);
-	zassert_equal((double)st.hfi_weight, 1.0);
+	zassert_equal(si(st.hfi_level), 1.0);
+	zassert_equal(si(st.hfi_weight), 1.0);
 	zassert_within(plant_get().wm, 0.0, 0.2, "wm %f", plant_get().wm);
 	zassert_true(fabs(wrap(plant_get().theta_e - 0.3)) < 5.0 * PI_D / 180.0 * FIT1036_PP,
 		     "rotor moved to %f", plant_get().theta_e);
@@ -92,11 +85,11 @@ ZTEST(motor_hfi, test_start_flipped)
 	struct motor_status st = status();
 
 	zassert_equal(st.state, FOC_STATE_RUN);
-	zassert_true(st.pol_flipped, "ratio %f", (double)st.pol_ratio);
-	zassert_within((double)st.pol_ratio, 1.0 / 1.09, 0.03);
+	zassert_true(st.pol_flipped, "ratio %f", si(st.pol_ratio));
+	zassert_within(si(st.pol_ratio), 1.0 / 1.09, 0.03);
 
 	/* Correct polarity: a positive target turns the rotor forwards. */
-	zassert_ok(motor_set_speed(motor, 10.0f));
+	zassert_ok(motor_set_speed(motor, mv(10.0)));
 	k_msleep(400);
 	zassert_within(plant_get().wm, 10.0, 0.8, "wm %f", plant_get().wm);
 }
@@ -113,8 +106,8 @@ ZTEST(motor_hfi, test_reversal_and_blend)
 	start_zero();
 	zassert_equal(status().state, FOC_STATE_RUN);
 	for (size_t k = 0; k < ARRAY_SIZE(steps); k++) {
-		zassert_ok(motor_set_speed(motor, steps[k].w));
-		zassert_within((double)status().speed_target, (double)steps[k].w, 1e-4);
+		zassert_ok(motor_set_speed(motor, mv(steps[k].w)));
+		zassert_within(si(status().speed_target), (double)steps[k].w, 1e-4 + M_TOL);
 		k_msleep(500);
 
 		struct motor_status st = status();
@@ -123,9 +116,9 @@ ZTEST(motor_hfi, test_reversal_and_blend)
 		zassert_within(plant_get().wm, (double)steps[k].w,
 			       0.05 * fabs((double)steps[k].w) + 0.5, "step %zu: wm %f", k,
 			       plant_get().wm);
-		zassert_within((double)st.speed, plant_get().wm, 1.0, "step %zu", k);
-		zassert_equal((double)st.hfi_level, (double)steps[k].level, "step %zu", k);
-		zassert_equal((double)st.hfi_weight, (double)steps[k].level, "step %zu", k);
+		zassert_within(si(st.speed), plant_get().wm, 1.0, "step %zu", k);
+		zassert_equal(si(st.hfi_level), (double)steps[k].level, "step %zu", k);
+		zassert_equal(si(st.hfi_weight), (double)steps[k].level, "step %zu", k);
 	}
 	zassert_equal(status().late, 0U);
 }
@@ -133,13 +126,13 @@ ZTEST(motor_hfi, test_reversal_and_blend)
 /* Hardware break during the HF lock: FAULT, stop clears it, a new start works. */
 ZTEST(motor_hfi, test_fault_during_lock)
 {
-	zassert_ok(motor_start(motor, 0.0f));
+	zassert_ok(motor_start(motor, 0));
 	zassert_true(wait_state(FOC_STATE_HF_LOCK, 20));
-	power_stage_sim_brk(ps, true);
+	sim_brk(true);
 	zassert_true(wait_state(FOC_STATE_FAULT, 5));
 	zassert_equal(status().faults, FOC_FAULT_EXT);
-	power_stage_sim_brk(ps, false);
-	zassert_equal(motor_start(motor, 0.0f), -EIO);
+	sim_brk(false);
+	zassert_equal(motor_start(motor, 0), -EIO);
 	zassert_ok(motor_stop(motor));
 	zassert_true(wait_state(FOC_STATE_STOP, 5));
 	k_msleep(2);
@@ -194,9 +187,9 @@ ZTEST(motor_hfi, test_shell)
 	zassert_out("(kept)");
 	/* Negative and zero targets are accepted. */
 	zassert_ok(run("motor speed -50"));
-	zassert_within((double)status().speed_target, -50.0 * 6.28318530718 / 60.0, 1e-3);
+	zassert_within(si(status().speed_target), -50.0 * 6.28318530718 / 60.0, 1e-3 + M_TOL);
 	zassert_ok(run("motor speed 0"));
-	zassert_within((double)status().speed_target, 0.0, 1e-6);
+	zassert_within(si(status().speed_target), 0.0, 1e-6 + M_TOL);
 }
 
 ZTEST(motor_hfi, test_trace_at_standstill)
@@ -211,10 +204,10 @@ ZTEST(motor_hfi, test_trace_at_standstill)
 	k_msleep(50);
 	zassert_ok(motor_trace_read(motor, &s, &n));
 	for (size_t k = 0; k < n; k++) {
-		zassert_equal((double)s[k].hf_w, 1.0, "sample %zu", k);
+		zassert_equal(si(s[k].hf_w), 1.0, "sample %zu", k);
 		/* Locked: the HF error is noise around 0 (a few degrees per sample). */
-		zassert_true(fabsf(s[k].hf_eps) < 0.15f, "sample %zu: eps %f", k,
-			     (double)s[k].hf_eps);
+		zassert_true(fabs(si(s[k].hf_eps)) < 0.15, "sample %zu: eps %f", k,
+			     si(s[k].hf_eps));
 	}
 }
 

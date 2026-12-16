@@ -17,7 +17,6 @@
  */
 
 #include <errno.h>
-#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,11 +31,14 @@
 
 #define AMP_MAX_MA 2000
 
-/* Attack and release of each note, s (at most a third of the note). */
-#define EDGE_S 3e-3f
+/* Attack and release of each note, ns (at most a third of the note). */
+#define EDGE_NS 3000000U
 
-/* Amplitude decay time constant within a note, s: a plucked rather than an organ tone. */
-#define DECAY_S 0.25f
+/* Amplitude decay time constant within a note, ns: a plucked rather than an organ tone. */
+#define DECAY_NS 250000000U
+
+/* Phase: one period of the tone is 2^32 (wraps for free); the envelope: 1 = 2^30. */
+#define ENV_ONE (1U << 30)
 
 /* One note: frequency gliding from hz to hz_end over ms; hz = 0 is a rest. */
 struct note {
@@ -135,45 +137,63 @@ static const struct tune tunes[] = {
 /* Synthesiser state, set up by the thread before the excitation starts, then ISR-only. */
 struct synth {
 	const struct tune *t;
-	size_t idx;    /* Next note. */
-	uint32_t len;  /* Cycles of the current note. */
-	uint32_t k;    /* Cycle within it. */
-	uint32_t edge; /* Attack/release cycles. */
-	float ph, dph; /* Phase in periods, its step per cycle. */
-	float ddph;    /* Glide: step change per cycle. */
-	float env;     /* Decay envelope. */
-	float k_decay; /* Per-cycle factor. */
+	size_t idx;       /* Next note. */
+	uint32_t len;     /* Cycles of the current note. */
+	uint32_t k;       /* Cycle within it. */
+	uint32_t edge;    /* Attack/release cycles. */
+	uint32_t ph;      /* Phase, 2^32 = one period. */
+	int64_t dph;      /* Its step per cycle, 2^-16 of a phase LSB. */
+	int64_t ddph;     /* Glide: step change per cycle, same unit. */
+	uint32_t env;     /* Decay envelope, ENV_ONE = 1. */
+	uint32_t k_decay; /* Per-cycle factor, ENV_ONE = 1. */
 	bool rest;
-	float ts;  /* PWM period, s. */
-	float amp; /* A. */
+	uint32_t ts_ns;  /* PWM period. */
+	uint32_t amp_ua; /* Amplitude, uA. */
 };
 
 static struct synth syn;
 static atomic_t playing;
 static struct k_work_delayable end_work;
 
+/* Phase step of \p hz per PWM cycle, 2^-16 phase LSB (2^48 = one period). */
+static int64_t phase_step(uint32_t hz, uint32_t ts_ns)
+{
+	return (int64_t)(((uint64_t)hz * ts_ns << 24) / 1000000000U) << 24;
+}
+
 static void next_note(struct synth *s)
 {
 	const struct note *n = &s->t->notes[s->idx++];
-	float len = (float)n->ms * 1e-3f / s->ts;
+	uint32_t len = (uint32_t)((uint64_t)n->ms * 1000000U / s->ts_ns);
+	int64_t d0 = phase_step(n->hz, s->ts_ns);
 
-	s->len = MAX((uint32_t)len, 1U);
+	s->len = MAX(len, 1U);
 	s->k = 0U;
-	s->edge = MIN((uint32_t)(EDGE_S / s->ts), s->len / 3U);
+	s->edge = MIN(EDGE_NS / s->ts_ns, s->len / 3U);
 	s->rest = n->hz == 0U;
-	s->dph = (float)n->hz * s->ts;
-	s->ddph = ((float)n->hz_end - (float)n->hz) * s->ts / (float)s->len;
-	s->env = 1.0f;
+	s->dph = d0;
+	s->ddph = (phase_step(n->hz_end, s->ts_ns) - d0) / (int64_t)s->len;
+	s->env = ENV_ONE;
+}
+
+/* The source's result: \p ua microamps as a motor_value (A, or mA in the fixed build). */
+static motor_value from_ua(int32_t ua)
+{
+#if defined(CONFIG_PMSM_FOC_FIXED)
+	return ua / 1000;
+#else
+	return (float)ua * 1e-6f;
+#endif
 }
 
 /* Excitation source: once per PWM cycle in the motor interrupt. */
-static float synth_step(void *user)
+static motor_value synth_step(void *user)
 {
 	struct synth *s = user;
 
 	if (s->k >= s->len) {
 		if (s->idx >= s->t->n) {
-			return 0.0f; /* Done; end_work ends the excitation. */
+			return 0; /* Done; end_work ends the excitation. */
 		}
 		next_note(s);
 	}
@@ -181,28 +201,28 @@ static float synth_step(void *user)
 	uint32_t k = s->k++;
 
 	if (s->rest) {
-		return 0.0f;
+		return 0;
 	}
 
-	/* Linear attack and release: zero at both ends of the note. */
-	float g = 1.0f;
+	/* Linear attack and release (gain num / edge): zero at both ends of the note. */
+	uint32_t num = 1U;
+	uint32_t den = 1U;
 
 	if (k < s->edge) {
-		g = (float)k / (float)s->edge;
+		num = k;
+		den = s->edge;
 	} else if (s->len - k <= s->edge) {
-		g = (float)(s->len - k - 1U) / (float)s->edge;
+		num = s->len - k - 1U;
+		den = s->edge;
 	}
 
-	s->ph += s->dph;
+	s->ph += (uint32_t)(s->dph >> 16);
 	s->dph += s->ddph;
-	if (s->ph >= 1.0f) {
-		s->ph -= 1.0f;
-	}
-	s->env *= s->k_decay;
+	s->env = (uint32_t)(((uint64_t)s->env * s->k_decay) >> 30);
 
-	float a = s->amp * s->env * g;
+	int32_t a = (int32_t)((((uint64_t)s->amp_ua * s->env) >> 30) * num / den);
 
-	return (s->ph < 0.5f) ? a : -a;
+	return from_ua((s->ph < 0x80000000U) ? a : -a);
 }
 
 static const struct device *syn_motor;
@@ -236,29 +256,53 @@ static const struct tune *find_tune(const char *name)
 	return NULL;
 }
 
-/* Axis of sound_play(), rad electrical from the estimated d axis. */
-static float axis = (float)SOUND_AXIS_DEG_DEFAULT * (3.14159265f / 180.0f);
+/* Axis of sound_play(), degrees electrical from the estimated d axis. */
+static int32_t axis_deg = SOUND_AXIS_DEG_DEFAULT;
 
-void sound_axis_set(float offset)
+/* \p deg electrical degrees as a motor_value (rad, or mrad in the fixed build). */
+static motor_value from_deg(int32_t deg)
 {
-	axis = isfinite(offset) ? offset : 0.0f;
+#if defined(CONFIG_PMSM_FOC_FIXED)
+	/* 1000 pi / 180 mrad per degree, rounded half away from zero. */
+	int64_t x = (int64_t)deg * 3141593;
+
+	return (int32_t)((x + ((x < 0) ? -90000 : 90000)) / 180000);
+#else
+	return (float)deg * (3.14159265f / 180.0f);
+#endif
 }
 
-float sound_axis_get(void)
+/* The PWM period of \p motor, ns. */
+static uint32_t cycle_ns(const struct device *motor)
 {
-	return axis;
+#if defined(CONFIG_PMSM_FOC_FIXED)
+	return (uint32_t)motor_cycle_period(motor);
+#else
+	return (uint32_t)(motor_cycle_period(motor) * 1e9f + 0.5f);
+#endif
 }
 
-int sound_play(const struct device *motor, const char *name, float amp)
+void sound_axis_set(int32_t deg)
 {
-	return sound_play_at(motor, name, amp, axis);
+	axis_deg = CLAMP(deg, -360, 360);
 }
 
-int sound_play_at(const struct device *motor, const char *name, float amp, float offset)
+int32_t sound_axis_get(void)
+{
+	return axis_deg;
+}
+
+int sound_play(const struct device *motor, const char *name, uint32_t amp_ma)
+{
+	return sound_play_at(motor, name, amp_ma, axis_deg);
+}
+
+int sound_play_at(const struct device *motor, const char *name, uint32_t amp_ma,
+		  int32_t offset_deg)
 {
 	const struct tune *t = find_tune(name);
 
-	if (!isfinite(offset)) {
+	if (offset_deg < -360 || offset_deg > 360) {
 		return -EINVAL;
 	}
 	if (t == NULL) {
@@ -268,18 +312,19 @@ int sound_play_at(const struct device *motor, const char *name, float amp, float
 		return -EALREADY;
 	}
 
-	float ts = motor_cycle_period(motor);
+	uint32_t ts_ns = MAX(cycle_ns(motor), 1U);
 
 	syn_motor = motor;
 
 	syn = (struct synth){
 		.t = t,
-		.ts = ts,
-		.amp = amp,
-		.k_decay = expf(-ts / DECAY_S),
+		.ts_ns = ts_ns,
+		.amp_ua = MIN(amp_ma, (uint32_t)AMP_MAX_MA) * 1000U,
+		/* exp(-ts / DECAY_S) to first order: the error is ~(ts / DECAY_S)^2 / 2 < 1e-8. */
+		.k_decay = ENV_ONE - (uint32_t)(((uint64_t)ts_ns << 30) / DECAY_NS),
 	};
 
-	int ret = motor_excite_start_at(motor, synth_step, &syn, offset);
+	int ret = motor_excite_start_at(motor, synth_step, &syn, from_deg(offset_deg));
 
 	if (ret != 0) {
 		atomic_set(&playing, 0);
@@ -325,8 +370,6 @@ static int cmd_list(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-#define DEG_PER_RAD (180.0f / 3.14159265f)
-
 /* Electrical degrees, -360..360. */
 static int parse_deg(const struct shell *sh, const char *arg, long *deg)
 {
@@ -342,8 +385,8 @@ static int parse_deg(const struct shell *sh, const char *arg, long *deg)
 
 static int cmd_play(const struct shell *sh, size_t argc, char **argv)
 {
-	long ma = (long)(SOUND_AMP_DEFAULT * 1000.0f + 0.5f);
-	float offset = sound_axis_get();
+	long ma = SOUND_AMP_MA_DEFAULT;
+	long deg = sound_axis_get();
 
 	if (argc > 2) {
 		char *end;
@@ -355,16 +398,11 @@ static int cmd_play(const struct shell *sh, size_t argc, char **argv)
 		}
 	}
 
-	if (argc > 3) {
-		long deg;
-
-		if (parse_deg(sh, argv[3], &deg) != 0) {
-			return -EINVAL;
-		}
-		offset = (float)deg / DEG_PER_RAD;
+	if (argc > 3 && parse_deg(sh, argv[3], &deg) != 0) {
+		return -EINVAL;
 	}
 
-	int ret = sound_play_at(shell_motor, argv[1], (float)ma * 1e-3f, offset);
+	int ret = sound_play_at(shell_motor, argv[1], (uint32_t)ma, (int32_t)deg);
 
 	switch (ret) {
 	case 0:
@@ -399,10 +437,9 @@ static int cmd_axis(const struct shell *sh, size_t argc, char **argv)
 		if (parse_deg(sh, argv[1], &deg) != 0) {
 			return -EINVAL;
 		}
-		sound_axis_set((float)deg / DEG_PER_RAD);
+		sound_axis_set((int32_t)deg);
 	}
-	shell_print(sh, "sound axis %ld deg el from the d axis",
-		    lroundf(sound_axis_get() * DEG_PER_RAD));
+	shell_print(sh, "sound axis %d deg el from the d axis", (int)sound_axis_get());
 	return 0;
 }
 

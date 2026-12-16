@@ -53,7 +53,28 @@
 #ifndef PMSM_PLANT_H_
 #define PMSM_PLANT_H_
 
-#include <pmsm/foc.h>
+#include <stdint.h>
+
+/*
+ * Own vector types (float), so the plant serves both FOC cores: pmsm/foc.h
+ * and pmsm/foc_fixed.h use the same names and are never included together.
+ */
+
+/** \brief Three-phase quantity of the plant (duties). */
+struct plant_abc {
+	float a;
+	float b;
+	float c;
+};
+
+/** \brief Stationary-frame vector of the plant. */
+struct plant_ab {
+	float alpha;
+	float beta;
+};
+
+/** \brief Any struct with members a, b, c (such as a float struct foc_abc) as struct plant_abc. */
+#define PLANT_ABC(x) ((struct plant_abc){.a = (x).a, .b = (x).b, .c = (x).c})
 
 #ifdef __cplusplus
 extern "C" {
@@ -169,11 +190,11 @@ struct plant {
 	/** Mechanical angle, rad, not wrapped: 0 at plant_init(), follows theta_e. */
 	double theta_m;
 	double t;         /**< Simulated time, s. */
-	struct foc_ab va; /**< Stationary-frame voltage applied during the last step. */
+	struct plant_ab va; /**< Stationary-frame voltage applied during the last step. */
 
 	/* Duties waiting to be applied; hist[0] is applied next. */
-	struct foc_abc hist[PLANT_DUTY_DELAY_MAX + 1U];
-	struct foc_abc applied; /**< Duty applied during the last step. */
+	struct plant_abc hist[PLANT_DUTY_DELAY_MAX + 1U];
+	struct plant_abc applied; /**< Duty applied during the last step. */
 };
 
 /** \brief Current and bus-voltage sample, as the power-stage driver delivers it. */
@@ -204,7 +225,7 @@ struct plant_sample plant_sample(const struct plant *p);
  * #plant_params.duty_delay calls earlier (or \p duty itself for delay 0).
  * Duties are clamped to [0, 1].
  */
-void plant_step(struct plant *p, struct foc_abc duty);
+void plant_step(struct plant *p, struct plant_abc duty);
 
 /**
  * \brief Advance one PWM period with the inverter off (all switches open).

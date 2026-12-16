@@ -9,8 +9,6 @@
 #include <math.h>
 #include <zephyr/ztest.h>
 #include <pmsm/motor.h>
-#include <pmsm/plant.h>
-#include <pmsm/power_stage_sim.h>
 
 #include "common.h"
 
@@ -19,8 +17,8 @@
 
 ZTEST(motor, test_start_run_speed)
 {
-	zassert_ok(motor_start(motor, 50.0f));
-	zassert_equal(motor_start(motor, 50.0f), -EALREADY);
+	zassert_ok(motor_start(motor, mv(50.0)));
+	zassert_equal(motor_start(motor, mv(50.0)), -EALREADY);
 	k_msleep(500);
 
 	struct motor_status st = status();
@@ -29,52 +27,51 @@ ZTEST(motor, test_start_run_speed)
 	k_msleep(300);
 	st = status();
 	zassert_within(plant_get().wm, 50.0, 2.5, "plant %f rad/s", plant_get().wm);
-	zassert_within((double)st.speed, plant_get().wm, 1.0, "estimate %f rad/s",
-		       (double)st.speed);
-	zassert_within((double)st.speed_target, 50.0, 1e-4);
-	zassert_within((double)st.speed_ref, 50.0, 1e-4);
-	zassert_within((double)st.vbus, 24.0, 1e-3);
-	zassert_true(st.emf > 0.0f);
+	zassert_within(si(st.speed), plant_get().wm, 1.0, "estimate %f rad/s", si(st.speed));
+	zassert_within(si(st.speed_target), 50.0, 1e-4 + M_TOL);
+	zassert_within(si(st.speed_ref), 50.0, 1e-4 + M_TOL);
+	zassert_within(si(st.vbus), 24.0, 1e-3 + M_TOL);
+	zassert_true(st.emf > 0);
 	zassert_equal(st.faults, 0U);
 	zassert_equal(st.late, 0U);
 
-	zassert_ok(motor_set_speed(motor, 80.0f));
+	zassert_ok(motor_set_speed(motor, mv(80.0)));
 	k_msleep(300);
 	zassert_within(plant_get().wm, 80.0, 4.0, "plant %f rad/s", plant_get().wm);
 }
 
 ZTEST(motor, test_reverse)
 {
-	zassert_ok(motor_start(motor, -50.0f));
+	zassert_ok(motor_start(motor, mv(-50.0)));
 	k_msleep(800);
 	zassert_equal(status().state, FOC_STATE_RUN);
 	zassert_within(plant_get().wm, -50.0, 2.5, "plant %f rad/s", plant_get().wm);
 
 	/* The direction is fixed at start: the other sign holds the handover speed. */
-	zassert_ok(motor_set_speed(motor, 50.0f));
-	zassert_true(status().speed_target < 0.0f);
+	zassert_ok(motor_set_speed(motor, mv(50.0)));
+	zassert_true(status().speed_target < 0);
 }
 
 ZTEST(motor, test_stop_restart)
 {
-	zassert_ok(motor_start(motor, 50.0f));
+	zassert_ok(motor_start(motor, mv(50.0)));
 	k_msleep(600);
 	zassert_ok(motor_stop(motor));
 	/* The sequencer has not seen the stop yet. */
-	zassert_equal(motor_start(motor, 50.0f), -EBUSY);
+	zassert_equal(motor_start(motor, mv(50.0)), -EBUSY);
 	zassert_true(wait_state(FOC_STATE_STOP, 2));
 	k_msleep(2);
 
-	struct plant p = plant_get();
+	struct sim_rotor p = plant_get();
 
 	/* Outputs off: no current, the rotor coasts. */
-	zassert_equal(status().speed, 0.0f);
+	zassert_equal(si(status().speed), 0.0);
 	zassert_true(fabs(p.id) + fabs(p.iq) < 1e-9, "i %g %g", p.id, p.iq);
 	zassert_true(p.wm > 40.0, "coasting at %f", p.wm);
 
 	/* Restart from standstill (no flying start in v1). */
 	plant_reset();
-	zassert_ok(motor_start(motor, 60.0f));
+	zassert_ok(motor_start(motor, mv(60.0)));
 	k_msleep(800);
 	zassert_equal(status().state, FOC_STATE_RUN);
 	zassert_within(plant_get().wm, 60.0, 3.0, "plant %f rad/s", plant_get().wm);
@@ -82,15 +79,15 @@ ZTEST(motor, test_stop_restart)
 
 ZTEST(motor, test_break_fault)
 {
-	zassert_ok(motor_start(motor, 50.0f));
+	zassert_ok(motor_start(motor, mv(50.0)));
 	k_msleep(600);
 	zassert_equal(status().state, FOC_STATE_RUN);
 
-	power_stage_sim_brk(ps, true);
-	power_stage_sim_brk(ps, false);
+	sim_brk(true);
+	sim_brk(false);
 	zassert_true(wait_state(FOC_STATE_FAULT, 3));
 	zassert_equal(status().faults, FOC_FAULT_EXT);
-	zassert_equal(motor_start(motor, 50.0f), -EIO);
+	zassert_equal(motor_start(motor, mv(50.0)), -EIO);
 
 	zassert_ok(motor_stop(motor));
 	zassert_true(wait_state(FOC_STATE_STOP, 2));
@@ -98,7 +95,7 @@ ZTEST(motor, test_break_fault)
 	k_msleep(2);
 
 	plant_reset();
-	zassert_ok(motor_start(motor, 50.0f));
+	zassert_ok(motor_start(motor, mv(50.0)));
 	k_msleep(800);
 	zassert_equal(status().state, FOC_STATE_RUN);
 	zassert_within(plant_get().wm, 50.0, 2.5);
@@ -107,18 +104,18 @@ ZTEST(motor, test_break_fault)
 /* Break input held active at start: enable fails, the controller faults at once. */
 ZTEST(motor, test_break_held)
 {
-	power_stage_sim_brk(ps, true);
-	zassert_ok(motor_start(motor, 50.0f));
+	sim_brk(true);
+	zassert_ok(motor_start(motor, mv(50.0)));
 	zassert_true(wait_state(FOC_STATE_FAULT, 5));
 	zassert_equal(status().faults, FOC_FAULT_EXT);
-	power_stage_sim_brk(ps, false);
+	sim_brk(false);
 }
 
 ZTEST(motor, test_offsets)
 {
 	/* Calibrated away at start. */
-	power_stage_sim_set_offset(ps, 0.2f, -0.1f, 0.05f);
-	zassert_ok(motor_start(motor, 50.0f));
+	sim_offset(0.2, -0.1, 0.05);
+	zassert_ok(motor_start(motor, mv(50.0)));
 	k_msleep(800);
 	zassert_equal(status().state, FOC_STATE_RUN);
 	zassert_within(plant_get().wm, 50.0, 2.5);
@@ -127,18 +124,22 @@ ZTEST(motor, test_offsets)
 	k_msleep(2);
 
 	/* Beyond what the sensing can have: refused. */
-	power_stage_sim_set_offset(ps, 2.0f, 0.0f, 0.0f);
-	zassert_equal(motor_start(motor, 50.0f), -ERANGE);
+	sim_offset(2.0, 0.0, 0.0);
+	zassert_equal(motor_start(motor, mv(50.0)), -ERANGE);
 	k_msleep(5);
 	zassert_equal(status().state, FOC_STATE_STOP);
 }
 
+/* NaN and Inf: the float build only (the fixed build saturates). */
 ZTEST(motor, test_bad_args)
 {
-	zassert_equal(motor_start(motor, NAN), -EINVAL);
-	zassert_equal(motor_start(motor, INFINITY), -EINVAL);
-	zassert_equal(motor_set_speed(motor, NAN), -EINVAL);
-	zassert_equal(motor_set_speed(motor, -INFINITY), -EINVAL);
+	if (!MOTOR_NONFINITE) {
+		ztest_test_skip();
+	}
+	zassert_equal(motor_start(motor, M_NAN), -EINVAL);
+	zassert_equal(motor_start(motor, M_INF), -EINVAL);
+	zassert_equal(motor_set_speed(motor, M_NAN), -EINVAL);
+	zassert_equal(motor_set_speed(motor, -M_INF), -EINVAL);
 	k_msleep(5);
 	zassert_equal(status().state, FOC_STATE_STOP);
 }

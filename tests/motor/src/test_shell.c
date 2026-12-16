@@ -11,7 +11,6 @@
 #include <zephyr/shell/shell_dummy.h>
 #include <zephyr/ztest.h>
 #include <pmsm/motor.h>
-#include <pmsm/power_stage_sim.h>
 
 #include "common.h"
 
@@ -73,7 +72,7 @@ ZTEST(motor_shell, test_start_speed_stop)
 	struct motor_status st = status();
 
 	zassert_equal(st.state, FOC_STATE_RUN, "state %d", st.state);
-	zassert_within((double)st.speed_target, 500.0 * RPM, 1e-3);
+	zassert_within(si(st.speed_target), 500.0 * RPM, 1e-3 + M_TOL);
 	zassert_within(plant_get().wm, 500.0 * RPM, 2.5, "plant %f rad/s", plant_get().wm);
 
 	zassert_ok(run("motor status"));
@@ -82,7 +81,7 @@ ZTEST(motor_shell, test_start_speed_stop)
 
 	zassert_ok(run("motor speed 700"));
 	k_msleep(300);
-	zassert_within((double)status().speed_target, 700.0 * RPM, 1e-3);
+	zassert_within(si(status().speed_target), 700.0 * RPM, 1e-3 + M_TOL);
 	zassert_within(plant_get().wm, 700.0 * RPM, 3.5, "plant %f rad/s", plant_get().wm);
 
 	zassert_ok(run("motor stop"));
@@ -109,8 +108,8 @@ ZTEST(motor_shell, test_fault)
 {
 	zassert_ok(run("motor start 500"));
 	k_msleep(600);
-	power_stage_sim_brk(ps, true);
-	power_stage_sim_brk(ps, false);
+	sim_brk(true);
+	sim_brk(false);
 	zassert_true(wait_state(FOC_STATE_FAULT, 3));
 
 	zassert_ok(run("motor status"));
@@ -127,7 +126,7 @@ ZTEST(motor_shell, test_fault)
 
 ZTEST(motor_shell, test_offset_refused)
 {
-	power_stage_sim_set_offset(ps, 2.0f, 0.0f, 0.0f);
+	sim_offset(2.0, 0.0, 0.0);
 	zassert_equal(run("motor start 500"), -ERANGE);
 	zassert_out("offset calibration failed");
 	k_msleep(5);
