@@ -161,7 +161,8 @@ in [DESIGN.md](DESIGN.md#power-stage-api-includepmsmpower_stageh)):
   (`ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv`, `max_duty` in Q16, `duty_delay`).
 - Samples in raw hardware units: currents `int16_t` counts with the offset removed, bus voltage `uint16_t`
   counts; one multiply by the `*_lsb_*` value gives A or V. `include/pmsm/power_stage_scale.h` gives the same
-  count values as compile-time constants from the devicetree (`PMSM_PS_CURRENT_LSB_UA(node)`, …). The float core
+  count values as compile-time constants from the devicetree (`PMSM_PS_CURRENT_LSB_UA(node)`, …), for any driver by
+  its properties: `current-lsb-microamps` / `vbus-lsb-microvolts`, else the 12-bit shunt properties of the STM32 stage. The float core
   converts its duties with `foc_duty_q16()` (`foc.h`); the fixed core returns Q16 duties directly.
 - The callback runs every period whether the outputs are on or off; a hardware break switches the outputs off
   without software and is reported once as `POWER_STAGE_FLAG_BREAK`.

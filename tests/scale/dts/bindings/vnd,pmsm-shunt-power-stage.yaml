@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT
+
+description: |
+  Test only: an out-of-tree power stage with a 12-bit ADC behind a shunt
+  amplifier and a divider, with the STM32 stage's property names
+  (pmsm/power_stage_scale.h, second form).
+
+compatible: "vnd,pmsm-shunt-power-stage"
+
+properties:
+  adc-vref-millivolts:
+    type: int
+    required: true
+  current-sense-micro-ohms:
+    type: int
+    required: true
+  current-amp-gain-permille:
+    type: int
+    required: true
+  vbus-gain-permille:
+    type: int
+    required: true

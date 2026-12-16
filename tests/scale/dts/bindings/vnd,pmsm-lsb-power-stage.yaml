@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+
+description: |
+  Test only: an out-of-tree power stage that states its count values
+  (pmsm/power_stage_scale.h, first form).
+
+compatible: "vnd,pmsm-lsb-power-stage"
+
+properties:
+  current-lsb-microamps:
+    type: int
+    required: true
+  vbus-lsb-microvolts:
+    type: int
+    required: true

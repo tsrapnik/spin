@@ -2876,3 +2876,26 @@ applied). Their numbers, kept as the reference to beat:
   81 of 84. Together with the false taps at a switch ("F9.2 motor_demo fixed"): **the housing touch does not work
   in the fixed build.** Not investigated (user: note it in FEATURES.md); suspect the front end level at 20 kHz
   (pump output ∝ f_PWM before the inversion) and thresholds tuned at 36 kHz. No `demo touch log` taken.
+
+### v6 review: series taken over step by step (2026-12-16)
+
+- The seven unpushed v6 commits (F8.2 … F10, touch note) were applied one at a time, each built and tested before
+  the next (tests/sim float + fixed 148/148 incl. demos and touch; tests/lib, sim, motor on native_sim + ASan/UBSan
+  912/912 after the `foc_q_add/sub` change; fixed nucleo builds of motor_basic and motor_demo: 20 kHz overlay
+  applied, no soft-float symbol).
+- **Bug, `demos.c` knob damping:** `c · wd / 1000 · 700 · pct` in `int64_t` overflowed for a large `inertia`
+  with `demo damp 300` (UBSan: −1.0 · 10¹⁸ · 700). The FIT1036 (J 24 000 nkg m²) had a margin of 2.4 ×. Now
+  `c · wd / 10⁶` first (< 4.7 · 10¹²), the percentage clamped to 0..1000; `tests/demos` `test_knob_damping_extremes`
+  (inertia INT32_MAX, damp 300, int32 speeds: torque opposes the motion) fails on the old code, passes now.
+- **`motor_fixed.c`:** `ang_q()` / `ang_m()` serve the excitation only; without `CONFIG_PMSM_MOTOR_EXCITE` they
+  were "defined but not used" (twister error). Inside the `#if` now; build-only scenarios
+  `pmsm.sample.motor_basic{,.fixed}.noexcite` (the fixed one errored before the fix).
+- **`power_stage_scale.h`, general hook:** `PMSM_PS_CURRENT_LSB_UA()` / `PMSM_PS_VBUS_LSB_UV()` knew the sim
+  compatible and fell back to the STM32 shunt formula for any other: an out-of-tree stage only worked because its
+  property names matched the STM32 ones. Now chosen by property for any compatible: `current-lsb-microamps` /
+  `vbus-lsb-microvolts`, else the 12-bit shunt set, else an undeclared identifier naming the properties stops the
+  build. `tests/scale` `test_ps_lsb_any_driver` with two `vnd,` test bindings (both forms).
+- Housing touch, fixed build: not reproduced. On the bench today the PA4 pump output reads 0–1 counts in the float
+  build at 36 kHz too (r = V_d / V_bus = 209 · 10⁻⁴, motor at 270 rpm, 24.2 V): the front end gives no signal now,
+  so the float/fixed comparison at 20 kHz without a hand was not possible. Expected from the front end alone at
+  20 kHz: k = R_L f C_m 0.080 → 0.044, v_out −43 %, ratio noise ≈ 1.75 × (FEATURES.md item stands).

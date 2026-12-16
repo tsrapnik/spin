@@ -38,6 +38,20 @@ ZTEST(scale, test_adc12_lsb)
 	zassert_equal(PMSM_ADC12_VBUS_LSB_UV(3300, 16000), (uint32_t)lround(v));
 }
 
+/* The count values of any power-stage compatible, by its properties. */
+ZTEST(scale, test_ps_lsb_any_driver)
+{
+	zassert_equal(PMSM_PS_CURRENT_LSB_UA(DT_NODELABEL(ext_lsb)), 1234U);
+	zassert_equal(PMSM_PS_VBUS_LSB_UV(DT_NODELABEL(ext_lsb)), 5678U);
+	zassert_equal(PMSM_PS_CURRENT_LSB_UA(DT_NODELABEL(ext_shunt)),
+		      PMSM_ADC12_CURRENT_LSB_UA(3300, 1528, 330000));
+	zassert_equal(PMSM_PS_VBUS_LSB_UV(DT_NODELABEL(ext_shunt)),
+		      PMSM_ADC12_VBUS_LSB_UV(3300, 16000));
+	/* The sim stage: its own properties. */
+	zassert_equal(PMSM_PS_CURRENT_LSB_UA(DT_NODELABEL(ps1)), 2000U);
+	zassert_equal(PMSM_PS_VBUS_LSB_UV(DT_NODELABEL(ps1)), 1000U);
+}
+
 ZTEST(scale, test_per_motor_bases)
 {
 	zassert_equal(PMSM_MOTOR_BASE_CURRENT_UA(M0), 2048U * 1598U);

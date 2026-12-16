@@ -30,6 +30,10 @@ All notable changes to this project are documented here. The format follows
   build runs at 20 kHz PWM: `samples/motor_basic/boards/nucleo_c542rc_fixed.overlay`. Known limit: the motor_demo
   double tap (housing touch) does not work in the fixed build (`docs/FEATURES.md`).
 - `tests/demos`: the motor_demo applications against double-precision references.
+- `include/pmsm/power_stage_scale.h`: `PMSM_PS_CURRENT_LSB_UA()` / `PMSM_PS_VBUS_LSB_UV()` work for any power-stage
+  driver, chosen by property instead of compatible: `current-lsb-microamps` / `vbus-lsb-microvolts`, else the 12-bit
+  shunt properties (`adc-vref-millivolts`, `current-sense-micro-ohms`, `current-amp-gain-permille`,
+  `vbus-gain-permille`), else a build error naming them. Out-of-tree stages no longer rely on the STM32 fallback.
 - `samples/motor_demo`: a double tap on the motor housing switches the application, like the button. Needs the
   housing touch front end on PA4 (`docs/HARDWARE.md`); detector in `src/touch.c`, tests in `tests/touch`. Shell
   `demo touch` (state), `demo touch log <s>` (1 ms recording, `scripts/touch_log.py`), `demo touch <permille>`
