@@ -294,7 +294,7 @@ Read the READMEs first, then the code. Lower priority unless you ship them.
 | Sample | Read | Notes |
 |---|---|---|
 | [motor_basic](../samples/motor_basic/README.rst) | `src/main.c`, `src/sim_shell.c`, both overlays | The reference integration; the nucleo overlay is the tuned bench setup |
-| [motor_demo](../samples/motor_demo/README.rst) | `src/demos.h` (constants and their bench reasons), `src/demos.c` (plain C logic), `src/main.c` (I/O, switching, sounds, shell), `src/touch.c` (double tap on the housing, tested in `tests/touch`) | R-15: touch rules tuned on one person's recordings |
+| [motor_demo](../samples/motor_demo/README.rst) | `src/demos.h` (constants and their bench reasons), `src/demos.c` (plain C logic, integers in both builds, tested in `tests/demos`), `src/main.c` (I/O, switching, sounds, shell), `src/touch.c` (double tap on the housing, tested in `tests/touch`) | R-15: touch rules tuned on one person's recordings |
 | [common/sound](../samples/common/sound/) | `sound.h`, `sound.c` | Runs in the PWM interrupt as the excitation source: check its per-cycle cost |
 | [hfi_bench](../samples/hfi_bench/README.rst) | `src/zs.c` (largest file, 2000 lines), `src/enc.c`, `src/hfi.c`, `src/drive.c` | Bench only, uses the core directly; R-14 |
 | [power_stage_pwm](../samples/power_stage_pwm/README.rst) | `src/main.c` | Scope check, no motor |

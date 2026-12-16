@@ -10,15 +10,14 @@
 #include <zephyr/ztest.h>
 
 #include "drive.h"
-#include "sim.h"
 
 static void running(struct drive *d)
 {
 	drive_init(d, &sim_motor, &drive_cycle_cfg, &drive_seq_cfg);
-	foc_seq_start(&d->s, 50.0f);
+	drive_start(d, 50.0f);
 	drive_run(d, 0.4f);
 	zassert_equal(d->s.state, FOC_STATE_RUN);
-	zassert_within(d->p.wm, 50.0, 1e-3);
+	zassert_within(d->p.wm, 50.0, DRIVE_WM_TOL);
 }
 
 /* The fault takes the PWM off in this very cycle and latches. */
@@ -40,22 +39,22 @@ static void expect_trip(struct drive *d, unsigned int bit)
 /* Fault condition gone: stop clears it, a start from rest works again. */
 static void clear_and_restart(struct drive *d)
 {
-	foc_seq_start(&d->s, 50.0f); /* ignored: not stopped */
+	drive_start(d, 50.0f); /* ignored: not stopped */
 	drive_run(d, 0.01f);
 	zassert_equal(d->s.state, FOC_STATE_FAULT);
 
-	foc_seq_stop(&d->s);
+	drive_stop(d);
 	drive_run(d, 0.01f);
 	zassert_equal(d->s.state, FOC_STATE_STOP);
 	zassert_equal(d->st.state, FOC_STATE_STOP);
 	zassert_equal(d->st.faults, 0U);
 
 	d->p.wm = 0.0;
-	foc_seq_start(&d->s, 50.0f);
+	drive_start(d, 50.0f);
 	zassert_true(drive_until(d, FOC_STATE_RUN, 0.3f) > 0.0);
 	drive_run(d, 0.3f);
 	zassert_true(d->pwm);
-	zassert_within(d->p.wm, 50.0, 1e-3);
+	zassert_within(d->p.wm, 50.0, DRIVE_WM_TOL);
 }
 
 /* A current-sense offset pushes one phase past the trip level. */
@@ -110,7 +109,7 @@ ZTEST(sim_faults, test_external_trip)
 	struct drive d;
 
 	running(&d);
-	foc_cycle_trip(&d.c, FOC_FAULT_EXT);
+	drive_trip(&d, FOC_FAULT_EXT);
 	expect_trip(&d, FOC_FAULT_EXT);
 	clear_and_restart(&d);
 }
@@ -126,7 +125,7 @@ ZTEST(sim_faults, test_ignored_while_stopped)
 	zassert_equal(d.st.state, FOC_STATE_STOP);
 	zassert_equal(d.st.faults, 0U);
 	/* Starting at that voltage trips at the first active cycle. */
-	foc_seq_start(&d.s, 50.0f);
+	drive_start(&d, 50.0f);
 	zassert_true(drive_until(&d, FOC_STATE_FAULT, 0.01f) > 0.0);
 	zassert_equal(d.s.faults, FOC_FAULT_UV);
 }

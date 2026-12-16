@@ -111,8 +111,9 @@ ZTEST(touch, test_front_end)
 		for (int v = 12; v <= 30; v += 6) {
 			int32_t rq = q24((float)r * 0.1f);
 
-			zassert_within(ratio(touch_ratio(&t, touch_vout(&t, rq, v * 1000), v * 1000)),
-				       ratio(rq), 1e-5);
+			zassert_within(
+				ratio(touch_ratio(&t, touch_vout(&t, rq, v * 1000), v * 1000)),
+				ratio(rq), 1e-5);
 		}
 	}
 	/* No bus voltage: not evaluated. */

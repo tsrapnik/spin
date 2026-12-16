@@ -55,8 +55,7 @@ static int32_t clamp32(int32_t x, int32_t lo, int32_t hi)
 	return (x < lo) ? lo : (x > hi) ? hi : x;
 }
 
-void touch_init(struct touch *t, uint32_t f_pwm_hz, uint32_t rl_ohm, uint32_t cm_pf,
-		int32_t vd_uv)
+void touch_init(struct touch *t, uint32_t f_pwm_hz, uint32_t rl_ohm, uint32_t cm_pf, int32_t vd_uv)
 {
 	/* k = R_L f_pwm C_m = prod / 1e12; (1 + k) / k = 1 + 1e12 / prod. */
 	uint64_t prod;
@@ -65,7 +64,8 @@ void touch_init(struct touch *t, uint32_t f_pwm_hz, uint32_t rl_ohm, uint32_t cm
 	memset(t, 0, sizeof(*t));
 	/* k < 0.001 (or a negative diode drop) disables the detector: touch_ratio() returns -1. */
 	if (vd_uv >= 0 && (big || prod >= 1000000000U)) {
-		t->g = TOUCH_ONE + (big ? 0 : (int64_t)(((uint64_t)TOUCH_ONE * 1000000000000U) / prod));
+		t->g = TOUCH_ONE +
+		       (big ? 0 : (int64_t)(((uint64_t)TOUCH_ONE * 1000000000000U) / prod));
 	}
 	t->vd = vd_uv;
 	t->t_gap = TOUCH_QUIET_US;
@@ -89,8 +89,8 @@ int32_t touch_ratio(const struct touch *t, int32_t vout_uv, int32_t vbus_mv)
 	}
 
 	/* r = (v_out (1 + k) / k + V_d) / V_bus; at most 1e7 * 2^34 + 2^55: no overflow. */
-	int64_t swing = (int64_t)clamp32(vout_uv, 0, TOUCH_VOUT_MAX_UV) * t->g +
-			(int64_t)t->vd * TOUCH_ONE;
+	int64_t swing =
+		(int64_t)clamp32(vout_uv, 0, TOUCH_VOUT_MAX_UV) * t->g + (int64_t)t->vd * TOUCH_ONE;
 
 	return sat32(div_round(swing, (int64_t)vbus_mv * 1000));
 }

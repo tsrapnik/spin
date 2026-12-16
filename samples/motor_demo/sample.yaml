@@ -24,3 +24,28 @@ tests:
       - nucleo_c542rc
     integration_platforms:
       - nucleo_c542rc
+  pmsm.sample.motor_demo.fixed:
+    # Fixed-point core (CONFIG_PMSM_FOC_FIXED).
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+    harness: console
+    harness_config:
+      type: multi_line
+      ordered: true
+      regex:
+        - "touch self-check: ok"
+        - "motor demo ready"
+  pmsm.sample.motor_demo.fixed.nucleo:
+    # The target without FPU; "No float" check: nm zephyr.elf (docs/PLAN.md, F8.4).
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_FPU=n

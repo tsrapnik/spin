@@ -13,14 +13,13 @@
 
 #include "drive.h"
 #include "hfi_cfg.h"
-#include "sim.h"
 
 #define DEG HFI_DEG
 
 static void init(struct drive *d, const struct plant_params *prm, double th0)
 {
-	struct foc_cycle_cfg cc = hfi_cycle_cfg();
-	struct foc_seq_cfg sc = hfi_seq_cfg();
+	drive_cc_t cc = hfi_cycle_cfg();
+	drive_sc_t sc = hfi_seq_cfg();
 
 	drive_init(d, prm, &cc, &sc);
 	d->i_noise = 2e-3f;
@@ -47,7 +46,7 @@ ZTEST(sim_hfi_start, test_start_from_36_angles)
 		struct drive d;
 
 		init(&d, &prm, th0);
-		foc_seq_start(&d.s, 0.0f);
+		drive_start(&d, 0.0f);
 
 		double t = drive_until(&d, FOC_STATE_RUN, 0.5f);
 
@@ -92,7 +91,7 @@ ZTEST(sim_hfi_start, test_hold_zero_with_load_step)
 
 	init(&d, &prm, 1.0);
 	d.p.t_fric = 0.0;
-	foc_seq_start(&d.s, 0.0f);
+	drive_start(&d, 0.0f);
 	zassert_true(drive_until(&d, FOC_STATE_RUN, 0.5f) > 0.0);
 	drive_run(&d, 0.1f);
 
@@ -122,12 +121,12 @@ ZTEST(sim_hfi_start, test_reversal_and_blend)
 	const float targets[] = {5.24f, -5.24f, 60.0f, -60.0f, 0.0f};
 
 	init(&d, &prm, -2.0);
-	foc_seq_start(&d.s, 0.0f);
+	drive_start(&d, 0.0f);
 	zassert_true(drive_until(&d, FOC_STATE_RUN, 0.5f) > 0.0);
 	for (size_t k = 0; k < ARRAY_SIZE(targets); k++) {
 		double err_max = 0.0;
 
-		foc_seq_set_speed(&d.s, targets[k]);
+		drive_set_speed(&d, targets[k]);
 		for (int n = 0; n < 12000; n++) {
 			drive_cycle(&d);
 			err_max = fmax(err_max, fabs(drive_angle_err(&d)));
@@ -146,11 +145,11 @@ ZTEST(sim_hfi_start, test_reversal_and_blend)
 ZTEST(sim_hfi_start, test_hfi_not_configured)
 {
 	struct plant_params prm = hfi_salient();
-	struct foc_seq_cfg sc = hfi_seq_cfg();
+	drive_sc_t sc = hfi_seq_cfg();
 	struct drive d;
 
 	drive_init(&d, &prm, &drive_cycle_cfg, &sc);
-	foc_seq_start(&d.s, 0.0f);
+	drive_start(&d, 0.0f);
 	zassert_true(drive_until(&d, FOC_STATE_FAULT, 0.1f) > 0.0);
 	zassert_equal(d.s.faults, FOC_FAULT_CFG);
 }
@@ -164,7 +163,7 @@ ZTEST(sim_hfi_start, test_no_contrast_fails)
 	prm.ld = FIT1036_LD;
 	prm.lq = FIT1036_LQ;
 	init(&d, &prm, 0.5);
-	foc_seq_start(&d.s, 0.0f);
+	drive_start(&d, 0.0f);
 	zassert_true(drive_until(&d, FOC_STATE_FAULT, 0.5f) > 0.0, "state %d ratio %f", d.s.state,
 		     (double)d.s.pol_ratio);
 	zassert_equal(d.s.faults, FOC_FAULT_HFI);

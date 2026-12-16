@@ -19,12 +19,12 @@
 
 /* Integer \p got equals \p want up to rounding (here and in the rounded bases, 1e-6). */
 #define assert_round(got, want)                                                                    \
-	zassert_true(fabs((double)(got) - (want)) <= 1.0 + 1e-6 * fabs(want), "%s: %f vs %f", #got, (double)(got),    \
-		     (double)(want))
+	zassert_true(fabs((double)(got) - (want)) <= 1.0 + 1e-6 * fabs(want), "%s: %f vs %f",      \
+		     #got, (double)(got), (double)(want))
 
 /* Hand-checked reference values of app.overlay. */
-#define I_BASE (2048.0 * 2000.0)               /* uA: motor1, 2000 uA per count */
-#define V_BASE 30000.0                         /* mV: motor0 */
+#define I_BASE (2048.0 * 2000.0)                                 /* uA: motor1, 2000 uA per count */
+#define V_BASE 30000.0                                           /* mV: motor0 */
 #define W_BASE (3000.0 * 4.0 * 2.0 * 2.0 * PI_D / 60.0 * 1000.0) /* mrad/s: motor1 */
 
 ZTEST(scale, test_adc12_lsb)
@@ -58,7 +58,7 @@ ZTEST(scale, test_global_bases_are_maxima)
 
 ZTEST(scale, test_derived_bases)
 {
-	double w = W_BASE * 1e-3;  /* rad/s */
+	double w = W_BASE * 1e-3;                     /* rad/s */
 	double r = (V_BASE * 1e-3) / (I_BASE * 1e-6); /* Ohm */
 
 	assert_round(PMSM_BASE_TIME_NS, 1e9 / w);

@@ -5,10 +5,13 @@
  * applications, the potentiometer drives each of them. The logic is in
  * demos.c; this file reads the pot and the button, blinks the application
  * number on the LED and passes the commands to the motor device.
+ *
+ * The application side is integer arithmetic in both builds (demos.h
+ * units: mrad, mrad/s, uNm, us); only the motor_value helpers below differ
+ * between the float build (SI) and the fixed-point build (milli-SI).
  */
 
 #include <errno.h>
-#include <math.h>
 #include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
@@ -46,33 +49,38 @@
 #define HAS_TOUCH_ADC 0
 #endif
 #if HAS_TOUCH_ADC
-#define TOUCH_VREF_V ((float)DT_PROP(PS_NODE, adc_vref_millivolts) * 1e-3f)
+#define TOUCH_VREF_MV DT_PROP(PS_NODE, adc_vref_millivolts)
 #else
-#define TOUCH_VREF_V 3.3f
+#define TOUCH_VREF_MV 3300
 #endif
-/* Released divider ratio of the simulated housing (bench: 0.90). */
-#define TOUCH_SIM_R 0.9f
-#define ADC_COUNTS  4096.0f
+/* Released divider ratio of the simulated housing (bench: 0.90), Q24. */
+#define TOUCH_SIM_R (TOUCH_ONE / 10 * 9)
+#define ADC_COUNTS  4096
 
-#define PERIOD_MS    ((int)(DEMO_PERIOD_S * 1000.0f + 0.5f))
-/* Pot low-pass time constant, s. */
-#define POT_TAU_S    0.02f
+#define PERIOD_MS         DEMO_PERIOD_MS
+/* Pot low-pass time constant, us. */
+#define POT_TAU_US        20000
+/* i_q low-pass for the touch detector, us. */
+#define TOUCH_IQ_US       10000
 /* Button: stable for this many periods counts; presses closer than this are ignored. */
-#define BTN_STABLE   10
-#define BTN_GAP_MS   250
+#define BTN_STABLE        10
+#define BTN_GAP_MS        250
 /* LED: the application number in blinks, repeated every LED_CYCLE_MS. */
-#define LED_ON_MS    150
-#define LED_PITCH_MS 400
-#define LED_CYCLE_MS 2500
+#define LED_ON_MS         150
+#define LED_PITCH_MS      400
+#define LED_CYCLE_MS      2500
 /* RUN seen this many periods before the position is valid (origin set). */
-#define RUN_SETTLE   2
+#define RUN_SETTLE        2
 /*
  * Per-turn detent feedforward: placed once after power-up (kept across
  * restarts), sweeping ALIGN_DEG each way at ALIGN_RPM (about 4 s, sim and
  * bench: docs/LOG.md P4.4).
  */
-#define ALIGN_DEG    90.0f
-#define ALIGN_RPM    10.0f
+#define ALIGN_DEG         90
+#define ALIGN_RPM         10
+/* mrad per degree and mrad/s per rpm, 1e-3. */
+#define MRAD_PER_DEG_M3   17453
+#define MRAD_S_PER_RPM_M3 104720
 
 /*
  * Switching: hold at 0 until the mean speed (position change over
@@ -82,7 +90,7 @@
  * Not the speed estimate itself: at standstill under HFI it oscillates by
  * tens of rpm on the bench (docs/LOG.md, demo switch hangs on the bench).
  */
-#define STILL_RPM     (0.8f * CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM)
+#define STILL_MRAD_S  (8 * CONFIG_PMSM_MOTOR_EXCITE_STILL_RPM * MRAD_S_PER_RPM_M3 / 10000)
 #define STILL_WIN_MS  50
 #define STILL_WINS    2
 #define HOLD_MS       3000
@@ -96,7 +104,7 @@ static const char *const app_sound[DEMO_COUNT] = {
 };
 
 /*
- * Zero-friction feedforward: friction torque over speed, mNm -> Nm.
+ * Zero-friction feedforward: friction torque (uNm) over speed (rpm).
  * nucleo_c542rc: steady-state i_q x K_t in speed mode on the bench
  * (FIT1036 + IHM16M1, 24 V, HFI with the HF angle map and the detent
  * feedforward; docs/LOG.md, P4.4 zero friction), 2 s means of the 10 ms
@@ -108,16 +116,65 @@ static const char *const app_sound[DEMO_COUNT] = {
  * native_sim: the sample's plant, "sim friction 2" + 20 uNm s/rad viscous.
  */
 #if defined(CONFIG_PMSM_POWER_STAGE_SIM)
-static const float fric_rpm[] = {10.0f, 1000.0f};
-static const float fric_nm[] = {2.0e-3f, 4.1e-3f};
+static const int32_t fric_rpm[] = {10, 1000};
+static const int32_t fric_unm[] = {2000, 4100};
 #else
-static const float fric_rpm[] = {10.0f,  29.0f,  50.0f,  79.0f,  108.0f, 138.0f, 168.0f, 207.0f,
-				 260.0f, 361.0f, 460.0f, 560.0f, 661.0f, 761.0f, 805.0f, 825.0f,
-				 840.0f, 850.0f, 860.0f, 875.0f, 889.0f, 904.0f, 945.0f};
-static const float fric_nm[] = {5.90e-3f,  6.28e-3f,  6.74e-3f,  7.29e-3f,  8.13e-3f,  8.62e-3f,
-				9.26e-3f,  9.67e-3f,  11.00e-3f, 12.34e-3f, 13.48e-3f, 14.42e-3f,
-				15.45e-3f, 16.03e-3f, 16.39e-3f, 16.35e-3f, 16.59e-3f, 17.11e-3f,
-				18.26e-3f, 17.21e-3f, 16.58e-3f, 16.94e-3f, 17.02e-3f};
+static const int32_t fric_rpm[] = {10,  29,  50,  79,  108, 138, 168, 207, 260, 361, 460, 560,
+				   661, 761, 805, 825, 840, 850, 860, 875, 889, 904, 945};
+static const int32_t fric_unm[] = {5900,  6280,  6740,  7290,  8130,  8620,  9260,  9670,
+				   11000, 12340, 13480, 14420, 15450, 16030, 16390, 16350,
+				   16590, 17110, 18260, 17210, 16580, 16940, 17020};
+#endif
+
+/*
+ * motor_value <-> integers. mv_to(v, n): the quantity in units of 1/n of
+ * its SI unit (n = 1000: mrad, mA, mV, ...); mv_from() back. tq_from(): a
+ * torque from uNm.
+ */
+#if defined(CONFIG_PMSM_FOC_FIXED)
+static int32_t mv_to(motor_value v, int32_t n)
+{
+	int64_t x = (int64_t)v * n;
+
+	return (int32_t)CLAMP((x >= 0) ? (x + 500) / 1000 : -((-x + 500) / 1000), INT32_MIN,
+			      INT32_MAX);
+}
+
+static motor_value mv_from(int32_t x, int32_t n)
+{
+	int64_t v = (int64_t)x * 1000;
+
+	return (motor_value)CLAMP((v >= 0) ? (v + n / 2) / n : -((-v + n / 2) / n), INT32_MIN,
+				  INT32_MAX);
+}
+
+static motor_value tq_from(int32_t unm)
+{
+	return unm;
+}
+#else
+#include <math.h>
+
+static int32_t mv_to(motor_value v, int32_t n)
+{
+	float x = v * (float)n;
+
+	/* NaN gives 0. */
+	return (x >= 2147483520.0f)    ? INT32_MAX
+	       : (x <= -2147483520.0f) ? INT32_MIN
+	       : (x == x)              ? (int32_t)lrintf(x)
+				       : 0;
+}
+
+static motor_value mv_from(int32_t x, int32_t n)
+{
+	return (float)x / (float)n;
+}
+
+static motor_value tq_from(int32_t unm)
+{
+	return mv_from(unm, 1000000);
+}
 #endif
 
 static const struct device *const motor = DEVICE_DT_GET(MOTOR_NODE);
@@ -148,12 +205,12 @@ static atomic_t obs_hz = ATOMIC_INIT(DT_PROP(MOTOR_NODE, speed_observer_hz));
 /* Running state, read by "demo show" (display only, not locked). */
 static struct demo d;
 static struct demo_cmd last_cmd;
-static float pot;
+static int32_t pot; /* ppm */
 static struct touch tc;
 /* "demo touch <permille>": simulated drop of the divider ratio (no front end). */
 static atomic_t touch_drop;
 static atomic_t touch_events;
-static float touch_iq; /* Smoothed i_q for the detector, A. */
+static int32_t touch_iq; /* Smoothed i_q for the detector, uA. */
 /*
  * Cost of the touch read (ADC) and of the detector step, hardware cycles:
  * last, smallest and largest of each. Wall time: the PWM interrupt runs in
@@ -206,9 +263,20 @@ static struct log_rec log_ring[LOG_N];
 static atomic_t log_head; /* Records written (loop). */
 static atomic_t log_on;
 
-static int16_t sat16(float x)
+static uint32_t abs32(int32_t v)
 {
-	return (int16_t)CLAMP(lrintf(x), INT16_MIN, INT16_MAX);
+	return (v < 0) ? 0U - (uint32_t)v : (uint32_t)v;
+}
+
+static int16_t sat16(int64_t x)
+{
+	return (int16_t)CLAMP(x, INT16_MIN, INT16_MAX);
+}
+
+/* Mean of \p n values summing to \p s, rounded. */
+static int64_t mean(int64_t s, int n)
+{
+	return (s >= 0) ? (s + n / 2) / n : -((-s + n / 2) / n);
 }
 
 /* One loop period into the record being built; stores it every LOG_MS. */
@@ -217,11 +285,12 @@ static __noinline void log_step(uint32_t now, const struct motor_status *st, enu
 {
 	static struct {
 		int n;
-		float iq_s, iq_lo, iq_hi, w_s, w_lo, w_hi, tq_s, pos_s;
+		int64_t iq_s, w_s, tq_s, pos_s;
+		int32_t iq_lo, iq_hi, w_lo, w_hi;
 		bool tap;
 	} a;
-	float iq = st->i.q;
-	float w = st->position_speed;
+	int32_t iq = mv_to(st->i.q, 10000);         /* 0.1 mA */
+	int32_t w = mv_to(st->position_speed, 100); /* 0.01 rad/s */
 
 	if (atomic_get(&log_on) == 0) {
 		a.n = 0;
@@ -230,36 +299,35 @@ static __noinline void log_step(uint32_t now, const struct motor_status *st, enu
 	if (a.n == 0) {
 		a.iq_lo = a.iq_hi = iq;
 		a.w_lo = a.w_hi = w;
-		a.iq_s = a.w_s = a.tq_s = a.pos_s = 0.0f;
+		a.iq_s = a.w_s = a.tq_s = a.pos_s = 0;
 		a.tap = false;
 	}
-	a.pos_s += st->position_loop ? st->position : 0.0f;
+	a.pos_s += st->position_loop ? mv_to(st->position, 1000) : 0;
 	a.tap |= tap;
 	a.n++;
 	a.iq_s += iq;
-	a.iq_lo = fminf(a.iq_lo, iq);
-	a.iq_hi = fmaxf(a.iq_hi, iq);
+	a.iq_lo = MIN(a.iq_lo, iq);
+	a.iq_hi = MAX(a.iq_hi, iq);
 	a.w_s += w;
-	a.w_lo = fminf(a.w_lo, w);
-	a.w_hi = fmaxf(a.w_hi, w);
-	a.tq_s += (last_cmd.kind == DEMO_CMD_TORQUE) ? last_cmd.value : 0.0f;
+	a.w_lo = MIN(a.w_lo, w);
+	a.w_hi = MAX(a.w_hi, w);
+	a.tq_s += (last_cmd.kind == DEMO_CMD_TORQUE) ? last_cmd.value : 0;
 	if (a.n * PERIOD_MS < LOG_MS) {
 		return;
 	}
 
 	atomic_val_t h = atomic_get(&log_head);
 	struct log_rec *r = &log_ring[h % LOG_N];
-	float n = (float)a.n;
 
 	r->t = now;
-	r->iq_min = sat16(a.iq_lo * 1e4f);
-	r->iq = sat16(a.iq_s / n * 1e4f);
-	r->iq_max = sat16(a.iq_hi * 1e4f);
-	r->w_min = sat16(a.w_lo * 100.0f);
-	r->w = sat16(a.w_s / n * 100.0f);
-	r->w_max = sat16(a.w_hi * 100.0f);
-	r->tq = sat16(a.tq_s / n * 1e6f);
-	r->pos = lrintf(a.pos_s / n * 1e3f);
+	r->iq_min = sat16(a.iq_lo);
+	r->iq = sat16(mean(a.iq_s, a.n));
+	r->iq_max = sat16(a.iq_hi);
+	r->w_min = sat16(a.w_lo);
+	r->w = sat16(mean(a.w_s, a.n));
+	r->w_max = sat16(a.w_hi);
+	r->tq = sat16(mean(a.tq_s, a.n));
+	r->pos = (int32_t)mean(a.pos_s, a.n);
 	r->app = (uint8_t)app;
 	r->tap = a.tap ? 1U : 0U;
 	atomic_set(&log_head, h + 1);
@@ -295,12 +363,18 @@ static atomic_t tlog_on;
 static atomic_t tlog_until;
 #define TLOG_HOLD_MS 500
 
+/* A Q24 ratio in 1e-4. */
+static int32_t ratio_e4(int32_t q24)
+{
+	return (int32_t)(((int64_t)q24 * 10000 + TOUCH_ONE / 2) >> 24);
+}
+
 static __noinline void tlog_step(uint32_t now, const struct motor_status *st, enum demo_app app,
 				 uint16_t raw, bool gate, bool event)
 {
 	static struct {
 		int n;
-		float vbus_s, w_s, iq_s;
+		int64_t vbus_s, w_s, iq_s;
 		uint8_t flags;
 		uint16_t raw[TLOG_MS];
 	} a;
@@ -313,13 +387,13 @@ static __noinline void tlog_step(uint32_t now, const struct motor_status *st, en
 		return;
 	}
 	if (a.n == 0) {
-		a.vbus_s = a.w_s = a.iq_s = 0.0f;
+		a.vbus_s = a.w_s = a.iq_s = 0;
 		a.flags = 0U;
 	}
 	a.raw[a.n++] = raw;
-	a.vbus_s += st->vbus;
-	a.w_s += st->position_speed;
-	a.iq_s += st->i.q;
+	a.vbus_s += mv_to(st->vbus, 1000);
+	a.w_s += mv_to(st->position_speed, 100);
+	a.iq_s += mv_to(st->i.q, 10000);
 	a.flags |= (tc.touched ? TLOG_TOUCHED : 0U) | (event ? TLOG_EVENT : 0U) |
 		   (gate ? TLOG_GATE : 0U);
 	if (a.n < TLOG_MS) {
@@ -328,15 +402,14 @@ static __noinline void tlog_step(uint32_t now, const struct motor_status *st, en
 
 	atomic_val_t h = atomic_get(&tlog_head);
 	struct tlog_rec *r = &tlog_ring[h % TLOG_N];
-	float n = (float)a.n;
 
 	r->t = now;
 	memcpy(r->raw, a.raw, sizeof(r->raw));
-	r->vbus = (uint16_t)CLAMP(lrintf(a.vbus_s / n * 1e3f), 0, UINT16_MAX);
-	r->r = (uint16_t)CLAMP(lrintf(tc.r * 1e4f), 0, UINT16_MAX);
-	r->base = (uint16_t)CLAMP(lrintf(tc.base * 1e4f), 0, UINT16_MAX);
-	r->w = sat16(a.w_s / n * 100.0f);
-	r->iq = sat16(a.iq_s / n * 1e4f);
+	r->vbus = (uint16_t)CLAMP(mean(a.vbus_s, a.n), 0, UINT16_MAX);
+	r->r = (uint16_t)CLAMP(ratio_e4(tc.r), 0, UINT16_MAX);
+	r->base = (uint16_t)CLAMP(ratio_e4(tc.base), 0, UINT16_MAX);
+	r->w = sat16(mean(a.w_s, a.n));
+	r->iq = sat16(mean(a.iq_s, a.n));
 	r->app = (uint8_t)app;
 	r->state = (uint8_t)st->state;
 	r->flags = a.flags;
@@ -344,39 +417,50 @@ static __noinline void tlog_step(uint32_t now, const struct motor_status *st, en
 	a.n = 0;
 }
 
-/* The pump output as a fraction of the ADC range. */
-static float touch_read(float vbus)
+/* The pump output in ADC counts (0..ADC_COUNTS - 1); -1 if the read failed. */
+static int32_t touch_read(int32_t vbus_mv)
 {
 #if HAS_TOUCH_ADC
-	float r;
+	uint16_t raw;
 
-	ARG_UNUSED(vbus);
-	if (power_stage_stm32_read_aux(DEVICE_DT_GET(PS_NODE), 1, &r) == 0) {
-		return r;
+	ARG_UNUSED(vbus_mv);
+	if (power_stage_stm32_read_aux(DEVICE_DT_GET(PS_NODE), 1, &raw) == 0) {
+		return raw;
 	}
-	return NAN;
+	return -1;
 #else
-	float r = TOUCH_SIM_R * (1.0f - (float)atomic_get(&touch_drop) * 1e-3f);
+	int32_t r = (int32_t)((int64_t)TOUCH_SIM_R * (1000 - atomic_get(&touch_drop)) / 1000);
+	int64_t uv = touch_vout(&tc, r, vbus_mv);
 
-	return touch_vout(&tc, r, vbus) / TOUCH_VREF_V;
+	return (int32_t)CLAMP((uv * ADC_COUNTS + TOUCH_VREF_MV * 500) / (TOUCH_VREF_MV * 1000), 0,
+			      ADC_COUNTS - 1);
 #endif
 }
 
-static float pot_read(void)
+/* ADC counts to the pump output, uV. */
+static int32_t touch_uv(int32_t counts)
+{
+	return (int32_t)((int64_t)counts * TOUCH_VREF_MV * 1000 / ADC_COUNTS);
+}
+
+/* The pot, ppm of its travel. */
+static int32_t pot_read(void)
 {
 	atomic_val_t ov = atomic_get(&pot_override);
 
 	if (ov >= 0) {
-		return (float)ov * 1e-3f;
+		return (int32_t)ov * 1000;
 	}
 #if HAS_POT_ADC
-	float r;
+	uint16_t raw;
 
-	if (power_stage_stm32_read_aux(DEVICE_DT_GET(PS_NODE), 0, &r) == 0) {
-		return IS_ENABLED(CONFIG_DEMO_POT_INVERT) ? 1.0f - r : r;
+	if (power_stage_stm32_read_aux(DEVICE_DT_GET(PS_NODE), 0, &raw) == 0) {
+		int32_t r = (int32_t)((int64_t)raw * DEMO_POT_ONE / ADC_COUNTS);
+
+		return IS_ENABLED(CONFIG_DEMO_POT_INVERT) ? DEMO_POT_ONE - r : r;
 	}
 #endif
-	return 0.5f;
+	return DEMO_POT_ONE / 2;
 }
 
 static bool button_pressed(int64_t now)
@@ -425,11 +509,11 @@ static void send(const struct demo_cmd *c)
 	int ret = 0;
 
 	if (c->kind == DEMO_CMD_SPEED) {
-		ret = motor_set_speed(motor, c->value);
+		ret = motor_set_speed(motor, mv_from(c->value, 1000));
 	} else if (c->kind == DEMO_CMD_POSITION) {
-		ret = motor_set_position(motor, c->value, c->speed);
+		ret = motor_set_position(motor, mv_from(c->value, 1000), mv_from(c->speed, 1000));
 	} else if (c->kind == DEMO_CMD_TORQUE) {
-		ret = motor_set_torque(motor, c->value);
+		ret = motor_set_torque(motor, tq_from(c->value));
 	}
 	if (ret != 0) {
 		printk("motor command failed (%d)\n", ret);
@@ -461,9 +545,9 @@ static void stop_still(void)
 	if (st.state == FOC_STATE_RUN) {
 		int64_t t_end = k_uptime_get() + HOLD_MS;
 		int64_t t_win = k_uptime_get();
-		float p_win = st.position;
+		int32_t p_win = mv_to(st.position, 1000);
 
-		(void)motor_set_speed(motor, 0.0f);
+		(void)motor_set_speed(motor, mv_from(0, 1));
 		while (still < STILL_WINS && k_uptime_get() < t_end) {
 			k_msleep(1);
 			(void)motor_get_status(motor, &st);
@@ -477,15 +561,16 @@ static void stop_still(void)
 				continue;
 			}
 			/*
-			 * Mean speed over the window, rad/s mechanical (no position
+			 * Mean speed over the window, mrad/s mechanical (no position
 			 * loop: the estimate).
 			 */
-			float w = st.position_loop
-					  ? fabsf(st.position - p_win) / ((float)span * 1e-3f)
-					  : fabsf(st.speed);
+			int32_t p = mv_to(st.position, 1000);
+			int64_t w = st.position_loop ? (int64_t)(p - p_win) * 1000 / span
+						     : mv_to(st.speed, 1000);
 
-			still = (w < STILL_RPM * (6.28318530718f / 60.0f)) ? still + 1 : 0;
-			p_win = st.position;
+			w = (w < 0) ? -w : w;
+			still = (w < STILL_MRAD_S) ? still + 1 : 0;
+			p_win = p;
 			t_win += span;
 		}
 	}
@@ -503,7 +588,7 @@ static void play_sound(enum demo_app app)
 	int64_t end = k_uptime_get() + SOUND_WAIT_MS;
 	int ret;
 
-	while ((ret = sound_play(motor, app_sound[app], CONFIG_DEMO_SOUND_MA * 1e-3f)) == -EAGAIN &&
+	while ((ret = sound_play(motor, app_sound[app], CONFIG_DEMO_SOUND_MA)) == -EAGAIN &&
 	       k_uptime_get() < end) {
 		k_msleep(50);
 	}
@@ -518,7 +603,7 @@ static void play_sound(enum demo_app app)
 
 static void start_motor(void)
 {
-	int ret = motor_start(motor, 0.0f);
+	int ret = motor_start(motor, mv_from(0, 1));
 
 	if (ret != 0) {
 		printk("motor start failed (%d)\n", ret);
@@ -541,14 +626,15 @@ static void find_d_axis(void)
  * The detector on a scripted housing (1 ms steps, 24 V): a double tap is
  * one event, one tap or a long grab none. The full set is tests/touch.
  */
-static int touch_run(struct touch *t, float drop, int ms)
+static int touch_run(struct touch *t, int32_t drop_permille, int ms)
 {
+	int32_t r = (int32_t)((int64_t)TOUCH_SIM_R * (1000 - drop_permille) / 1000);
 	int hits = 0;
 
 	for (int k = 0; k < ms; k++) {
-		float v = touch_vout(t, TOUCH_SIM_R * (1.0f - drop), 24.0f);
+		int32_t v = touch_vout(t, r, 24000);
 
-		hits += touch_step(t, v, 24.0f, 0.0f, true, 0.001f) ? 1 : 0;
+		hits += touch_step(t, v, 24000, 0, true, 1000U) ? 1 : 0;
 	}
 	return hits;
 }
@@ -556,13 +642,13 @@ static int touch_run(struct touch *t, float drop, int ms)
 static void touch_self_check(void)
 {
 	struct touch t = tc;
-	int dbl = touch_run(&t, 0.0f, 1000);
+	int dbl = touch_run(&t, 0, 1000);
 
-	dbl += touch_run(&t, 0.1f, 100) + touch_run(&t, 0.0f, 150);
-	dbl += touch_run(&t, 0.1f, 100) + touch_run(&t, 0.0f, 1000);
+	dbl += touch_run(&t, 100, 100) + touch_run(&t, 0, 150);
+	dbl += touch_run(&t, 100, 100) + touch_run(&t, 0, 1000);
 
-	int one = touch_run(&t, 0.1f, 100) + touch_run(&t, 0.0f, 1000);
-	int grab = touch_run(&t, 0.2f, 3000) + touch_run(&t, 0.0f, 1000);
+	int one = touch_run(&t, 100, 100) + touch_run(&t, 0, 1000);
+	int grab = touch_run(&t, 200, 3000) + touch_run(&t, 0, 1000);
 	bool ok = dbl == 1 && one == 0 && grab == 0;
 
 	printk("touch self-check: %s (double tap %d, one tap %d, grab %d)\n", ok ? "ok" : "FAILED",
@@ -588,11 +674,11 @@ int main(void)
 #endif
 
 	const struct demo_cfg cfg = {
-		.cw = IS_ENABLED(CONFIG_DEMO_CW_NEGATIVE) ? -1.0f : 1.0f,
-		.pot_range = (float)CONFIG_DEMO_POT_RANGE_DEG * (6.28318530718f / 360.0f),
-		.inertia = FIT1036_J,
+		.cw = IS_ENABLED(CONFIG_DEMO_CW_NEGATIVE) ? -1 : 1,
+		.pot_range = CONFIG_DEMO_POT_RANGE_DEG * MRAD_PER_DEG_M3 / 1000,
+		.inertia = FIT1036_INERTIA_NANO_KG_M2,
 		.fric_rpm = fric_rpm,
-		.fric_nm = fric_nm,
+		.fric_unm = fric_unm,
 		.fric_n = ARRAY_SIZE(fric_rpm),
 	};
 	enum demo_app app = DEMO_SPEED;
@@ -605,8 +691,7 @@ int main(void)
 	int64_t t_prev = k_uptime_ticks();
 
 	demo_init(&d, &cfg);
-	touch_init(&tc, (float)DT_PROP(PS_NODE, pwm_frequency_hz), TOUCH_RL_OHM, TOUCH_CM_F,
-		   TOUCH_VD_V);
+	touch_init(&tc, DT_PROP(PS_NODE, pwm_frequency_hz), TOUCH_RL_OHM, TOUCH_CM_PF, TOUCH_VD_UV);
 #if defined(CONFIG_PMSM_POWER_STAGE_SIM)
 	touch_self_check();
 #endif
@@ -621,13 +706,13 @@ int main(void)
 
 		int64_t ticks = k_uptime_ticks();
 		int64_t now = k_ticks_to_ms_floor64(ticks);
-		float dt = (float)(ticks - t_prev) / (float)CONFIG_SYS_CLOCK_TICKS_PER_SEC;
+		uint32_t dt = (uint32_t)MIN(k_ticks_to_us_floor64(ticks - t_prev), UINT32_MAX);
 		struct motor_status st;
 		atomic_val_t want = atomic_set(&req_app, -1);
 		bool next = atomic_set(&req_next, 0) != 0;
 
 		t_prev = ticks;
-		pot += fminf(dt / POT_TAU_S, 1.0f) * (pot_read() - pot);
+		pot += (int32_t)((int64_t)(pot_read() - pot) * MIN(dt, POT_TAU_US) / POT_TAU_US);
 		(void)motor_get_status(motor, &st);
 
 		if (button_pressed(now)) {
@@ -639,18 +724,23 @@ int main(void)
 		 */
 		uint32_t c0 = k_cycle_get_32();
 		bool gate = st.state != FOC_STATE_STOP && st.state != FOC_STATE_FAULT;
-		float tr = touch_read(st.vbus);
+		int32_t vbus_mv = mv_to(st.vbus, 1000);
+		int32_t tr = touch_read(vbus_mv);
 		uint32_t c1 = k_cycle_get_32();
+		/* A failed read: as a bus too low to evaluate (nothing changes). */
+		int32_t vb_eval = (tr >= 0) ? vbus_mv : 0;
+		int32_t tv = touch_uv(MAX(tr, 0));
 
-		/* |i_q| over about 10 ms: above TOUCH_I_MAX_A a hand forces the rotor. */
-		touch_iq += fminf(dt / 0.01f, 1.0f) * (st.i.q - touch_iq);
+		/* |i_q| over about 10 ms: above TOUCH_I_MAX_UA a hand forces the rotor. */
+		touch_iq += (int32_t)((int64_t)(mv_to(st.i.q, 1000000) - touch_iq) *
+				      MIN(dt, TOUCH_IQ_US) / TOUCH_IQ_US);
 
 		if (atomic_get(&touch_cost_left) > 0) {
 			struct touch cp = tc;
 			unsigned int key = irq_lock();
 			uint32_t b0 = k_cycle_get_32();
 
-			(void)touch_step(&cp, tr * TOUCH_VREF_V, st.vbus, touch_iq, true, dt);
+			(void)touch_step(&cp, tv, vb_eval, touch_iq, true, dt);
 			uint32_t b = k_cycle_get_32() - b0;
 
 			irq_unlock(key);
@@ -658,7 +748,7 @@ int main(void)
 			atomic_dec(&touch_cost_left);
 		}
 
-		bool tap = touch_step(&tc, tr * TOUCH_VREF_V, st.vbus, touch_iq, gate, dt);
+		bool tap = touch_step(&tc, tv, vb_eval, touch_iq, gate, dt);
 
 		if (atomic_cas(&touch_cyc_reset, 1, 0)) {
 			touch_read_cyc = (struct cyc_stat){.min = UINT32_MAX};
@@ -667,9 +757,7 @@ int main(void)
 		cyc_note(&touch_read_cyc, c1 - c0);
 		cyc_note(&touch_step_cyc, k_cycle_get_32() - c1);
 		log_step((uint32_t)now, &st, app, tap);
-		tlog_step((uint32_t)now, &st, app,
-			  (uint16_t)CLAMP(lrintf(tr * ADC_COUNTS), 0, (long)ADC_COUNTS - 1), gate,
-			  tap);
+		tlog_step((uint32_t)now, &st, app, (uint16_t)MAX(tr, 0), gate, tap);
 		if (tap) {
 			atomic_inc(&touch_events);
 			/* While a log records, a double tap is only marked there. */
@@ -728,15 +816,16 @@ int main(void)
 		}
 
 		if (!aligned) {
-			float corr = 0.0f;
-			int k = motor_align_detent(motor, ALIGN_DEG * (6.28318530718f / 360.0f),
-						   ALIGN_RPM * (6.28318530718f / 60.0f), &corr);
+			motor_value corr = mv_from(0, 1);
+			int k = motor_align_detent(
+				motor, mv_from(ALIGN_DEG * MRAD_PER_DEG_M3 / 1000, 1000),
+				mv_from(ALIGN_RPM * MRAD_S_PER_RPM_M3 / 1000, 1000), &corr);
 
 			/* Only once: without the property, or on failure, the demos run without. */
 			aligned = true;
 			if (k >= 0) {
 				printk("per-turn detent placed (k %d, correlation %d %%)\n", k,
-				       (int)(100.0f * corr));
+				       (int)mv_to(corr, 100));
 			} else if (k != -ENODATA) {
 				printk("per-turn detent not placed (%d)\n", k);
 			}
@@ -746,21 +835,21 @@ int main(void)
 
 		const struct demo_in in = {
 			.pot = pot,
-			.pos = st.position,
-			.speed = st.speed,
-			.speed_fast = st.position_speed,
-			.speed_obs = (atomic_get(&obs_hz) > 0) ? st.observer_speed : NAN,
+			.pos = mv_to(st.position, 1000),
+			.speed = mv_to(st.speed, 1000),
+			.speed_fast = mv_to(st.position_speed, 1000),
+			.speed_obs = mv_to(st.observer_speed, 1000),
+			.has_obs = atomic_get(&obs_hz) > 0,
 			.dt = dt,
 		};
-		struct demo_cmd c =
-			entered ? demo_step(&d, &in) : demo_enter(&d, app, pot, st.position);
+		struct demo_cmd c = entered ? demo_step(&d, &in) : demo_enter(&d, app, pot, in.pos);
 
 		entered = true;
 		if (c.kind == DEMO_CMD_TORQUE &&
 		    (int32_t)((uint32_t)k_uptime_get() - (uint32_t)atomic_get(&kick_end)) < 0) {
 			struct demo_cmd ck = c;
 
-			ck.value += (float)atomic_get(&kick_unm) * 1e-6f;
+			ck.value += (int32_t)atomic_get(&kick_unm);
 			send(&ck);
 		} else {
 			send(&c);
@@ -835,7 +924,7 @@ static int cmd_obs(const struct shell *sh, size_t argc, char **argv)
 	int ret = parse(sh, argv[1], 0, 200, &hz);
 
 	if (ret == 0) {
-		ret = motor_set_observer(motor, (float)hz);
+		ret = motor_set_observer(motor, mv_from((int32_t)hz, 1));
 	}
 	if (ret == 0) {
 		atomic_set(&obs_hz, (atomic_val_t)hz);
@@ -848,13 +937,13 @@ static int cmd_damp(const struct shell *sh, size_t argc, char **argv)
 	long pct;
 
 	if (argc < 2) {
-		shell_print(sh, "knob damping %d %%", (int)(demo_knob_damp * 100.0f + 0.5f));
+		shell_print(sh, "knob damping %d %%", (int)demo_knob_damp_pct);
 		return 0;
 	}
 	int ret = parse(sh, argv[1], 0, 300, &pct);
 
 	if (ret == 0) {
-		demo_knob_damp = (float)pct * 0.01f;
+		demo_knob_damp_pct = (int32_t)pct;
 	}
 	return ret;
 }
@@ -865,7 +954,7 @@ static int cmd_pot(const struct shell *sh, size_t argc, char **argv)
 	int ret;
 
 	if (argc < 2) {
-		shell_print(sh, "pot %d permille%s", (int)(pot_read() * 1000.0f + 0.5f),
+		shell_print(sh, "pot %d permille%s", (int)((pot_read() + 500) / 1000),
 			    atomic_get(&pot_override) >= 0 ? " (set from the shell)" : "");
 		return 0;
 	}
@@ -885,30 +974,45 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 	static const char *const kinds[] = {"none", "speed (rad/s)", "position (rad)",
 					    "torque (mNm)"};
 	struct demo_cmd c = last_cmd;
-	float v = c.value * ((c.kind == DEMO_CMD_TORQUE) ? 1e3f : 1.0f);
+	/* mrad/s, mrad or uNm: in thousandths of rad/s, rad or mNm alike. */
+	int32_t v = c.value;
 
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
 	shell_print(sh, "app %d: %s, pot %d permille", d.app + 1, demo_name(d.app),
-		    (int)(pot * 1000.0f + 0.5f));
-	shell_print(sh, "last command %s %d.%03d", kinds[c.kind], (int)v,
-		    (int)(fabsf(v - (float)(int)v) * 1000.0f));
+		    (int)((pot + 500) / 1000));
+	shell_print(sh, "last command %s %s%d.%03d", kinds[c.kind], (v < 0) ? "-" : "",
+		    (int)(abs32(v) / 1000), (int)(abs32(v) % 1000));
 	if (d.app == DEMO_FREE) {
+		/* urad/s per rpm: 104720. */
 		shell_print(sh, "speed %d rpm, %s %d rpm, residual friction %d uNm, J dw/dt %d uNm",
-			    (int)(d.w * 9.549f), d.hold ? "holding" : "free, last held",
-			    (int)(d.w_set * 9.549f), (int)(d.t_hat * 1e6f), (int)(d.t_un * 1e6f));
+			    (int)(d.w / 104720), d.hold ? "holding" : "free, last held",
+			    (int)(d.w_set / 104720), (int)(d.t_hat / 1000), (int)d.t_un);
 	} else if (d.app == DEMO_KNOB) {
 		struct motor_status st;
 
 		(void)motor_get_status(motor, &st);
 
-		float off = d.cfg.cw * (st.position - d.base) * (360.0f / 6.28318531f) -
-			    (float)d.detent * DEMO_DETENT_DEG;
+		/* mrad to 0.1 deg: x 0.5729578. */
+		int32_t off = (int32_t)((int64_t)d.cfg.cw * (mv_to(st.position, 1000) - d.base) *
+						5729578 / 10000000 -
+					(int64_t)d.detent * (DEMO_DETENT_MDEG / 100));
 
-		shell_print(sh, "detent %d, %d.%d deg off it", d.detent, (int)off,
-			    (int)(fabsf(off - (float)(int)off) * 10.0f));
+		shell_print(sh, "detent %d, %s%d.%d deg off it", d.detent, (off < 0) ? "-" : "",
+			    (int)(abs32(off) / 10U), (int)(abs32(off) % 10U));
 	}
 	return 0;
+}
+
+/* \p v with \p places decimals (v in units of 10^-places), into \p b (16 bytes). */
+static const char *dec(char *b, int32_t v, int places)
+{
+	static const int32_t p10[] = {1, 10, 100, 1000};
+	int64_t a = (v < 0) ? -(int64_t)v : v;
+
+	snprintk(b, 16, "%s%u.%0*u", (v < 0) ? "-" : "", (unsigned int)(a / p10[places]), places,
+		 (unsigned int)(a % p10[places]));
+	return b;
 }
 
 /*
@@ -942,11 +1046,13 @@ static int cmd_log(const struct shell *sh, size_t argc, char **argv)
 		for (; tail < h; tail++) {
 			const struct log_rec *r = &log_ring[tail % LOG_N];
 
-			shell_print(sh, "k,%u,%u,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.3f,%.3f,%u", r->t,
-				    r->app + 1U, (double)r->iq_min * 0.1, (double)r->iq * 0.1,
-				    (double)r->iq_max * 0.1, (double)r->w_min * 0.01,
-				    (double)r->w * 0.01, (double)r->w_max * 0.01,
-				    (double)r->tq * 1e-3, (double)r->pos * 1e-3, r->tap);
+			char f[8][16];
+
+			shell_print(sh, "k,%u,%u,%s,%s,%s,%s,%s,%s,%s,%s,%u", r->t, r->app + 1U,
+				    dec(f[0], r->iq_min, 1), dec(f[1], r->iq, 1),
+				    dec(f[2], r->iq_max, 1), dec(f[3], r->w_min, 2),
+				    dec(f[4], r->w, 2), dec(f[5], r->w_max, 2), dec(f[6], r->tq, 3),
+				    dec(f[7], r->pos, 3), r->tap);
 		}
 		k_msleep(20);
 	}
@@ -1044,8 +1150,8 @@ static int cmd_touch(const struct shell *sh, size_t argc, char **argv)
 		return -EINVAL;
 	}
 	shell_print(sh, "touch %s: ratio %d, reference %d (1e-4), %s, %d double taps",
-		    HAS_TOUCH_ADC ? "front end" : "simulated", (int)lrintf(tc.r * 1e4f),
-		    (int)lrintf(tc.base * 1e4f), tc.touched ? "touched" : "released",
+		    HAS_TOUCH_ADC ? "front end" : "simulated", (int)ratio_e4(tc.r),
+		    (int)ratio_e4(tc.base), tc.touched ? "touched" : "released",
 		    (int)atomic_get(&touch_events));
 	/* Wall time since the last call; the PWM interrupt runs in between: min = uninterrupted. */
 	static const char *const what[] = {"read", "detector"};
@@ -1058,7 +1164,7 @@ static int cmd_touch(const struct shell *sh, size_t argc, char **argv)
 			    (unsigned int)k_cyc_to_ns_floor64(cs[k]->max));
 	}
 	atomic_set(&touch_cyc_reset, 1);
-	shell_print(sh, "loop step %u us", (unsigned int)lrintf(tc.dt * 1e6f));
+	shell_print(sh, "loop step %u us", (unsigned int)((tc.dt + 500U) / 1000U));
 	return 0;
 }
 
@@ -1086,11 +1192,6 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 SHELL_CMD_REGISTER(demo, &demo_cmds, "Motor demos", NULL);
 
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
-static unsigned int ns(float s)
-{
-	return (unsigned int)(s * 1e9f + 0.5f);
-}
-
 /* \p part_ns in percent of \p whole_ns, rounded. */
 static unsigned int pct(unsigned int part_ns, uint32_t whole_ns)
 {
@@ -1114,11 +1215,11 @@ static int cmd_ps_timing(const struct shell *sh, size_t argc, char **argv)
 	}
 	shell_print(sh,
 		    "%u interrupts since the last call, times in ns after the counter peak:", t.n);
-	shell_print(sh, "  entry   %u..%u", ns(t.entry_min), ns(t.entry_max));
-	shell_print(sh, "  run     mean %u, max %u (%u %% of the period)", ns(t.run_mean),
-		    ns(t.run_max), pct(ns(t.run_max), info->ts_ns));
-	shell_print(sh, "  end     max %u (%u %% of the period)", ns(t.end_max),
-		    pct(ns(t.end_max), info->ts_ns));
+	shell_print(sh, "  entry   %u..%u", t.entry_min_ns, t.entry_max_ns);
+	shell_print(sh, "  run     mean %u, max %u (%u %% of the period)", t.run_mean_ns,
+		    t.run_max_ns, pct(t.run_max_ns, info->ts_ns));
+	shell_print(sh, "  end     max %u (%u %% of the period)", t.end_max_ns,
+		    pct(t.end_max_ns, info->ts_ns));
 	shell_print(sh, "  late    %u (ended after the next peak; must be 0)", t.late);
 	if (t.late != 0U) {
 		shell_warn(sh, "ADC interrupt overran the period %u times", t.late);

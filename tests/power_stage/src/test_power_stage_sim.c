@@ -179,9 +179,11 @@ ZTEST(power_stage_sim, test_duty_clamp)
 	const struct {
 		uint16_t in, out;
 	} v[] = {
-		{0U, lo},     {65535U, hi},     {lo, lo},
-		{hi, hi},     {lo - 1U, lo},    {hi + 1U, hi},
-		{lo + 1U, lo + 1U}, {POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF}, {19661U, 19661U},
+		{0U, lo},           {65535U, hi},
+		{lo, lo},           {hi, hi},
+		{lo - 1U, lo},      {hi + 1U, hi},
+		{lo + 1U, lo + 1U}, {POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF},
+		{19661U, 19661U},
 	};
 
 	zassert_ok(power_stage_enable(ps_manual));

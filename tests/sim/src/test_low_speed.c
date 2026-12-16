@@ -15,7 +15,6 @@
 
 #include "drive.h"
 #include "hfi_cfg.h"
-#include "sim.h"
 
 #define DEG    HFI_DEG
 #define RPM    (2.0 * PLANT_PI / 60.0)
@@ -32,8 +31,8 @@
 static void init(struct drive *d)
 {
 	struct plant_params prm = hfi_detent();
-	struct foc_cycle_cfg cc = hfi_cycle_cfg();
-	struct foc_seq_cfg sc = hfi_seq_cfg();
+	drive_cc_t cc = hfi_cycle_cfg();
+	drive_sc_t sc = hfi_seq_cfg();
 
 	sc.i_max = 0.8f;
 	drive_init(d, &prm, &cc, &sc);
@@ -41,7 +40,7 @@ static void init(struct drive *d)
 	d->p.theta_e = 0.4;
 	d->p.t_fric = FIT1036_FRICTION;
 	d->p.fric_w_eps = FRIC_W;
-	foc_seq_start(&d->s, 0.0f);
+	drive_start(d, 0.0f);
 	zassert_true(drive_until(d, FOC_STATE_RUN, 0.5f) > 0.0);
 	drive_run(d, 0.1f);
 }
@@ -122,7 +121,7 @@ static void run_at(struct drive *d, double rpm, float t, double *sd_rel, double 
 	double sum = 0.0, sum2 = 0.0, lag_min = 1e9, lag_max = -1e9;
 	unsigned int n_stuck = 0U;
 
-	foc_seq_set_speed(&d->s, (float)w);
+	drive_set_speed(d, (float)w);
 	drive_run(d, 0.5f);
 
 	double th0 = d->p.theta_m;

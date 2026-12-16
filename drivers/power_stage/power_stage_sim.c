@@ -53,7 +53,7 @@ struct ps_sim_data {
 	void *user;
 	struct plant_abc duty;    /* Latest set_duty() as 0..1, applied by plant_step(). */
 	struct plant_abc off_inj; /* Injected sense offset, A. */
-	int32_t off_cal[3];     /* Calibrated offset, counts, removed from samples. */
+	int32_t off_cal[3];       /* Calibrated offset, counts, removed from samples. */
 	atomic_t flags;
 	uint64_t rng; /* xorshift64 state of the sense noise. */
 	uint64_t cycles;
@@ -399,8 +399,8 @@ static DEVICE_API(power_stage, ps_sim_api) = {
 				.dead_time_ns = DT_INST_PROP(n, dead_time_ns),                     \
 				.current_lsb_ua = DT_INST_PROP(n, current_lsb_microamps),          \
 				.vbus_lsb_uv = DT_INST_PROP(n, vbus_lsb_microvolts),               \
-				.max_duty =                                                        \
-					POWER_STAGE_Q16_PERMILLE(DT_INST_PROP(n, max_duty_permille)), \
+				.max_duty = POWER_STAGE_Q16_PERMILLE(                              \
+					DT_INST_PROP(n, max_duty_permille)),                       \
 				.duty_delay = DT_INST_PROP(n, duty_delay),                         \
 			},                                                                         \
 		.lsb = DT_INST_PROP(n, current_lsb_microamps) * 1e-6f,                             \

@@ -8,6 +8,19 @@
 
 #include "drive.h"
 
+const struct plant_params sim_motor = {
+	.rs = FIT1036_RS,
+	.ls = FIT1036_LS,
+	.psi = FIT1036_PSI,
+	.pole_pairs = FIT1036_PP,
+	.j = FIT1036_J,
+	.b = 1e-6f,
+	.vbus = 24.0f,
+	.ts = 50e-6f,
+	.duty_delay = 1U,
+	.substeps = 8U,
+};
+
 const drive_cc_t drive_cycle_cfg = {
 	.ts = 50e-6f,
 	.rs = FIT1036_RS,

@@ -14,20 +14,19 @@
 
 #include "drive.h"
 #include "hfi_cfg.h"
-#include "sim.h"
 
 #define DEG HFI_DEG
 
 /* Salient plant with sense noise, rotor at th0 (el), command RUN with i_ref. */
 static void start(struct drive *d, const struct plant_params *prm, double th0, float id, float iq)
 {
-	struct foc_cycle_cfg cc = hfi_cycle_cfg();
+	drive_cc_t cc = hfi_cycle_cfg();
 
 	drive_init(d, prm, &cc, &drive_seq_cfg);
 	d->manual = true;
 	d->i_noise = 2e-3f;
 	d->p.theta_e = th0;
-	d->cmd = (struct foc_cmd){.state = FOC_STATE_RUN, .i_ref = {.d = id, .q = iq}};
+	d->cmd = (drive_cmd_t){.state = FOC_STATE_RUN, .i_ref = {.d = id, .q = iq}};
 }
 
 static double max_err(struct drive *d, float t)
@@ -99,7 +98,7 @@ ZTEST(sim_hfi, test_angle_under_load_corrected)
 {
 	struct plant_params prm = hfi_salient();
 	const float iq[] = {0.4f, 0.8f, -0.8f};
-	struct foc_cycle_cfg cc = hfi_cycle_cfg();
+	drive_cc_t cc = hfi_cycle_cfg();
 
 	cc.hfi_k_cross = 9.25f * (float)DEG;
 	prm.j = 1.0f;
@@ -110,7 +109,7 @@ ZTEST(sim_hfi, test_angle_under_load_corrected)
 		d.manual = true;
 		d.i_noise = 2e-3f;
 		d.p.theta_e = 0.4;
-		d.cmd = (struct foc_cmd){.state = FOC_STATE_RUN};
+		d.cmd = (drive_cmd_t){.state = FOC_STATE_RUN};
 		drive_run(&d, 0.05f);
 		d.cmd.i_ref.q = iq[k];
 		drive_run(&d, 0.1f);
@@ -131,10 +130,10 @@ ZTEST(sim_hfi, test_angle_map_shifts_lock)
 {
 	struct plant_params prm = hfi_salient();
 	const double th0[] = {0.4, -1.0, 1.3};
-	struct foc_cycle_cfg cc = hfi_cycle_cfg();
+	drive_cc_t cc = hfi_cycle_cfg();
 
 	cc.hfi_offset = 2.0f * (float)DEG;
-	cc.hfi_map[0] = (struct foc_harm){.n = 2U, .a = 0.1f, .b = -0.05f};
+	cc.hfi_map[0] = (drive_harm_t){.n = 2U, .a = 0.1f, .b = -0.05f};
 	prm.j = 1.0f;
 	for (size_t k = 0; k < ARRAY_SIZE(th0); k++) {
 		struct drive d;
@@ -143,7 +142,7 @@ ZTEST(sim_hfi, test_angle_map_shifts_lock)
 		d.manual = true;
 		d.i_noise = 2e-3f;
 		d.p.theta_e = th0[k];
-		d.cmd = (struct foc_cmd){.state = FOC_STATE_RUN};
+		d.cmd = (drive_cmd_t){.state = FOC_STATE_RUN};
 		drive_run(&d, 0.1f);
 
 		double e = drive_angle_err(&d);
@@ -217,12 +216,12 @@ ZTEST(sim_hfi, test_torque_through_blend_and_zero)
 ZTEST(sim_hfi, test_v1_start_with_hfi_configured)
 {
 	struct plant_params prm = hfi_salient();
-	struct foc_cycle_cfg cc = hfi_cycle_cfg();
+	drive_cc_t cc = hfi_cycle_cfg();
 	struct drive d;
 
 	drive_init(&d, &prm, &cc, &drive_seq_cfg);
 	d.p.t_fric = 0.002;
-	foc_seq_start(&d.s, 60.0f);
+	drive_start(&d, 60.0f);
 	zassert_true(drive_until(&d, FOC_STATE_RUN, 1.0f) > 0.0);
 	drive_run(&d, 0.5f);
 	zassert_within(d.p.wm, 60.0, 3.0, "wm %f", d.p.wm);

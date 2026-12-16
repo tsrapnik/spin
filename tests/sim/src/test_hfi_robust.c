@@ -15,7 +15,6 @@
 
 #include "drive.h"
 #include "hfi_cfg.h"
-#include "sim.h"
 
 #define DEG HFI_DEG
 
@@ -41,8 +40,8 @@ static struct plant_params plant_of(const struct variant *v)
 
 static void init(struct drive *d, const struct plant_params *prm, double th0)
 {
-	struct foc_cycle_cfg cc = hfi_cycle_cfg();
-	struct foc_seq_cfg sc = hfi_seq_cfg();
+	drive_cc_t cc = hfi_cycle_cfg();
+	drive_sc_t sc = hfi_seq_cfg();
 
 	drive_init(d, prm, &cc, &sc);
 	d->i_noise = 2e-3f;
@@ -65,7 +64,7 @@ static void run_variant(const struct variant *v)
 		struct drive d;
 
 		init(&d, &prm, th0);
-		foc_seq_start(&d.s, 0.0f);
+		drive_start(&d, 0.0f);
 		zassert_true(drive_until(&d, FOC_STATE_RUN, 0.5f) > 0.0,
 			     "%s th0 %.0f: no RUN (state %d, faults 0x%x, ratio %f)", v->name,
 			     th0 / DEG, d.s.state, d.s.faults, (double)d.s.pol_ratio);
@@ -95,12 +94,12 @@ static void run_variant(const struct variant *v)
 	double err_run = 0.0, w_err = 0.0;
 
 	init(&d, &prm, 0.4);
-	foc_seq_start(&d.s, 0.0f);
+	drive_start(&d, 0.0f);
 	zassert_true(drive_until(&d, FOC_STATE_RUN, 0.5f) > 0.0);
 	for (size_t k = 0; k < ARRAY_SIZE(targets); k++) {
 		double w_sum = 0.0;
 
-		foc_seq_set_speed(&d.s, targets[k]);
+		drive_set_speed(&d, targets[k]);
 		for (int n = 0; n < 10000; n++) {
 			drive_cycle(&d);
 			err_run = fmax(err_run, fabs(drive_angle_err(&d)));
