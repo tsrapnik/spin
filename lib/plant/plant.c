@@ -7,7 +7,7 @@
 #include <pmsm/plant.h>
 
 #define SQRT3_D   1.73205080756887729353
-#define ZERO_DUTY ((struct foc_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f})
+#define ZERO_DUTY ((struct plant_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f})
 
 /*
  * Time derivative of the state vector x = (md, mq, wm, theta_e), md and mq
@@ -214,7 +214,7 @@ static struct plant_dx deriv(const struct plant *p, double md, double mq, double
 	};
 }
 
-void plant_step(struct plant *p, struct foc_abc duty)
+void plant_step(struct plant *p, struct plant_abc duty)
 {
 	unsigned int n = p->duty_delay;
 
@@ -232,7 +232,7 @@ void plant_step(struct plant *p, struct foc_abc duty)
 	double vbeta = (db - dc) / SQRT3_D * p->vbus;
 	double h = p->ts / (double)p->substeps;
 
-	p->va = (struct foc_ab){.alpha = (float)valpha, .beta = (float)vbeta};
+	p->va = (struct plant_ab){.alpha = (float)valpha, .beta = (float)vbeta};
 
 	/* Integrate the fluxes; the currents (the public state) follow from them. */
 	double x0, x1;
@@ -271,7 +271,7 @@ void plant_coast(struct plant *p)
 
 	p->id = 0.0;
 	p->iq = 0.0;
-	p->va = (struct foc_ab){0};
+	p->va = (struct plant_ab){0};
 	p->applied = ZERO_DUTY;
 	for (unsigned int i = 0; i <= PLANT_DUTY_DELAY_MAX; i++) {
 		p->hist[i] = ZERO_DUTY;

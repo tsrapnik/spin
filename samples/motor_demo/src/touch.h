@@ -8,87 +8,100 @@
  * swing into a DC voltage v_out on an ADC input. The detector inverts the
  * front end to the divider ratio r = housing swing / V_bus, looks for short
  * dips of its 20 ms mean below the level just before, and reports two of
- * them in a row. Plain C, no Zephyr includes.
+ * them in a row. Plain C, no Zephyr includes; integers only (both builds:
+ * the fixed-point build links no float).
+ *
+ * Units: voltages in uV or mV, currents in uA, times in us, the ratio and
+ * the pump gain in Q24 (TOUCH_ONE = 1), fractions of the reference in ppm.
  */
 
 #ifndef MOTOR_DEMO_TOUCH_H_
 #define MOTOR_DEMO_TOUCH_H_
 
 #include <stdbool.h>
+#include <stdint.h>
 
-/** Front end: load resistor (ohm), tap capacitor (F), both diode drops (V). */
-#define TOUCH_RL_OHM 47.0e3f
-#define TOUCH_CM_F   47.0e-12f
-#define TOUCH_VD_V   0.5f
+/** \brief A ratio of 1 (Q24). */
+#define TOUCH_ONE (1 << 24)
 
-/** Length of the moving mean, s: one 50 Hz period. */
-#define TOUCH_WIN_S         0.02f
+/** Front end: load resistor (ohm), tap capacitor (pF), both diode drops (uV). */
+#define TOUCH_RL_OHM 47000U
+#define TOUCH_CM_PF  47U
+#define TOUCH_VD_UV  500000
+
+/** Length of the moving mean, us: one 50 Hz period. */
+#define TOUCH_WIN_US         20000U
 /** Most samples in it: steps down to 0.5 ms; with longer steps the mean covers fewer. */
-#define TOUCH_WIN_MAX       40
-/** After the bridge starts switching the pump settles for this long, s. */
-#define TOUCH_SETTLE_S      0.1f
+#define TOUCH_WIN_MAX        40
+/** After the bridge starts switching the pump settles for this long, us. */
+#define TOUCH_SETTLE_US      100000U
 /**
  * Touched below the reference by this fraction of it, released again above
- * this one (bench with R_m fitted, docs/LOG.md v4: light taps are 1.7-5 %
- * deep; hands off nothing is flagged down to 0.75 %, the level varies by
- * 0.3 %).
+ * this one, ppm (bench with R_m fitted, docs/LOG.md v4: light taps are
+ * 1.7-5 % deep; hands off nothing is flagged down to 0.75 %, the level
+ * varies by 0.3 %).
  */
-#define TOUCH_ON_FRAC       0.0125f
-#define TOUCH_OFF_FRAC      0.006f
-/** ... or once this fraction of the dip is recovered (the level may have moved). */
-#define TOUCH_REC_FRAC      0.6f
-/** The reference follows the mean with this time constant while not touched, s. */
-#define TOUCH_REF_S         0.15f
-/** A tap is a touch of this length, s (bench: 38-116 ms). */
-#define TOUCH_TAP_MIN_S     0.02f
-#define TOUCH_TAP_MAX_S     0.18f
-/** A touch longer than this is the new reference level, s. */
-#define TOUCH_LONG_S        (TOUCH_TAP_MAX_S + 0.05f)
+#define TOUCH_ON_PPM         12500
+#define TOUCH_OFF_PPM        6000
+/** ... or once this fraction of the dip is recovered (the level may have moved), ppm. */
+#define TOUCH_REC_PPM        600000
+/** The reference follows the mean with this time constant while not touched, us. */
+#define TOUCH_REF_US         150000U
+/** A tap is a touch of this length, us (bench: 38-116 ms). */
+#define TOUCH_TAP_MIN_US     20000U
+#define TOUCH_TAP_MAX_US     180000U
+/** A touch longer than this is the new reference level, us. */
+#define TOUCH_LONG_US        (TOUCH_TAP_MAX_US + 50000U)
 /**
- * The second tap starts at most this long after the first one ended, s (bench:
- * 43-165 ms; a hand spinning the rotor touches every 195 ms or slower).
+ * The second tap starts at most this long after the first one ended, us
+ * (bench: 43-165 ms; a hand spinning the rotor touches every 195 ms or
+ * slower).
  */
-#define TOUCH_GAP_MAX_S     0.19f
-/** The first tap starts after at least this long without a touch, s ... */
-#define TOUCH_QUIET_S       0.5f
-/** ... or this long after a double tap (bench: double taps in a row, 0.43 s apart). */
-#define TOUCH_QUIET_EVENT_S 0.3f
+#define TOUCH_GAP_MAX_US     190000U
+/** The first tap starts after at least this long without a touch, us ... */
+#define TOUCH_QUIET_US       500000U
+/** ... or this long after a double tap (bench: double taps in a row, 0.43 s apart), us. */
+#define TOUCH_QUIET_EVENT_US 300000U
 /**
- * Above this motor current (A) nothing is evaluated: a hand forces the
+ * Above this motor current (uA) nothing is evaluated: a hand forces the
  * rotor, and the pump output rises with the current (bench: +8 % at 0.8 A).
  */
-#define TOUCH_I_MAX_A       0.25f
-/** Bus voltage below which the reading is not evaluated, V. */
-#define TOUCH_VBUS_MIN_V    5.0f
+#define TOUCH_I_MAX_UA       250000
+/** Bus voltage below which the reading is not evaluated, mV. */
+#define TOUCH_VBUS_MIN_MV    5000
+/** Pump outputs are clamped to 0..this, uV. */
+#define TOUCH_VOUT_MAX_UV    10000000
 
 /** \brief Detector state; set up with touch_init(). */
 struct touch {
-	float k;                  /**< Pump gain R_L f_pwm C_m. */
-	float vd;                 /**< Both diode drops, V. */
-	float win[TOUCH_WIN_MAX]; /**< Last ratios. */
-	unsigned int idx;         /**< Next slot of \p win. */
-	unsigned int fill;        /**< Valid slots. */
-	float dt;                 /**< Mean step, s. */
-	float r;                  /**< Mean ratio over the last TOUCH_WIN_S. */
-	float base;               /**< Reference: the level of \p r before a touch. */
-	float min;                /**< Lowest \p r of the running touch. */
-	float t_gate;             /**< Time since the evaluation started, s. */
-	float t_touch;            /**< Length of the running touch, s. */
-	float t_gap;    /**< Time since the last touch ended, s (at most TOUCH_QUIET_S). */
+	/** (1 + k) / k for the pump gain k = R_L f_pwm C_m, Q24; 0: disabled. */
+	int64_t g;
+	int32_t vd;                 /**< Both diode drops, uV. */
+	int32_t win[TOUCH_WIN_MAX]; /**< Last ratios, Q24. */
+	unsigned int idx;           /**< Next slot of \p win. */
+	unsigned int fill;          /**< Valid slots. */
+	uint32_t dt;                /**< Mean step, ns. */
+	int32_t r;                  /**< Mean ratio over the last TOUCH_WIN_US, Q24. */
+	int32_t base;               /**< Reference: the level of \p r before a touch, Q24. */
+	int32_t min;                /**< Lowest \p r of the running touch, Q24. */
+	uint32_t t_gate;            /**< Time since the evaluation started, us. */
+	uint32_t t_touch;           /**< Length of the running touch, us. */
+	uint32_t t_gap; /**< Time since the last touch ended, us (at most TOUCH_QUIET_US). */
 	bool have_base; /**< \p base is set. */
 	bool touched;   /**< In a touch. */
-	bool quiet;     /**< The running touch started after TOUCH_QUIET_S without one. */
+	bool quiet;     /**< The running touch started after TOUCH_QUIET_US without one. */
 	bool first;     /**< One tap seen, waiting for the second. */
 };
 
 /**
- * \brief Set up the detector for a PWM frequency of \p f_pwm Hz.
+ * \brief Set up the detector for a PWM frequency of \p f_pwm_hz.
  *
- * \p rl ohm, \p cm F and \p vd V describe the front end (TOUCH_RL_OHM,
- * TOUCH_CM_F, TOUCH_VD_V). Non-finite or non-positive values give a
- * detector that never reports.
+ * \p rl_ohm, \p cm_pf and \p vd_uv describe the front end (TOUCH_RL_OHM,
+ * TOUCH_CM_PF, TOUCH_VD_UV). A pump gain k = R_L f_pwm C_m below 0.001,
+ * or a negative \p vd_uv, gives a detector that never reports.
  */
-void touch_init(struct touch *t, float f_pwm, float rl, float cm, float vd);
+void touch_init(struct touch *t, uint32_t f_pwm_hz, uint32_t rl_ohm, uint32_t cm_pf,
+		int32_t vd_uv);
 
 /** \brief Forget the reference and the taps (keeps the front-end values). */
 void touch_reset(struct touch *t);
@@ -101,31 +114,35 @@ void touch_reset(struct touch *t);
 void touch_pause(struct touch *t);
 
 /**
- * \brief Divider ratio (housing swing / V_bus) from the pump output \p vout V
- *        at the bus voltage \p vbus V.
+ * \brief Divider ratio (housing swing / V_bus, Q24) from the pump output
+ *        \p vout_uv at the bus voltage \p vbus_mv.
+ *
+ * \return The ratio, at most INT32_MAX; -1 if it cannot be evaluated (bus
+ *         below TOUCH_VBUS_MIN_MV, or a disabled detector).
  */
-float touch_ratio(const struct touch *t, float vout, float vbus);
+int32_t touch_ratio(const struct touch *t, int32_t vout_uv, int32_t vbus_mv);
 
-/** \brief Inverse of touch_ratio(): the pump output for the ratio \p r, V. */
-float touch_vout(const struct touch *t, float r, float vbus);
+/** \brief Inverse of touch_ratio(): the pump output for the ratio \p r (Q24), uV. */
+int32_t touch_vout(const struct touch *t, int32_t r, int32_t vbus_mv);
 
 /**
- * \brief One step, \p dt s after the previous one (about 1 ms; the moving
+ * \brief One step, \p dt_us after the previous one (about 1 ms; the moving
  *        mean adapts to the mean step).
  *
- * \p vout is the pump output in V, \p vbus the bus voltage in V, \p i_abs
- * the magnitude of the motor current in A (smoothed over about 10 ms),
- * \p gate is true while the bridge switches. With a non-finite \p vout,
- * \p vbus, \p i_abs or \p dt nothing changes. With the gate off, or
- * \p i_abs at TOUCH_I_MAX_A or above, nothing is evaluated and the
+ * \p vout_uv is the pump output, \p vbus_mv the bus voltage, \p i_ua the
+ * motor current (smoothed over about 10 ms; its magnitude counts), \p gate
+ * is true while the bridge switches. With \p dt_us 0 or 1 s and above, or
+ * a bus below TOUCH_VBUS_MIN_MV, nothing changes. With the gate off, or
+ * |\p i_ua| at TOUCH_I_MAX_UA or above, nothing is evaluated and the
  * reference is taken anew afterwards; after a high current a first tap
- * needs TOUCH_QUIET_S without a touch again.
+ * needs TOUCH_QUIET_US without a touch again.
  *
  * \return true once, when the second tap of a double tap is released. A
- *         double tap is two taps (TOUCH_TAP_MIN_S..TOUCH_TAP_MAX_S) at most
- *         TOUCH_GAP_MAX_S apart, the first after TOUCH_QUIET_S without a touch
- *         (TOUCH_QUIET_EVENT_S after a double tap).
+ *         double tap is two taps (TOUCH_TAP_MIN_US..TOUCH_TAP_MAX_US) at most
+ *         TOUCH_GAP_MAX_US apart, the first after TOUCH_QUIET_US without a
+ *         touch (TOUCH_QUIET_EVENT_US after a double tap).
  */
-bool touch_step(struct touch *t, float vout, float vbus, float i_abs, bool gate, float dt);
+bool touch_step(struct touch *t, int32_t vout_uv, int32_t vbus_mv, int32_t i_ua, bool gate,
+		uint32_t dt_us);
 
 #endif /* MOTOR_DEMO_TOUCH_H_ */

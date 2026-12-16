@@ -22,3 +22,10 @@ tests:
     build_only: true
     platform_allow:
       - nucleo_c542rc
+  pmsm.touch.build.nofpu:
+    # The fixed-point build's target: the detector is integer, no FPU needed.
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    extra_configs:
+      - CONFIG_FPU=n

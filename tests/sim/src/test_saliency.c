@@ -80,7 +80,7 @@ static void hf_step(double th_r, double th_h, double id0, double iq0, double *pa
 			.beta = (float)(vb + sg * u * sin(th_h)),
 		};
 
-		plant_step(&p, foc_svpwm(v, VBUS, 1.0f));
+		plant_step(&p, PLANT_ABC(foc_svpwm(v, VBUS, 1.0f)));
 
 		struct foc_ab i = sample_ab(&p);
 

@@ -3,17 +3,17 @@
  *
  * Double-tap detector of samples/motor_demo (src/touch.c) on synthetic
  * traces: the divider ratio as a function of time, through the front-end
- * model, in 1 ms steps.
+ * model, in 1 ms steps. The detector is integer (both builds); the traces
+ * are made in float here and handed over in its units (uV, mV, uA, us, Q24).
  */
 
-#include <float.h>
 #include <math.h>
 #include <string.h>
 #include <zephyr/ztest.h>
 
 #include "touch.h"
 
-#define F_PWM 36000.0f
+#define F_PWM 36000U
 /* Bench (docs/LOG.md, v4): released ratio, light and firm touch. */
 #define R_REL 0.91f
 #define LIGHT 0.084f
@@ -21,7 +21,7 @@
 
 struct sim {
 	struct touch t;
-	float dt;    /* Step, s. */
+	uint32_t dt; /* Step, us. */
 	float i;     /* Motor current, A. */
 	double time; /* s */
 	float vbus;
@@ -35,11 +35,33 @@ struct sim {
 static void sim_init(struct sim *s, float vbus)
 {
 	memset(s, 0, sizeof(*s));
-	touch_init(&s->t, F_PWM, TOUCH_RL_OHM, TOUCH_CM_F, TOUCH_VD_V);
+	touch_init(&s->t, F_PWM, TOUCH_RL_OHM, TOUCH_CM_PF, TOUCH_VD_UV);
 	s->vbus = vbus;
 	s->level = R_REL;
-	s->dt = 0.001f;
+	s->dt = 1000U;
 	s->last = -1;
+}
+
+/* A ratio, a voltage and a current in the detector's units. */
+static int32_t q24(float r)
+{
+	return (int32_t)lrintf(r * (float)TOUCH_ONE);
+}
+
+static int32_t mv(float v)
+{
+	return (int32_t)lrintf(v * 1e3f);
+}
+
+static int32_t ua(float i)
+{
+	return (int32_t)lrintf(i * 1e6f);
+}
+
+/* A Q24 ratio of the detector as a double, for the comparisons. */
+static double ratio(int32_t r)
+{
+	return (double)r / (double)TOUCH_ONE;
 }
 
 /* ms milliseconds with the ratio lowered by the fraction drop; s->k counts ms. */
@@ -51,11 +73,13 @@ static void run_gate(struct sim *s, float drop, int ms, bool gate)
 		float r = s->level * (1.0f - drop) *
 			  (1.0f + s->hum * sinf(6.2831853f * 50.0f * (float)s->time));
 
-		if (touch_step(&s->t, touch_vout(&s->t, r, s->vbus), s->vbus, s->i, gate, s->dt)) {
+		int32_t vb = mv(s->vbus);
+
+		if (touch_step(&s->t, touch_vout(&s->t, q24(r), vb), vb, ua(s->i), gate, s->dt)) {
 			s->events++;
 			s->last = s->k;
 		}
-		s->time += (double)s->dt;
+		s->time += (double)s->dt * 1e-6;
 		s->k = (int)(s->time * 1000.0 + 1e-3);
 	}
 }
@@ -78,21 +102,24 @@ ZTEST(touch, test_front_end)
 {
 	struct touch t;
 
-	touch_init(&t, F_PWM, TOUCH_RL_OHM, TOUCH_CM_F, TOUCH_VD_V);
-	/* k = 47 k x 36 kHz x 47 pF. */
-	zassert_within((double)t.k, 0.079524, 1e-5);
+	touch_init(&t, F_PWM, TOUCH_RL_OHM, TOUCH_CM_PF, TOUCH_VD_UV);
+	/* k = 47 k x 36 kHz x 47 pF; the detector keeps (1 + k) / k. */
+	zassert_within((double)t.g / (double)TOUCH_ONE, (1.0 + 0.079524) / 0.079524, 2e-3);
 	/* Bench: 1.56 V at 24 V is a swing of 21.7 V. */
-	zassert_within((double)touch_ratio(&t, 1.56f, 24.0f), 0.9028, 2e-3);
-	for (float r = 0.3f; r < 1.0f; r += 0.1f) {
-		for (float v = 12.0f; v <= 30.0f; v += 6.0f) {
-			zassert_within((double)touch_ratio(&t, touch_vout(&t, r, v), v), (double)r,
-				       1e-5);
+	zassert_within(ratio(touch_ratio(&t, 1560000, 24000)), 0.9028, 2e-3);
+	for (int r = 3; r < 10; r++) {
+		for (int v = 12; v <= 30; v += 6) {
+			int32_t rq = q24((float)r * 0.1f);
+
+			zassert_within(ratio(touch_ratio(&t, touch_vout(&t, rq, v * 1000), v * 1000)),
+				       ratio(rq), 1e-5);
 		}
 	}
 	/* No bus voltage: not evaluated. */
-	zassert_true(isnan(touch_ratio(&t, 1.0f, 0.0f)));
-	zassert_true(isnan(touch_ratio(&t, 1.0f, NAN)));
-	zassert_true(isnan(touch_ratio(&t, 1.0f, INFINITY)));
+	zassert_equal(touch_ratio(&t, 1000000, 0), -1);
+	zassert_equal(touch_ratio(&t, 1000000, TOUCH_VBUS_MIN_MV - 1), -1);
+	zassert_equal(touch_ratio(&t, 1000000, INT32_MIN), -1);
+	zassert_true(touch_ratio(&t, 1000000, TOUCH_VBUS_MIN_MV) > 0);
 }
 
 ZTEST(touch, test_double_tap)
@@ -216,29 +243,30 @@ static int replay(const struct trace_rec *rec, size_t n, float *t_ev, int max)
 {
 	struct touch t;
 	int events = 0;
-	float time = 0.0f;
+	uint32_t time_us = 0U;
 
-	touch_init(&t, F_PWM, TOUCH_RL_OHM, TOUCH_CM_F, TOUCH_VD_V);
+	touch_init(&t, F_PWM, TOUCH_RL_OHM, TOUCH_CM_PF, TOUCH_VD_UV);
 	for (size_t i = 0; i < n; i++) {
-		size_t len = strlen(rec[i].raw) / 3;
+		uint32_t len = strlen(rec[i].raw) / 3;
 		/* A long gap is an application switch: the loop did not run. */
 		bool gap = rec[i].dt_ms > 100U;
-		float dt = (gap ? 25.0f : (float)rec[i].dt_ms) * 1e-3f / (float)len;
+		uint32_t dt_us = (gap ? 25000U : rec[i].dt_ms * 1000U) / len;
 
-		time += (float)rec[i].dt_ms * 1e-3f - dt * (float)len;
+		time_us += rec[i].dt_ms * 1000U - dt_us * len;
 		if (gap) {
 			touch_pause(&t);
 		}
 		for (size_t k = 0; k < len; k++) {
 			const char *h = &rec[i].raw[3 * k];
-			int raw = (hexval(h[0]) << 8) | (hexval(h[1]) << 4) | hexval(h[2]);
-			float v = (float)raw / 4096.0f * 3.3f;
+			int32_t raw = (hexval(h[0]) << 8) | (hexval(h[1]) << 4) | hexval(h[2]);
+			/* ADC counts to uV (3.3 V reference), rounded. */
+			int32_t v_uv = (int32_t)(((int64_t)raw * 3300000 + 2048) / 4096);
 
-			time += dt;
-			if (touch_step(&t, v, (float)rec[i].vbus_mv * 1e-3f,
-				       (float)rec[i].iq * 1e-4f, rec[i].gate != 0U, dt)) {
+			time_us += dt_us;
+			if (touch_step(&t, v_uv, rec[i].vbus_mv, rec[i].iq * 100, rec[i].gate != 0U,
+				       dt_us)) {
 				if (events < max) {
-					t_ev[events] = time;
+					t_ev[events] = (float)time_us * 1e-6f;
 				}
 				events++;
 			}
@@ -318,7 +346,7 @@ ZTEST(touch, test_bus_voltage)
 
 		sim_init(&s, vbus[i]);
 		run(&s, 0.0f, 1000);
-		zassert_within((double)s.t.base, (double)R_REL, 1e-3);
+		zassert_within(ratio(s.t.base), (double)R_REL, 1e-3);
 		taps(&s, 2, LIGHT, 100, 150);
 		zassert_equal(s.events, 1, "%d V", (int)vbus[i]);
 	}
@@ -363,7 +391,7 @@ ZTEST(touch, test_hum_and_drift)
 	}
 	zassert_equal(s.events, 0);
 	run(&s, 0.0f, 2000);
-	zassert_within((double)s.t.base, (double)R_REL, 2e-3);
+	zassert_within(ratio(s.t.base), (double)R_REL, 2e-3);
 	taps(&s, 2, LIGHT, 100, 150);
 	zassert_equal(s.events, 1);
 }
@@ -371,7 +399,7 @@ ZTEST(touch, test_hum_and_drift)
 ZTEST(touch, test_step_length)
 {
 	/* The loop on the bench steps every 1.2 ms: the mean still spans 20 ms. */
-	static const float dts[] = {0.0005f, 0.001f, 0.00122f, 0.002f, 0.005f};
+	static const uint32_t dts[] = {500U, 1000U, 1220U, 2000U, 5000U};
 
 	for (size_t i = 0; i < ARRAY_SIZE(dts); i++) {
 		struct sim s;
@@ -380,17 +408,17 @@ ZTEST(touch, test_step_length)
 		s.dt = dts[i];
 		s.hum = 0.03f;
 		run(&s, 0.0f, 3000);
-		zassert_false(s.t.touched, "step %d us", (int)(dts[i] * 1e6f));
+		zassert_false(s.t.touched, "step %u us", dts[i]);
 		/* The hum is averaged out: within 0.5 % of the level. */
 		for (int k = 0; k < 100; k++) {
 			run(&s, 0.0f, 1);
-			zassert_within((double)s.t.r, (double)R_REL, 0.005 * (double)R_REL,
-				       "step %d us", (int)(dts[i] * 1e6f));
+			zassert_within(ratio(s.t.r), (double)R_REL, 0.005 * (double)R_REL,
+				       "step %u us", dts[i]);
 		}
 		taps(&s, 2, LIGHT, 100, 150);
 		taps(&s, 1, FIRM, 2000, 0);
 		taps(&s, 2, FIRM, 100, 150);
-		zassert_equal(s.events, 2, "step %d us: %d", (int)(dts[i] * 1e6f), s.events);
+		zassert_equal(s.events, 2, "step %u us: %d", dts[i], s.events);
 	}
 }
 
@@ -414,7 +442,7 @@ ZTEST(touch, test_gate)
 	run(&s, 0.0f, 1000);
 	zassert_equal(s.events, 0);
 	zassert_false(s.t.touched);
-	zassert_within((double)s.t.base, (double)R_REL, 2e-3);
+	zassert_within(ratio(s.t.base), (double)R_REL, 2e-3);
 
 	/* A double tap right after the start (an application switch): counts. */
 	run_gate(&s, 1.0f, 500, false);
@@ -428,7 +456,7 @@ ZTEST(touch, test_gate)
 	run(&s, FIRM, 2000);
 	run(&s, 0.0f, 3000);
 	zassert_equal(s.events, 1);
-	zassert_within((double)s.t.base, (double)R_REL, 2e-3);
+	zassert_within(ratio(s.t.base), (double)R_REL, 2e-3);
 	taps(&s, 2, LIGHT, 100, 150);
 	zassert_equal(s.events, 2);
 }
@@ -448,7 +476,7 @@ ZTEST(touch, test_level_changes)
 	zassert_true(s.t.touched);
 	run(&s, 0.0f, 850);
 	zassert_false(s.t.touched);
-	zassert_within((double)s.t.base, (double)s.level, 1e-3);
+	zassert_within(ratio(s.t.base), (double)s.level, 1e-3);
 	zassert_equal(s.events, 0);
 	taps(&s, 2, LIGHT, 100, 150);
 	zassert_equal(s.events, 1);
@@ -506,14 +534,16 @@ ZTEST(touch, test_current)
 	taps(&s, 2, FIRM, 80, 120);
 	zassert_equal(s.events, 1);
 	/* Just below the limit it is evaluated. */
-	s.i = -0.9f * TOUCH_I_MAX_A;
+	s.i = -0.9e-6f * (float)TOUCH_I_MAX_UA;
 	taps(&s, 2, LIGHT, 80, 120);
 	zassert_equal(s.events, 2);
 }
 
-ZTEST(touch, test_nonfinite)
+ZTEST(touch, test_extremes)
 {
-	static const float bad[] = {NAN, INFINITY, -INFINITY, FLT_MAX, -FLT_MAX, -1.0f};
+	/* Steps that cannot be evaluated: no bus, no time, too long a time. */
+	static const int32_t bad_vbus[] = {INT32_MIN, -1, 0, TOUCH_VBUS_MIN_MV - 1};
+	static const uint32_t bad_dt[] = {0U, 1000000U, UINT32_MAX};
 	struct sim s;
 
 	sim_init(&s, 24.0f);
@@ -522,47 +552,66 @@ ZTEST(touch, test_nonfinite)
 	run(&s, 0.0f, 100);
 
 	/* In the middle of a double tap: bad inputs change nothing. */
-	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
-		struct touch before = s.t;
-		float v = touch_vout(&s.t, R_REL, 24.0f);
+	int32_t v = touch_vout(&s.t, q24(R_REL), 24000);
+	struct touch before = s.t;
 
-		if (!(bad[i] == FLT_MAX || bad[i] == -FLT_MAX || bad[i] == -1.0f)) {
-			zassert_false(touch_step(&s.t, bad[i], 24.0f, 0.0f, true, 0.001f));
-			zassert_mem_equal(&before, &s.t, sizeof(before));
-		}
-		if (bad[i] != FLT_MAX) {
-			zassert_false(touch_step(&s.t, v, bad[i], 0.0f, true, 0.001f));
-			zassert_mem_equal(&before, &s.t, sizeof(before));
-		}
-		zassert_false(touch_step(&s.t, v, 24.0f, 0.0f, true, bad[i]));
-		zassert_mem_equal(&before, &s.t, sizeof(before));
-		if (!isfinite(bad[i])) {
-			zassert_false(touch_step(&s.t, v, 24.0f, bad[i], true, 0.001f));
-		}
-		zassert_mem_equal(&before, &s.t, sizeof(before));
-		zassert_false(touch_step(&s.t, bad[i], bad[i], bad[i], true, bad[i]));
+	for (size_t i = 0; i < ARRAY_SIZE(bad_vbus); i++) {
+		zassert_false(touch_step(&s.t, v, bad_vbus[i], 0, true, 1000U));
+		zassert_false(touch_step(&s.t, INT32_MIN, bad_vbus[i], INT32_MIN, false, 1000U));
 		zassert_mem_equal(&before, &s.t, sizeof(before));
 	}
-	/* Huge readings are finite ratios: the state stays finite. */
-	(void)touch_step(&s.t, FLT_MAX, 24.0f, 0.0f, true, 0.001f);
-	(void)touch_step(&s.t, -FLT_MAX, 24.0f, 0.0f, true, 0.001f);
-	zassert_false(touch_step(&s.t, 1.5f, 24.0f, FLT_MAX, true, 0.001f));
-	run(&s, 0.0f, 12000);
-	zassert_true(isfinite(s.t.r) && isfinite(s.t.base));
+	for (size_t i = 0; i < ARRAY_SIZE(bad_dt); i++) {
+		zassert_false(touch_step(&s.t, v, 24000, 0, true, bad_dt[i]));
+		zassert_false(touch_step(&s.t, INT32_MAX, INT32_MAX, INT32_MAX, false, bad_dt[i]));
+		zassert_mem_equal(&before, &s.t, sizeof(before));
+	}
 
-	/* A front end that makes no sense: never reports. */
-	for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+	/* Extreme readings are ratios in range: the state stays in range. */
+	(void)touch_step(&s.t, INT32_MAX, 24000, 0, true, 1000U);
+	(void)touch_step(&s.t, INT32_MIN, 24000, 0, true, 1000U);
+	(void)touch_step(&s.t, INT32_MAX, TOUCH_VBUS_MIN_MV, 0, true, 999999U);
+	(void)touch_step(&s.t, INT32_MAX, INT32_MAX, 0, true, 1000U);
+	zassert_false(touch_step(&s.t, 1500000, 24000, INT32_MIN, true, 1000U));
+	zassert_false(touch_step(&s.t, 1500000, 24000, INT32_MAX, true, 1000U));
+	run(&s, 0.0f, 12000);
+	zassert_within(ratio(s.t.r), (double)R_REL, 1e-3);
+	zassert_within(ratio(s.t.base), (double)R_REL, 1e-3);
+	zassert_true(touch_ratio(&s.t, INT32_MAX, TOUCH_VBUS_MIN_MV) > 0);
+	zassert_true(touch_vout(&s.t, INT32_MAX, INT32_MAX) > 0);
+	zassert_equal(touch_vout(&s.t, INT32_MIN, INT32_MIN), 0);
+
+	/* A front end that makes no sense (k < 0.001, negative diode drop): never reports. */
+	static const uint32_t bad_fe[][3] = {
+		{0U, TOUCH_RL_OHM, TOUCH_CM_PF},
+		{F_PWM, 0U, TOUCH_CM_PF},
+		{F_PWM, TOUCH_RL_OHM, 0U},
+		{1U, 1U, 1U},
+	};
+
+	for (size_t i = 0; i <= ARRAY_SIZE(bad_fe); i++) {
 		struct touch t;
 		bool ev = false;
 
-		touch_init(&t, bad[i], TOUCH_RL_OHM, TOUCH_CM_F, bad[i]);
+		if (i < ARRAY_SIZE(bad_fe)) {
+			touch_init(&t, bad_fe[i][0], bad_fe[i][1], bad_fe[i][2], TOUCH_VD_UV);
+		} else {
+			touch_init(&t, F_PWM, TOUCH_RL_OHM, TOUCH_CM_PF, -1);
+		}
+		zassert_equal(touch_ratio(&t, 1500000, 24000), -1);
 		for (int k = 0; k < 3000; k++) {
-			float v = (k > 1000 && (k / 100) % 2 == 0) ? 1.2f : 1.5f;
+			int32_t vk = (k > 1000 && (k / 100) % 2 == 0) ? 1200000 : 1500000;
 
-			ev |= touch_step(&t, v, 24.0f, 0.0f, true, 0.001f);
+			ev |= touch_step(&t, vk, 24000, 0, true, 1000U);
 		}
 		zassert_false(ev);
 	}
+
+	/* A gain that overflows the product counts as k = infinity: v_out is the swing. */
+	struct touch t;
+
+	touch_init(&t, UINT32_MAX, UINT32_MAX, UINT32_MAX, INT32_MAX);
+	zassert_equal(t.g, TOUCH_ONE);
+	zassert_true(touch_ratio(&t, TOUCH_VOUT_MAX_UV, TOUCH_VBUS_MIN_MV) > 0);
 }
 
 ZTEST_SUITE(touch, NULL, NULL, NULL, NULL, NULL);

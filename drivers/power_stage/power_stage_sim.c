@@ -51,8 +51,8 @@ struct ps_sim_data {
 	struct plant p;
 	power_stage_cb_t cb;
 	void *user;
-	struct foc_abc duty;    /* Latest set_duty() as 0..1, applied by plant_step(). */
-	struct foc_abc off_inj; /* Injected sense offset, A. */
+	struct plant_abc duty;    /* Latest set_duty() as 0..1, applied by plant_step(). */
+	struct plant_abc off_inj; /* Injected sense offset, A. */
 	int32_t off_cal[3];     /* Calibrated offset, counts, removed from samples. */
 	atomic_t flags;
 	uint64_t rng; /* xorshift64 state of the sense noise. */
@@ -60,7 +60,13 @@ struct ps_sim_data {
 	int64_t t0; /* Kernel uptime at the timer start, ticks. */
 };
 
-#define ZERO_DUTY ((struct foc_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f})
+#define ZERO_DUTY ((struct plant_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f})
+
+/* Q16 duty as 0..1 (exact: 16-bit integers are exact in float). */
+static inline float duty_from_q16(uint16_t q)
+{
+	return (float)q * (1.0f / 65536.0f);
+}
 
 /* Uniform in [0, 1) from xorshift64. */
 static float uniform(struct ps_sim_data *data)
@@ -239,10 +245,10 @@ static void ps_sim_set_duty(const struct device *dev, uint16_t da, uint16_t db, 
 	struct ps_sim_data *data = dev->data;
 	uint16_t m = cfg->info.max_duty;
 
-	data->duty = (struct foc_abc){
-		.a = foc_duty_from_q16(power_stage_clamp_duty(da, m)),
-		.b = foc_duty_from_q16(power_stage_clamp_duty(db, m)),
-		.c = foc_duty_from_q16(power_stage_clamp_duty(dc, m)),
+	data->duty = (struct plant_abc){
+		.a = duty_from_q16(power_stage_clamp_duty(da, m)),
+		.b = duty_from_q16(power_stage_clamp_duty(db, m)),
+		.c = duty_from_q16(power_stage_clamp_duty(dc, m)),
 	};
 }
 
@@ -300,7 +306,7 @@ void power_stage_sim_set_offset(const struct device *dev, float a, float b, floa
 	struct ps_sim_data *data = dev->data;
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 
-	data->off_inj = (struct foc_abc){.a = a, .b = b, .c = c};
+	data->off_inj = (struct plant_abc){.a = a, .b = b, .c = c};
 	k_spin_unlock(&data->lock, key);
 }
 

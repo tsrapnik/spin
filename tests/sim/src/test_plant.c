@@ -31,9 +31,9 @@ static const struct plant_params base = {
 };
 
 /* Duties that apply the stationary-frame voltage v (max duty 1: no clamping). */
-static struct foc_abc duty_for(float valpha, float vbeta)
+static struct plant_abc duty_for(float valpha, float vbeta)
 {
-	return foc_svpwm((struct foc_ab){.alpha = valpha, .beta = vbeta}, VBUS, 1.0f);
+	return PLANT_ABC(foc_svpwm((struct foc_ab){.alpha = valpha, .beta = vbeta}, VBUS, 1.0f));
 }
 
 static void init(struct plant *p, struct plant_params prm)
@@ -98,7 +98,7 @@ ZTEST(plant, test_rl_step_locked_rotor)
 
 ZTEST(plant, test_duty_delay)
 {
-	struct foc_abc on = duty_for(5.0f, 0.0f);
+	struct plant_abc on = duty_for(5.0f, 0.0f);
 
 	for (unsigned int delay = 0U; delay <= PLANT_DUTY_DELAY_MAX; delay++) {
 		struct plant_params prm = base;
@@ -127,7 +127,7 @@ ZTEST(plant, test_duty_history_order)
 	prm.duty_delay = PLANT_DUTY_DELAY_MAX;
 	init(&p, prm);
 	for (int k = 0; k < 10; k++) {
-		plant_step(&p, (struct foc_abc){.a = 0.1f * (float)k, .b = 0.5f, .c = 0.5f});
+		plant_step(&p, (struct plant_abc){.a = 0.1f * (float)k, .b = 0.5f, .c = 0.5f});
 		float expect = (k < (int)PLANT_DUTY_DELAY_MAX)
 				       ? 0.5f
 				       : 0.1f * (float)(k - (int)PLANT_DUTY_DELAY_MAX);
@@ -142,15 +142,15 @@ ZTEST(plant, test_common_mode_and_clamp)
 
 	init(&p, base);
 	for (int k = 0; k < 20; k++) {
-		plant_step(&p, (struct foc_abc){.a = 0.8f, .b = 0.8f, .c = 0.8f});
+		plant_step(&p, (struct plant_abc){.a = 0.8f, .b = 0.8f, .c = 0.8f});
 	}
 	zassert_equal(p.id, 0.0);
 	zassert_equal(p.iq, 0.0);
 
 	/* Out-of-range and NaN duties clamp to [0, 1]: (1, 0, 0) gives alpha = 2/3 Vbus. */
 	init(&p, base);
-	plant_step(&p, (struct foc_abc){.a = 7.0f, .b = -1.0f, .c = NAN});
-	plant_step(&p, (struct foc_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f});
+	plant_step(&p, (struct plant_abc){.a = 7.0f, .b = -1.0f, .c = NAN});
+	plant_step(&p, (struct plant_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f});
 	zassert_within(p.va.alpha, 2.0f / 3.0f * VBUS, 1e-5f);
 	zassert_within(p.va.beta, 0.0f, 1e-6f);
 	zassert_true(isfinite(p.id) && p.id > 0.0);
@@ -170,7 +170,7 @@ ZTEST(plant, test_short_circuit_steady_state)
 	const double den = r * r + x * x;
 	const double id_ref = -x * we * psi / den;
 	const double iq_ref = -r * we * psi / den;
-	const struct foc_abc zero = {.a = 0.5f, .b = 0.5f, .c = 0.5f};
+	const struct plant_abc zero = {.a = 0.5f, .b = 0.5f, .c = 0.5f};
 
 	prm.j = J_STIFF;
 	init(&p, prm);
@@ -228,7 +228,7 @@ ZTEST(plant, test_mechanics)
 {
 	struct plant_params prm = base;
 	struct plant p;
-	const struct foc_abc zero = {.a = 0.5f, .b = 0.5f, .c = 0.5f};
+	const struct plant_abc zero = {.a = 0.5f, .b = 0.5f, .c = 0.5f};
 	const double wm0 = 100.0, j = (double)prm.j;
 
 	/* Viscous friction: exponential decay with time constant J / B. */
@@ -323,7 +323,7 @@ ZTEST(plant, test_mechanical_angle_unwrapped)
 {
 	struct plant_params prm = base;
 	struct plant p;
-	const struct foc_abc zero = {.a = 0.5f, .b = 0.5f, .c = 0.5f};
+	const struct plant_abc zero = {.a = 0.5f, .b = 0.5f, .c = 0.5f};
 
 	prm.psi = 0.0f; /* no EMF: zero voltage leaves zero current, constant speed */
 	init(&p, prm);

@@ -17,7 +17,7 @@ ZTEST(motor_trace, test_trace_running)
 	size_t n;
 
 	zassert_equal(motor_trace_start(motor, 0U), -EINVAL);
-	zassert_ok(motor_start(motor, 50.0f));
+	zassert_ok(motor_start(motor, mv(50.0)));
 	zassert_true(wait_state(FOC_STATE_RUN, 1000));
 	k_msleep(300);
 
@@ -31,9 +31,9 @@ ZTEST(motor_trace, test_trace_running)
 	double w_e = plant_get().wm * plant_get().pp;
 
 	for (size_t k = 0; k < n; k++) {
-		zassert_within((double)s[k].omega_f, w_e, 0.05 * w_e, "sample %zu: %f", k,
-			       (double)s[k].omega_f);
-		zassert_true(s[k].e_mag > 0.0f);
+		zassert_within(si(s[k].omega_f), w_e, 0.05 * w_e, "sample %zu: %f", k,
+			       si(s[k].omega_f));
+		zassert_true(s[k].e_mag > 0);
 	}
 }
 

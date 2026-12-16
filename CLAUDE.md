@@ -112,9 +112,28 @@ power-stage callback (`drive`), and the HF measurements (`hfi sweep/pol/turn`), 
 the encoder never goes into the control loop.
 
 `zephyr/module.yml` registers the module (cmake, Kconfig, `dts_root`; bindings and
-`dts/bindings/vendor-prefixes.txt` with `pmsm`); `Kconfig` makes
-`CONFIG_PMSM_FOC` select `FPU` + `FPU_SHARING` (ISR and thread both use float; Zephyr defaults to
-soft-float).
+`dts/bindings/vendor-prefixes.txt` with `pmsm`). Two cores, one per build (v6): Kconfig choice
+`PMSM_FOC_FLOAT` (default; selects `FPU` + `FPU_SHARING`: ISR and thread both use float) / `PMSM_FOC_FIXED`
+(`include/pmsm/foc_fixed.h` + `lib/foc_fixed/`, per unit Q3.28, for a Cortex-M33 without FPU). Same structure and
+function names; only one is linked. The per-unit bases come from the devicetree at compile time
+(`include/pmsm/scale.h`). `motor.h` uses `motor_value` (float SI / `int32_t` milli-SI); the numeric glue is
+`subsys/motor/motor_float.c` or `motor_fixed.c` behind `motor_num.h`. The power-stage API is in raw units for both
+(ADC counts, Q16 duties).
+
+## Core conventions (`foc_fixed.h`, fixed build)
+
+- Per unit Q3.28 `foc_q` (`int32_t`, ±8 bases), electrical angle `foc_ang` (`uint32_t`, 2³² = one turn, wraps
+  for free), `int64_t` only where values outgrow the bases (multi-turn position, accumulators). Products by
+  `foc_q_mul` (SMULL + rounding shift), saturating where a result can leave the range (`foc_q_sat`).
+- Gains `struct foc_q_gain {m, sh}` (m · 2⁻ˢʰ), built at init from integer ratios (`foc_q_gain_ratio`); never
+  float, not even at init (the fixed build must link no soft-float routine: check with `nm`).
+- No division in the per-cycle path (`foc_q_recip`); 64-bit division only at init and in the 1 ms sequencer.
+- Non-finite policy becomes saturation: every API function gets extreme-value tests (`INT32_MIN`/`MAX`, ±full
+  scale, ±1 LSB, angle wraps) in `tests/lib/foc_fixed/src/test_extreme.c`; the sanitize scenario catches UB
+  (no left shift of negative values: multiply).
+- `foc_fixed.h` reuses the `foc.h` type and function names: never include both in one file.
+- Shared test bodies in `tests/lib/foc` go through `tests/lib/foc/include/foc_test_core.h` (adapter per core);
+  float tolerances never change for the fixed build's sake.
 
 ## Core conventions (`foc.h`)
 
