@@ -2829,3 +2829,36 @@ applied). Their numbers, kept as the reference to beat:
   `samples/motor_basic/boards/nucleo_c542rc_fixed.overlay` (fixed nucleo scenarios of motor_basic and motor_demo).
   The F9.1 boot fault with deferred logging (fixed motor_basic, 20 kHz) no longer occurs (RAM 98.3 %, booted and
   `motor status` answered); root cause not identified.
+
+### F9.1 Running-state step cycles (2026-12-16)
+
+- Same scratch instrumentation as F0.2 (DWT cycles around `foc_cycle_step` / `foc_seq_step`, `ps timing` run time),
+  motor_basic, 24 V, motor unloaded, 1 s windows. Float measured at 20 kHz (like for like) and at its 36 kHz default.
+
+  | | stopped | 0 rpm (HFI) | 150 rpm | 400 rpm (observer) |
+  |---|---|---|---|---|
+  | `foc_cycle_step` float | 302 | 2 826 | 2 829 | 2 653 |
+  | `foc_cycle_step` fixed | 266 | 4 493 (1.59 ×) | 4 491 (1.59 ×) | 4 145 (1.56 ×) |
+  | `foc_seq_step` mean float | 269 | 1 938 | 1 707 | 1 465 |
+  | `foc_seq_step` mean fixed | 254 | 3 354 (1.73 ×) | 3 183 (1.86 ×) | 2 915 (1.99 ×) |
+  | ISR run float 20 kHz | 7.6 µs | 24.4 µs (49 %) | 24.4 µs | 23.2 µs |
+  | ISR run fixed 20 kHz | 7.6 µs | 35.8 µs (72 %), max 36.3 | 35.7 µs | 33.3 µs |
+  | ISR run float 36 kHz | 7.6 µs | 24.4 µs (89 %) | 24.4 µs | 23.2 µs |
+
+- Fixed costs ≈ 1.6 × float per cycle (saturating 64-bit products and variable gain shifts vs single FPv5
+  instructions, see "F9.1 Sizes"); the ISR as a whole 1.47 × (the ADC/driver part is shared). At 20 kHz the fixed
+  build leaves 28 % of the period, at 36 kHz it would not fit (35.8 µs > 27.8 µs). The 1 ms step: fixed max 4 123
+  cycles, about 3 % of a millisecond. Stopped state equal (no math runs).
+
+### F9.2 motor_demo fixed on the bench, 24 V (2026-12-16)
+
+- Fixed motor_demo (20 kHz overlay; flash 124 292 B, RAM 46 344 B): all five applications start and hold
+  (speed, position 0.0°, multiturn, knob detent 0, zero friction residual 0 µNm). ISR run 33.4 µs mean, max 35.4 µs
+  (71 %), end max 37.3 µs, late 0 in every application. Float motor_demo (36 kHz): 22.0 µs, max 25.1 µs (90 %).
+- Touch: read 38 µs / detector 11 µs per 1 ms step (float 29 / 58 µs, ISR preemption differs); loop step
+  1.33 ms mean (float 1.47 ms, `k_msleep(1)` on 1 ms ticks: both expected).
+- **False double tap** at an application switch: fixed 2 in 20 switches (`demo app`/`demo next`, nobody touching), float 0 in
+  20. `touch.c` is shared integer code, so the difference is in the input: likely the start transient at 20 kHz
+  PWM (HFI and offset calibration excite the housing differently from 36 kHz). Not fixed (low priority, user
+  2026-12-16); a real double tap by hand still to be tried. Candidate fix: gate the detector for the restart time
+  after a switch (as it is gated after a detection). In FEATURES.md.
