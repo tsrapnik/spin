@@ -138,18 +138,20 @@ Last twister run (2026-12-16): all of `tests` and `samples` on native_sim, nativ
 (see LOG.md, "F8.2, F8.4").
 
 ### F9 Measure and bench
-- [~] F9.1 Float (FPU) vs fixed numbers: flash, RAM, core text, ISR, 1 ms step. LOG.md, "F9.1 Sizes and
-  stopped-state timing". Done: flash/RAM of both apps, core text (fixed 1.42 × float), stopped-state step cycles, running ISR at 20 kHz (35.8 µs, 1.63 × float at 36 kHz). Open:
-  running `foc_cycle_step` / `foc_seq_step` cycles (scratch patch in the F0.2 method; needs 24 V). Decided (user,
+- [x] F9.1 Float (FPU) vs fixed numbers: flash, RAM, core text, ISR, 1 ms step. LOG.md, "F9.1 Sizes and
+  stopped-state timing". Done: flash/RAM of both apps, core text (fixed 1.42 × float), stopped-state step cycles, running ISR at 20 kHz (35.8 µs, 1.63 × float at 36 kHz). Running
+  step cycles (LOG.md "F9.1 Running-state"): `foc_cycle_step` 1.6 ×, `foc_seq_step` 1.7–2.0 ×, ISR 35.8 vs 24.4 µs at
+  20 kHz. Decided (user,
   2026-12-16): core text ≤ 1.5 × float (1.42 ×, met); the fixed build runs at 20 kHz
   (`samples/motor_basic/boards/nucleo_c542rc_fixed.overlay`, used by the fixed nucleo scenarios), float stays at
   36 kHz.
-- [~] F9.2 Bench run of the fixed build (acceptance "Bench"). At 20 kHz (2026-12-16, LOG.md "F9.2 Bench"): HFI start,
+- [x] F9.2 Bench run of the fixed build (acceptance "Bench"). At 20 kHz (2026-12-16, LOG.md "F9.2 Bench"): HFI start,
   speed 30–1000 rpm, position moves and hold (±720°, 3600°), all five motor_demo applications via the shell: OK.
   Earlier problems resolved: `motor speed 3000` → 1000 rpm is the DT clamp (`max-speed-rpm = <1000>`, same in the
   float build; acceptance changed to max-speed-rpm, user 2026-12-16), `motor pos 360` reached and held 360° (not
   reproduced), `late` +21 per `motor start` is the offset calibration under the motor lock (both builds).
-  Open: double tap on the housing (needs a hand), PWM frequency decision (F9.1).
+  motor_demo fixed at 24 V (LOG.md "F9.2 motor_demo fixed"): all apps OK, ISR max 71 %, late 0. Known issue: false
+  double tap at a switch (2/20, float 0/20), in FEATURES.md (low priority, user). A real tap by hand not tried yet.
 
 ### F10 Docs and close
 - [~] F10.1 Done (2026-12-16): API.md (fixed core, `motor_value`, Kconfig choice), DESIGN.md module layout,

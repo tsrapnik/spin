@@ -200,6 +200,8 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - **Board timing of the fixed core per function** (observer ≈ 530, three PIs ≈ 360 instructions per cycle,
   qemu): 64-bit variable shifts in `foc_q_gmul` dominate; a fixed shift per gain (chosen at init) would remove
   them.
+- **motor_demo false double tap at a switch, fixed build at 20 kHz** (2 in 20 switches, float 0; LOG.md "F9.2
+  motor_demo fixed"): gate the touch detector while the motor restarts after a switch.
 
 ## Hardware
 - **Housing touch, real implementation** (PLAN.md v4, user 2026-12-08): the demo prototype has R_m 22 kΩ since
