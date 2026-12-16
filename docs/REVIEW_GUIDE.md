@@ -224,7 +224,9 @@ that (bench procedure). R-10 (float accumulation).
 
 Read: [motor.h](../include/pmsm/motor.h) completely, then [motor.c](../subsys/motor/motor.c):
 the double buffers (`cmd_publish`, `status_read`), `on_sample()` (interrupt), `excite_step()`, `motor_thread()`,
-the API functions, `motor_init()`, and the devicetree macros and `BUILD_ASSERT`s at the end.
+`motor_init()`; then [motor_float.c](../subsys/motor/motor_float.c) (the numeric part behind
+[motor_num.h](../subsys/motor/motor_num.h), v6: the API functions, the devicetree macros and `BUILD_ASSERT`s at the
+end; `motor_fixed.c` is its fixed-point twin, step 11b).
 [motor_shell.c](../subsys/motor/motor_shell.c); [pmsm,motor.yaml](../dts/bindings/motor/pmsm,motor.yaml);
 [subsys/motor/Kconfig](../subsys/motor/Kconfig). API.md, "Execution contexts".
 
@@ -285,7 +287,7 @@ Check:
 - For each requirement you care about, find the test that proves it (or note the gap): start from standstill,
   load steps, faults, reversal through zero, position accuracy, snap-back after a hand push, NaN robustness.
 - Tests use FIT1036 numbers; a different motor class (high speed, low inductance) is not covered.
-- R-13 (gaps): the demo logic and the sound synth have no automated tests; the STM32 driver is build-only.
+- R-13 (gaps): the sound synth and the demo I/O have no automated tests (the demo logic has: `tests/demos`); the STM32 driver is build-only.
 
 ## Step 11: Samples
 
@@ -298,6 +300,32 @@ Read the READMEs first, then the code. Lower priority unless you ship them.
 | [common/sound](../samples/common/sound/) | `sound.h`, `sound.c` | Runs in the PWM interrupt as the excitation source: check its per-cycle cost |
 | [hfi_bench](../samples/hfi_bench/README.rst) | `src/zs.c` (largest file, 2000 lines), `src/enc.c`, `src/hfi.c`, `src/drive.c` | Bench only, uses the core directly; R-14 |
 | [power_stage_pwm](../samples/power_stage_pwm/README.rst) | `src/main.c` | Scope check, no motor |
+
+## Step 11b: The fixed-point core (v6)
+
+Read: the top of [foc_fixed.h](../include/pmsm/foc_fixed.h) (numbers, saturation), its Q primitives and
+`foc_q_sincos`; [scale.h](../include/pmsm/scale.h) (bases from the devicetree, `BUILD_ASSERT`s);
+[lib/foc_fixed/](../lib/foc_fixed/) side by side with `lib/foc/` (same files and function names);
+[motor_fixed.c](../subsys/motor/motor_fixed.c) (DT → per unit, API milli-SI ↔ per unit) next to `motor_float.c`;
+[tests/lib/foc/include/](../tests/lib/foc/include/) (one adapter header per core),
+[test_extreme.c](../tests/lib/foc_fixed/src/test_extreme.c), [drive_fixed.c](../tests/sim/src/drive_fixed.c).
+INTEGRATION.md §8 (scale guide), API.md "Fixed-point math core", PLAN.md v6 decisions.
+
+It must: compute the same control law as the float core in per-unit Q3.28 with saturation instead of overflow
+(no UB: the sanitize scenarios run it under UBSan); derive every scale at compile time from the devicetree and
+refuse a motor that does not fit; keep `motor.h` identical apart from `motor_value`; link no soft-float routine
+(`nm` on the nucleo `CONFIG_FPU=n` build).
+
+Check:
+- Every arithmetic helper saturates (symmetric, ±FOC_Q_MAX): the reason for the 1.42 × code and part of the
+  1.63 × interrupt time. Where can a sum provably not overflow, so a plain add would do? R-24.
+- Gains as mantissa + shift (`struct foc_q_gain`): built once from integer ratios; a gain that does not fit
+  becomes 0 (feature off) instead of failing. Is "off" acceptable for each gain? R-25.
+- 64-bit divisions only at init and in the 1 kHz step (`fill_status` while a polarity window is open is the one
+  in the cycle's call graph). Confirm with the disassembly.
+- Tolerances that differ between the cores: LOG.md, v6 F3.2–F8.2 tables. Each has a quantisation reason.
+- `motor_fixed.c` conversions: rounding and saturation of mrad, mrad/s, µNm at the API edge; torque via
+  `psi_uwb` and `pole_pairs`.
 
 ## Step 12: Build, configuration and tooling
 
@@ -370,9 +398,10 @@ proposals to decide on):
 | `CONFIG_PMSM_RAM_TEXT` | 9 KiB SRAM | Already optional | Worst-case ISR from flash up to +4 µs |
 | Motor thread period | CPU in the thread | `CONFIG_PMSM_MOTOR_PERIOD_US` 2000 | Lower speed/position bandwidths |
 
-Hard limits: the core is float32 throughout and needs a hardware FPU (Cortex-M4F/M33F/M7). On an MCU without one
-(Cortex-M0+), soft-float would make the interrupt roughly ten times slower; that needs a fixed-point port of
-`lib/foc`, which is a separate project (R-16). The STM32 driver needs an advanced-control timer and an ADC with
+Hard limits: the float core needs a hardware FPU (Cortex-M4F/M33F/M7). Without one, `CONFIG_PMSM_FOC_FIXED`
+builds the integer core (v6): on the C542 with `CONFIG_FPU=n` its interrupt takes 35.8 µs (1.63 × the FPU build),
+so 20 kHz instead of 36 kHz, and its code is 1.42 × larger (≈ 15 KiB in SRAM with `CONFIG_PMSM_RAM_TEXT`). It
+needs `SMULL` (32 × 32 → 64): Cortex-M0/M0+ would need a Q15 variant (FEATURES.md); R-16. The STM32 driver needs an advanced-control timer and an ADC with
 an injected sequence triggered by it; the 3-shunt scheme is fixed (single-shunt is excluded by the IP rules).
 
 ## Requirements check
@@ -402,23 +431,26 @@ Found while writing this guide and the docs (2026-12-06). Status is for the revi
 | R-01 | safety, design | `lib/foc/seq.c` `run_position()`; DESIGN.md v3 "Position error" | No following-error limit and no lock-loss detection in position mode (by design: turn by hand as far as wanted). A jammed load gets `max-current` indefinitely; a slip of the estimate moves the position silently. Decide whether the product needs a following-error or stall fault and a thermal limit | |
 | R-02 | safety | `lib/foc/cycle.c` `check()` | Software protection is OC/OV/UV on one sample per period plus the hardware break. No over-temperature (board NTC unused), no I²t, no watchdog, no auto-restart | |
 | R-03 | timing | LOG.md, P4.4 library; DESIGN.md v2 "ISR budget" | With the HF angle correction the interrupt runs 21.9 / 22.4 µs mean/max at 36 kHz = 81 %, above the 80 % budget. Accept and raise the budget, lower the PWM frequency, or trim the per-cycle path | |
-| R-04 | api, doc | `subsys/motor/motor.c:407`, `drivers/power_stage/power_stage_stm32.c:503`; `include/pmsm/power_stage.h` | `motor_start()` documents `-EIO` as "in FAULT", but it also passes through `-EIO` from the STM32 offset calibration ("no ADC samples"), which `power_stage_calibrate_offsets()` does not document. Same in `motor_excite_start()` | |
-| R-05 | bug?, api | `subsys/motor/motor.c:555` `motor_align_detent()` | Releases the mutex between its steps and sleeps for seconds: concurrent `motor_set_*` calls interleave with the sweep and spoil it; no way to cancel; ends in position mode at the start point. Fine for the demo's single caller — confirm for other callers | |
-| R-06 | timing | `subsys/motor/motor.c:397-414`, `:675-701` | `motor_start()` / `motor_excite_start()` hold the device mutex across the offset calibration (256 PWM periods + polling, ≈ 10–20 ms); the motor thread blocks on the mutex, so `late` counts periods on every start. Harmless in STOP, but `late` then no longer means "scheduling problem" | |
+| R-04 | api, doc | `motor_start()` in `subsys/motor/motor_float.c` / `motor_fixed.c`, `drivers/power_stage/power_stage_stm32.c` `ps_stm32_calibrate_offsets()`; `include/pmsm/power_stage.h` | `motor_start()` documents `-EIO` as "in FAULT", but it also passes through `-EIO` from the STM32 offset calibration ("no ADC samples"), which `power_stage_calibrate_offsets()` does not document. Same in `motor_excite_start()` | |
+| R-05 | bug?, api | `motor_align_detent()` in `subsys/motor/motor_float.c` / `motor_fixed.c` | Releases the mutex between its steps and sleeps for seconds: concurrent `motor_set_*` calls interleave with the sweep and spoil it; no way to cancel; ends in position mode at the start point. Fine for the demo's single caller — confirm for other callers | |
+| R-06 | timing | `motor_start()`, `motor_excite_start_at()` in `subsys/motor/motor_float.c` / `motor_fixed.c` | `motor_start()` / `motor_excite_start()` hold the device mutex across the offset calibration (256 PWM periods + polling, ≈ 10–20 ms); the motor thread blocks on the mutex, so `late` counts periods on every start. Harmless in STOP, but `late` then no longer means "scheduling problem" (bench, fixed build at 20 kHz: +21 per start; LOG.md, v6 "F9.2 Bench") | |
 | R-07 | timing, design | `subsys/motor/motor.c:252`; `power_stage_stm32.c:221`, `:232`, `:577` | In STOP the interrupt calls `power_stage_disable()` every PWM cycle (three GPIO writes through the Zephyr GPIO API plus three compare writes) from a zero-latency interrupt. Verify the GPIO path has no kernel calls or asserts with side effects; consider switching only on transitions | |
 | R-08 | bug (config) | `power_stage_stm32.c:90` | `adc_channel_ll[]` covers channels 0–13; no `BUILD_ASSERT` that `adc-channels` and `aux-adc-channels` are below 14: a bad devicetree reads past the array at init | |
-| R-09 | design, test | `subsys/motor/motor.c:832` `POS_BW_HZ`; `lib/foc/seq.c:132`, RUN branch of `foc_seq_step()` | For `"hfi"` motors the position loop is always on (`position-bandwidth-hz = 0` means 0.8 × speed). The v2 speed-loop path for hfi motors is only reachable through `foc_seq_set_gains(…, 0)` (hfi_bench). Keep it (and test it) or remove it; or make it a DT choice | |
+| R-09 | design, test | `POS_BW_HZ` (`motor_float.c`) / `POS_BW_PU` (`motor_fixed.c`); `lib/foc/seq.c:132`, RUN branch of `foc_seq_step()` | For `"hfi"` motors the position loop is always on (`position-bandwidth-hz = 0` means 0.8 × speed). The v2 speed-loop path for hfi motors is only reachable through `foc_seq_set_gains(…, 0)` (hfi_bench). Keep it (and test it) or remove it; or make it a DT choice | |
 | R-10 | numerics | `lib/foc/harm.c:54` | The Fourier fit accumulates in float32 over long runs (tens of thousands of samples); consider double or compensated sums and compare with the bench refine results | |
 | R-11 | check | `lib/foc/cycle.c:23` | The HF validity threshold derives L_q from `ls·(1+|k_s|)` instead of the devicetree q inductance. Intended? | |
 | R-12 | footprint, timing | `drivers/power_stage/power_stage_stm32.c` (`poll_break`, `shortest_window`, `set_enables`, enable/disable); `lib/foc/CMakeLists.txt` | Not every function on the interrupt path is marked `__ramfunc` or in the relocation list; the statics are probably inlined into the ISR. Check the map file with `CONFIG_PMSM_RAM_TEXT` | |
-| R-13 | test | `samples/motor_demo/src/demos.c`, `samples/common/sound/` | Plain-C demo logic (knob, zero friction) and the synth have no automated tests; the STM32 driver is build-only | |
+| R-13 | test | `samples/common/sound/`, `samples/motor_demo/src/main.c` | The synth and the demo I/O have no automated tests; the STM32 driver is build-only. The demo logic is tested since v6 (`tests/demos`) | |
 | R-14 | design | `samples/hfi_bench/src/zs.c` | The bench builds its own `foc_cycle_cfg`/`foc_seq_cfg` (1.5 V injection, no observer) instead of the devicetree of motor_basic (4.5 V, observer loop at 60 Hz, speed 28 Hz): bench measurements may not describe the shipped settings | |
 | R-15 | plan | `samples/motor_demo/src/touch.h`; PLAN.md T2.2 | The double-tap rules (1.25 % / 0.6 %, taps 20–180 ms, gap ≤ 0.19 s, 0.5 s quiet before or 0.3 s after a double tap, off above 0.25 A) are tuned on two bench recordings of one person (`tests/touch/src/trace_*.h`, 0.9 MB); the 0.19 s gap limit separates valid pairs (≤ 165 ms) from a hand spinning the rotor (≥ 195 ms) by 30 ms only (LOG.md, v4, "R_m 22 kΩ fitted: recordings and thresholds") | |
-| R-16 | portability | `Kconfig` (`select FPU if CPU_HAS_FPU`) | On an MCU without FPU the core builds silently with soft-float (≈ 10× slower). Add a build warning or dependency | |
-| R-17 | api | `subsys/motor/motor.c:541` | `motor_set_gains()` accepts a position bandwidth on align-if motors without `-ENOTSUP`, unlike the other hfi-only setters | |
+| R-16 | portability | `Kconfig` (`PMSM_FOC_FLOAT`: `select FPU if CPU_HAS_FPU`) | Since v6 a part without FPU uses `CONFIG_PMSM_FOC_FIXED`. The default float choice on such a part still builds silently with soft-float (≈ 10× slower, does not run the motor: LOG.md, v6 "F0.2 Baseline"). Add a build warning, or default to fixed without `CPU_HAS_FPU` | |
+| R-17 | api | `motor_set_gains()` in `subsys/motor/motor_float.c` / `motor_fixed.c` | `motor_set_gains()` accepts a position bandwidth on align-if motors without `-ENOTSUP`, unlike the other hfi-only setters | |
 | R-18 | footprint | `include/pmsm/motor.h` `struct motor_trace_sample`; samples/motor_basic `prj.conf` | Trace = 28 KiB per motor at the default; enabled in motor_basic on the nucleo | |
 | R-19 | design | `subsys/motor/motor.c:43-56` | The cmd/status exchange assumes a single core (the interrupt cannot run in parallel with the thread). Fine on Cortex-M; document if SMP targets are ever considered | |
 | R-20 | footprint | `include/pmsm/foc.h` `struct foc_seq` | ≈ 1.2 KiB of detent fit and alignment state is always allocated, used only during identification/alignment | |
 | R-21 | design | `lib/foc/seq.c` `run_position()` origin, `foc_seq_set_detent_mech()` doc | The per-turn frame is carried across stops assuming the rotor moves less than half an electrical period (16° mechanical on the FIT1036) while stopped. A rotor turned by hand while stopped shifts the per-turn feedforward by whole periods and adds cogging until the next `motor_align_detent()` | |
 | R-22 | check | `CONFIG_PMSM_MOTOR_THREAD_STACK_SIZE` (1024) | The motor thread stack (float context, logging on faults) has not been measured; motor_demo's main stack overflowed before (LOG.md, demo stack overflow). Check with the thread analyzer | |
 | R-23 | doc | `include/pmsm/*.h`; `doxygen docs/Doxyfile` | Doxygen reports ≈ 25 functions whose `\param` lists are incomplete (e.g. `foc_pi_step`, `foc_obs_init`, `motor_set_gains`, `power_stage_stm32_read_aux`) and an `<order>` pseudo-tag in `fit1036.h`; links from API.md to the other docs do not resolve inside Doxygen (fine on GitHub) | |
+| R-24 | footprint, timing | `include/pmsm/foc_fixed.h` (`foc_q_add/sub/mul/gmul`), `lib/foc_fixed/` | Every operation saturates inline: fixed core 25.1 KiB vs 17.8 KiB float, interrupt 35.8 vs 22.0 µs (LOG.md, v6 "F9.1 Sizes"). Plain arithmetic where a bound is proven, or `QADD`/`SSAT` where the target has the DSP extension, would shrink both | |
+| R-25 | design | `lib/foc_fixed/pi.c`, `hfi.c`, `gains.c` | A gain whose mantissa is negative or whose shift falls outside 1..62 becomes 0: the loop or feature silently switches off instead of a build or init error | |
+| R-26 | test | `tests/sim/src/sim.c` and its five suites | Float-only (they test float building blocks directly); the fixed equivalents are covered by the shared bodies in `tests/lib/foc` and by `tests/lib/foc_fixed` (user, 2026-12-16). The fixed drive runs the other eight suites | |
