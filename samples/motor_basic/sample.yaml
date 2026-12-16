@@ -42,6 +42,8 @@ tests:
       - nucleo_c542rc
     integration_platforms:
       - nucleo_c542rc
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=boards/nucleo_c542rc_fixed.overlay
     extra_configs:
       - CONFIG_PMSM_FOC_FIXED=y
       - CONFIG_FPU=n

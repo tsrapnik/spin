@@ -91,6 +91,12 @@ align and I/f start (0.5 A). Secure the motor, then::
    west build -b nucleo_c542rc spin/samples/motor_basic -d <build>
    pyocd flash -t stm32c542rct6 <build>/zephyr/zephyr.hex
 
+Fixed-point build (no FPU needed; 20 kHz PWM, see the overlay)::
+
+   west build -b nucleo_c542rc spin/samples/motor_basic -d <build> -- \
+      -DCONFIG_PMSM_FOC_FIXED=y -DCONFIG_FPU=n \
+      -DEXTRA_DTC_OVERLAY_FILE=$PWD/spin/samples/motor_basic/boards/nucleo_c542rc_fixed.overlay
+
 and on the console (``/dev/ttyACM0``, 115200 baud): ``motor status`` (vbus
 should read the supply), ``motor start 400``, ``motor status``,
 ``motor stop``. ``ps timing`` prints the ADC interrupt timing
