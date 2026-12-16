@@ -3068,3 +3068,21 @@ Open: bench `ps timing` with the motor running in both builds (24 V off on 2026-
   (nobody touching; double-tap counter unchanged). Double tap by hand: works (user). This closes the F9.2 open
   points "double tap by hand" and "false double tap at a switch" for the fixed build: the cause was the encoder's
   ground path.
+
+## v7: split-rate cycle (branch v7-split-rate, 2026-12-16; rebased on main after v8, 2026-12-21)
+
+### S0.1 Plan (2026-12-16)
+
+- Plan agreed with the user: PWM and HF injection at the high rate, controller at half that rate in a software
+  interrupt one priority below the ADC ISR (PLAN.md). Reference: fixed build at 40 kHz PWM / 20 kHz injection /
+  20 kHz control instead of 20 / 10 / 20.
+- HF signal: Δi = v_h · T_PWM / L, so it is 0.5 × the fixed build's today and 36/40 = 0.9 × the float build's at
+  36 kHz, which works. v_h stays unchanged at first.
+- Not chosen: 20 kHz PWM with peak and valley updates. With low-side shunts the valley has no current to sample.
+
+### S0.2 Divider and placement (2026-12-16)
+
+- User: support a general divider N. The split's placement was left to Claude: numerics in the cores
+  (`foc_cycle_fast`/`foc_cycle_slow`, host-testable) and the deferred interrupt in the power-stage class (per MCU).
+  `control-divider` is a DT property on the power stage. Injection stays at f_PWM / 2 for any N; the slow path
+  demodulates all N differences of its window, so odd N works too. The observer uses the fundamental duty.
