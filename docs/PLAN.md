@@ -152,5 +152,9 @@ Last twister run (2026-12-16): all of `tests` and `samples` on native_sim, nativ
   Open: double tap on the housing (needs a hand), PWM frequency decision (F9.1).
 
 ### F10 Docs and close
-- [ ] F10.1 DESIGN.md (v6 decisions, power-stage contract), API.md, INTEGRATION.md (scale guide), CLAUDE.md
+- [~] F10.1 Done (2026-12-16): API.md (fixed core, `motor_value`, Kconfig choice), DESIGN.md module layout,
+  REVIEW_GUIDE.md (step 11b, R-24…R-26, moved references), README.md status, INTEGRATION.md §8 (scale guide, from
+  F2), CLAUDE.md conventions per core (F8), FEATURES.md (M0/Q15). Open at the close: v6 decisions into DESIGN.md
+  (and the v1 "no fixed-point" row), power-stage contract there, CHANGELOG final, PLAN.md replaced. Original item:
+  DESIGN.md (v6 decisions, power-stage contract), API.md, INTEGRATION.md (scale guide), CLAUDE.md
   (conventions per core), REVIEW_GUIDE.md, README.md, CHANGELOG.md; FEATURES.md (M0/Q15); lint clean

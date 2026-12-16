@@ -25,7 +25,8 @@ flowchart TB
 
 | Layer | Header | Code | Kconfig | Zephyr? |
 |---|---|---|---|---|
-| Math core | [foc.h](../include/pmsm/foc.h) | [lib/foc/](../lib/foc/) | `CONFIG_PMSM_FOC` | No: plain C99, float32, host-testable |
+| Math core | [foc.h](../include/pmsm/foc.h) | [lib/foc/](../lib/foc/) | `CONFIG_PMSM_FOC` (+ `PMSM_FOC_FLOAT`, default) | No: plain C99, float32, host-testable |
+| Fixed-point math core | [foc_fixed.h](../include/pmsm/foc_fixed.h), scales [scale.h](../include/pmsm/scale.h) | [lib/foc_fixed/](../lib/foc_fixed/) | `CONFIG_PMSM_FOC_FIXED` | No: plain C99, per-unit Q3.28 `int32_t`, no FPU needed; one of the two cores is built |
 | Plant model (sim only) | [plant.h](../include/pmsm/plant.h) | [lib/plant/](../lib/plant/) | `CONFIG_PMSM_PLANT` | No: plain C, double precision |
 | Motor device | [motor.h](../include/pmsm/motor.h) | [subsys/motor/](../subsys/motor/) | `CONFIG_PMSM_MOTOR` | Yes: device, thread, mutex, shell |
 | Power-stage class | [power_stage.h](../include/pmsm/power_stage.h) | [drivers/power_stage/](../drivers/power_stage/) | `CONFIG_PMSM_POWER_STAGE` | Yes: driver class |
@@ -50,7 +51,10 @@ with a single writer, through double buffers switched by an atomic counter (no l
 
 ## Motor device ([motor.h](../include/pmsm/motor.h))
 
-Speeds are mechanical rad/s, positions mechanical rad, torques Nm; the sign is the direction. "hfi" means
+Speeds are mechanical rad/s, positions mechanical rad, torques Nm; the sign is the direction. Every quantity is a
+`motor_value`: `float` in these SI units in the float build, `int32_t` in milli-SI in the fixed-point build (mrad/s,
+mrad, mA, mV, mHz, ratios in per mille; torque in µNm, `motor_cycle_period()` in ns). Functions, states and return
+codes are the same in both; the fixed build has no NaN, out-of-range values saturate. "hfi" means
 `zero-speed = "hfi"` in the devicetree; on `"align-if"` motors those calls return `-ENOTSUP`.
 
 | Function | Purpose | Notes |
@@ -68,7 +72,7 @@ Speeds are mechanical rad/s, positions mechanical rad, torques Nm; the sign is t
 | `motor_align_detent(dev, sweep, speed, &corr)` | Place the per-turn detent feedforward after power-up (sweeps the rotor) | hfi only; blocks ≈ 2·sweep/speed + 1 s |
 | `motor_excite_start(dev, fn, user)` / `motor_excite_stop(dev)` | Drive a d current from a per-cycle callback with the motor stopped (sounds) | `CONFIG_PMSM_MOTOR_EXCITE`; `fn` runs in the interrupt |
 | `motor_excite_start_at(dev, fn, user, offset)` | The same on an axis `offset` rad el from the estimated d axis (π/2: q, louder) | `CONFIG_PMSM_MOTOR_EXCITE` |
-| `motor_cycle_period(dev)` | PWM period, s (the excitation's sample period) | |
+| `motor_cycle_period(dev)` | PWM period, s (fixed build: ns; the excitation's sample period) | |
 | `motor_trace_start(dev, div)` / `motor_trace_read(dev, &s, &n)` | Per-cycle trace buffer | `CONFIG_PMSM_MOTOR_TRACE` |
 
 States (`enum foc_state`): STOP, ALIGN, IF, RUN, HF_LOCK, POLARITY, FAULT. Fault bits (`FOC_FAULT_*`): OC, OV, UV,
@@ -99,7 +103,9 @@ sample's README.rst.
 Bindings: [pmsm,motor](../dts/bindings/motor/pmsm,motor.yaml),
 [pmsm,stm32-power-stage](../dts/bindings/power-stage/pmsm,stm32-power-stage.yaml),
 [pmsm,sim-power-stage](../dts/bindings/power-stage/pmsm,sim-power-stage.yaml). Every property is an integer with
-its unit in the name, converted to float once at build/init time. The binding files are the reference; groups:
+its unit in the name, converted once at build/init time: to float SI, or in the fixed build to per unit of bases
+derived from the same properties (`include/pmsm/scale.h`, [INTEGRATION.md §8](INTEGRATION.md#8-fixed-point-build-cores-without-an-fpu),
+with build-time range checks naming the property). The binding files are the reference; groups:
 
 | `pmsm,motor` group | Properties |
 |---|---|
@@ -113,7 +119,7 @@ its unit in the name, converted to float once at build/init time. The binding fi
 | Detent feedforward (hfi) | `detent-feedforward` (per electrical period), `detent-feedforward-mech` (per turn, placed by `motor_align_detent()`) |
 | Excitation | `excite-bandwidth-hz` |
 
-Build-time checks (`BUILD_ASSERT` in `motor.c`) reject inconsistent sets: trip below max/start current, vbus-max ≤
+Build-time checks (`BUILD_ASSERT` in `motor_float.c` / `motor_fixed.c`; the fixed build adds the range checks of `scale.h`) reject inconsistent sets: trip below max/start current, vbus-max ≤
 vbus-min, handover ≥ max speed, missing or round inductances for `"hfi"`, injection voltage above vbus-min/4, blend
 speeds out of order, too many harmonic triplets.
 
@@ -126,9 +132,10 @@ and optional `aux-adc-channels` for slow inputs such as a pot. The sim power sta
 
 | Option | Default | Purpose |
 |---|---|---|
-| `CONFIG_PMSM_FOC` | selected | Math core; selects `FPU` + `FPU_SHARING` |
+| `CONFIG_PMSM_FOC` | selected | Math core |
+| `CONFIG_PMSM_FOC_FLOAT` / `CONFIG_PMSM_FOC_FIXED` | float | Number format (choice). Float selects `FPU` + `FPU_SHARING`; fixed needs no FPU (set `CONFIG_FPU=n` on a part without one) |
 | `CONFIG_PMSM_PLANT` | selected by the sim stage | Plant model (sim only) |
-| `CONFIG_PMSM_RAM_TEXT` | y with the STM32 stage | Per-cycle code in SRAM (≈ 9 KiB) |
+| `CONFIG_PMSM_RAM_TEXT` | y with the STM32 stage | Per-cycle code in SRAM (≈ 9 KiB float, ≈ 15 KiB fixed) |
 | `CONFIG_PMSM_MOTOR` | y from the devicetree | Motor devices |
 | `CONFIG_PMSM_MOTOR_PERIOD_US` | 1000 | Sequencer/speed-loop period; whole kernel ticks |
 | `CONFIG_PMSM_MOTOR_THREAD_PRIORITY`, `..._THREAD_STACK_SIZE` | 2, 1024 | Motor thread |
@@ -155,7 +162,7 @@ in [DESIGN.md](DESIGN.md#power-stage-api-includepmsmpower_stageh)):
 - Samples in raw hardware units: currents `int16_t` counts with the offset removed, bus voltage `uint16_t`
   counts; one multiply by the `*_lsb_*` value gives A or V. `include/pmsm/power_stage_scale.h` gives the same
   count values as compile-time constants from the devicetree (`PMSM_PS_CURRENT_LSB_UA(node)`, …). The float core
-  converts its duties with `foc_duty_q16()` (`foc.h`).
+  converts its duties with `foc_duty_q16()` (`foc.h`); the fixed core returns Q16 duties directly.
 - The callback runs every period whether the outputs are on or off; a hardware break switches the outputs off
   without software and is reported once as `POWER_STAGE_FLAG_BREAK`.
 - Currents positive into the motor; duty 32768 (0.5) = zero phase voltage.
@@ -193,3 +200,24 @@ measurement (header comment, "Non-finite values").
 The drive is `foc_cycle_step()` every PWM period plus `foc_seq_step()` every millisecond, connected by
 `struct foc_cmd` / `struct foc_status`. The sim harness [tests/sim/src/drive.c](../tests/sim/src/drive.c) shows the
 smallest complete loop (plant, cycle, sequencer) without Zephyr devices.
+
+## Fixed-point math core ([foc_fixed.h](../include/pmsm/foc_fixed.h))
+
+The same structure and function names as `foc.h` (only one core is built; never include both): the groups in the
+table above exist with per-unit arguments. Numbers: `foc_q` = Q3.28 `int32_t` per unit of a base (±8 bases),
+electrical angle `foc_ang` = `uint32_t` (2³² = one turn, wraps), multi-turn position `foc_pos` = `int64_t`
+(2³² per electrical turn), gains `struct foc_q_gain` (mantissa and shift, value m · 2⁻ˢʰ), duties Q16.
+Every function saturates instead of overflowing; `tests/lib/foc_fixed/src/test_extreme.c` drives each one with
+INT32_MIN/MAX, ± full scale and angle wraps.
+
+| Group | Functions | File |
+|---|---|---|
+| Q primitives | `foc_q_add/sub/neg/abs/min/max/clamp/sat`, `foc_q_mul`, `foc_q_mul_int`, `foc_q_div`, `foc_q_recip`, `foc_q_sqrt`, `foc_q_mag` | `foc_fixed.h`, `q.c` |
+| Gains | `foc_q_gain_ratio` (from an integer ratio), `foc_q_gmul`, `foc_q_gmul_sh` (`q.c`); `foc_q_gain_mul/mul3/ang`, `foc_q_exp_neg` (`gains.c`) | `foc_fixed.h` |
+| Angles | `foc_q_sincos` (quarter-wave table + interpolation), `foc_q_atan2`, `foc_ang_from_rad`, `foc_ang_to_rad`, `foc_ang_diff`, `foc_pos_make` | `foc_fixed.h`, `tables.c` |
+| Scales | `PMSM_BASE_*` (SI integers), `PMSM_PU_*` (DT property → Q3.28), `PMSM_PU_FITS` (the build checks) | `scale.h` |
+
+The per-cycle configuration is per unit: times as t · ω_base, bandwidths as 2πf / ω_base, and `omega_avg_n_max`
+(speed-average window in cycles) set by the caller. `subsys/motor/motor_fixed.c` shows the conversion from the
+devicetree; `tests/sim/src/drive_fixed.c` the conversion from SI for tests.
+
