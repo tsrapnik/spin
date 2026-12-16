@@ -27,7 +27,8 @@ All notable changes to this project are documented here. The format follows
   core (`include/pmsm/foc_fixed.h`, `lib/foc_fixed/`, per-unit Q3.28 on bases derived from the devicetree);
   `motor.h` keeps its functions with `motor_value` = `int32_t` milli-SI units (torque µNm). `motor_basic` and
   `motor_demo` build and run in both; `tests/lib/foc`, `tests/sim`, `tests/motor` have fixed scenarios. On the nucleo the fixed
-  build runs at 20 kHz PWM: `samples/motor_basic/boards/nucleo_c542rc_fixed.overlay`.
+  build runs at 20 kHz PWM: `samples/motor_basic/boards/nucleo_c542rc_fixed.overlay`. Known limit: the motor_demo
+  double tap (housing touch) does not work in the fixed build (`docs/FEATURES.md`).
 - `tests/demos`: the motor_demo applications against double-precision references.
 - `samples/motor_demo`: a double tap on the motor housing switches the application, like the button. Needs the
   housing touch front end on PA4 (`docs/HARDWARE.md`); detector in `src/touch.c`, tests in `tests/touch`. Shell

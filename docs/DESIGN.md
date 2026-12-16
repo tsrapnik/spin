@@ -180,7 +180,7 @@ nucleo_c542rc with `CONFIG_FPU=n` (LOG.md, v6, "F9.1 Sizes", "F9.1 Running-state
 | Core text | 25 132 B fixed vs 17 768 B float (1.41 ×, target ≤ 1.5 × after the user relaxed it from 1 ×) |
 | Flash / RAM | motor_basic 111.7 / 64.8 KB fixed vs 106.1 / 58.2 KB float; motor_demo 124.3 / 46.3 KB vs 119.8 / 40.1 KB |
 | Tests | `tests/lib/foc` shared bodies on both cores, `tests/lib/foc_fixed`, `tests/sim` drive suites, `tests/motor`, `tests/demos`, `tests/touch` on native_sim and native_sim/native/64 (ASan/UBSan); `tests/sim/src/sim.c` suites float-only (fixed equivalents in `tests/lib`) |
-| Bench | Fixed at 20 kHz: HFI start, speed 30 rpm up to `max-speed-rpm`, position moves and hold, all five motor_demo applications. **Open:** a double tap by hand in the fixed build; a false double tap at 2 of 20 application switches (float 0 of 20, FEATURES.md) |
+| Bench | Fixed at 20 kHz: HFI start, speed 30 rpm up to `max-speed-rpm`, position moves and hold, all five motor_demo applications. **Not met:** the housing touch (double tap) does not work in the fixed build: 1 of ≈ 25 taps by hand, a false tap at 2 of 20 application switches (float 0 of 20); accepted by the user, FEATURES.md |
 
 ## Decisions (v6: fixed-point core)
 
