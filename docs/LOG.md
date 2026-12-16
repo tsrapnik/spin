@@ -2797,3 +2797,31 @@ applied). Their numbers, kept as the reference to beat:
 - Container note: the ST-LINK VCP was attached after the devcontainer started; `/dev/ttyACM0` was missing although
   `/sys/class/tty/ttyACM0` existed (`mknod /dev/ttyACM0 c 166 0`). The pyOCD C5 pack was not installed
   (`pyocd pack install stm32c542rct6`).
+
+### F9.1 Sizes and stopped-state timing (2026-12-16)
+
+- **Flash / RAM** (nucleo_c542rc, default 36 kHz DT, linker summary; fixed = `CONFIG_PMSM_FOC_FIXED=y`,
+  `CONFIG_FPU=n`):
+
+  | | motor_basic float | motor_basic fixed | motor_demo float | motor_demo fixed |
+  |---|---|---|---|---|
+  | Flash | 106 132 B | 111 672 B | 119 824 B | 125 020 B |
+  | RAM | 58 152 B | 64 784 B (98.9 %) | 40 096 B | 46 696 B |
+
+  RAM +6.6 KB in both: per-cycle code copied to SRAM, `.ram_text_reloc` 9 216 → 14 848 B, `.ramfunc` 1 664 →
+  2 400 B (`motor_fixed.c` hot part 1 618 B vs 902 B), bss +0.3 KB. motor_basic fixed at 98.9 % RAM is the build
+  that bus-faulted at boot with deferred logging in F9.1 (no stack left); `CONFIG_LOG_MODE_IMMEDIATE` fits.
+- **Core text** (functions in the core archive, `nm -S`): float 17 768 B, fixed 25 858 B (+1 264 B tables in
+  rodata): **1.46 ×, acceptance "fixed ≤ float" missed.** Largest differences: `foc_cycle_step` 4 984 vs 3 272,
+  `foc_seq_step` 4 328 vs 3 816, `foc_obs_step` 1 924 vs 504, `foc_current_step_ab` 796 vs 276, `foc_pi_step`
+  396 vs 120, `emf_error` 688 vs 252, `omega_avg` 700 vs 388, plus helpers the float core gets from the FPU
+  (`foc_q_gain_ratio`, `gmul64`, `foc_q_atan2`, `isqrt64`: ≈ 0.9 KB). Cause: every add, subtract and multiply
+  saturates inline (64-bit sum or product, compare of the high word, the symmetric-range check), and every gain
+  multiply has a variable 64-bit shift; the float core is one instruction per operation.
+- `foc_q_add` / `foc_q_sub` with `__builtin_*_overflow` (ADDS + branch instead of a 64-bit sum and
+  `foc_q_sat`; same results, incl. −FOC_Q_MAX for INT32_MIN): core 25 858 → 25 132 B (−726 B), motor_basic RAM
+  −240 B. Tests unchanged and passing (tests/lib, tests/sim, tests/motor, native_sim + ASan/UBSan).
+- **Stopped state, fixed, 20 kHz** (F0.2 instrumentation, scratch patch): `foc_cycle_step` 260 cycles (float
+  FPU 273), `foc_seq_step` 266 / 270 / 381 min / mean / max (float 276 / 288 / 1131); ISR run 7.37 µs mean
+  (float 7.1 µs at 36 kHz). Running-state numbers not taken: the 24 V supply was off (vbus 0.12 V,
+  under-voltage fault at `motor start`). From F9.2: running ISR 35.8 µs fixed (20 kHz) vs 22.0 µs float.

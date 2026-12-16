@@ -137,16 +137,11 @@ Last twister run (2026-12-16): all of `tests` and `samples` on native_sim, nativ
 (see LOG.md, "F8.2, F8.4").
 
 ### F9 Measure and bench
-- [~] F9.1 Float (FPU) vs fixed numbers: flash, RAM, core text, ISR, 1 ms step. LOG.md.
-  Measured (motor_basic, nucleo, not yet in LOG.md): float 36 kHz ISR run 22.0 µs (F1.3). Fixed at 36 kHz:
-  stop 7.2 µs, but `motor start` overruns the 27.8 µs period and starves the shell (reset needed). Fixed at
-  20 kHz (overlay `pwm-frequency-hz = <20000>; max-duty-permille = <950>`): ISR run mean 37.7 µs / max 38.1 µs
-  (76 % of 50 µs), late 0; flash 111664, RAM 62648 B. First 20 kHz build hit a bus fault at boot in
-  `__aeabi_uldivmod` from a thread (RAM 98.85 % with deferred logging; likely the 768 B log thread stack
-  printing 64-bit values); `CONFIG_LOG_MODE_IMMEDIATE=y` booted. Root cause still to confirm.
-  Open: why the fixed cycle step is ~1.7× the float one (profile `foc_cycle_step` with DWT, check
-  RAM_TEXT placement, `__aeabi_*` calls in the ISR path); decide the fixed build's default PWM frequency;
-  1 ms step time; core text sizes; write all to LOG.md.
+- [~] F9.1 Float (FPU) vs fixed numbers: flash, RAM, core text, ISR, 1 ms step. LOG.md, "F9.1 Sizes and
+  stopped-state timing". Done: flash/RAM of both apps, core text (fixed 1.42 × float: acceptance missed, see the
+  open decision), stopped-state step cycles, running ISR at 20 kHz (35.8 µs, 1.63 × float at 36 kHz). Open:
+  running `foc_cycle_step` / `foc_seq_step` cycles (scratch patch in the F0.2 method; needs 24 V), default PWM
+  frequency of the fixed build (36 kHz does not fit: 20 kHz?), core text decision.
 - [~] F9.2 Bench run of the fixed build (acceptance "Bench"). At 20 kHz (2026-12-16, LOG.md "F9.2 Bench"): HFI start,
   speed 30–1000 rpm, position moves and hold (±720°, 3600°), all five motor_demo applications via the shell: OK.
   Earlier problems resolved: `motor speed 3000` → 1000 rpm is the DT clamp (`max-speed-rpm = <1000>`, same in the
