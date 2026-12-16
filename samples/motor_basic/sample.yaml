@@ -47,3 +47,21 @@ tests:
     extra_configs:
       - CONFIG_PMSM_FOC_FIXED=y
       - CONFIG_FPU=n
+  pmsm.sample.motor_basic.noexcite:
+    # Without CONFIG_PMSM_MOTOR_EXCITE: no helper left unused (-Werror).
+    build_only: true
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_PMSM_MOTOR_EXCITE=n
+  pmsm.sample.motor_basic.fixed.noexcite:
+    build_only: true
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_PMSM_MOTOR_EXCITE=n
