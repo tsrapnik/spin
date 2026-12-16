@@ -22,6 +22,21 @@
 		tick-period-us = <0>;
 	};
 
+	/* Power stages of other drivers, not used by a motor (power_stage_scale.h). */
+	ext_lsb: ext-lsb {
+		compatible = "vnd,pmsm-lsb-power-stage";
+		current-lsb-microamps = <1234>;
+		vbus-lsb-microvolts = <5678>;
+	};
+
+	ext_shunt: ext-shunt {
+		compatible = "vnd,pmsm-shunt-power-stage";
+		adc-vref-millivolts = <3300>;
+		current-sense-micro-ohms = <330000>;
+		current-amp-gain-permille = <1528>;
+		vbus-gain-permille = <16000>;
+	};
+
 	motor0: motor-0 {
 		compatible = "pmsm,motor";
 		power-stage = <&ps0>;

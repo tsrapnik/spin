@@ -170,7 +170,7 @@ already wrote (`include/pmsm/scale.h`); there is nothing new to configure.
 
 | Base | From | Example (FIT1036, IHM16M1) |
 |---|---|---|
-| Current I | 2048 counts of the motor's power stage: `adc-vref-millivolts`, `current-sense-micro-ohms`, `current-amp-gain-permille` (STM32); `current-lsb-microamps` (sim) | 2048 × 1598 µA = 3.27 A |
+| Current I | 2048 counts of the motor's power stage (`PMSM_PS_CURRENT_LSB_UA()`, by property, any driver): `current-lsb-microamps` if the node has it (sim), else `adc-vref-millivolts`, `current-sense-micro-ohms`, `current-amp-gain-permille` (12-bit ADC behind a shunt amplifier: STM32) | 2048 × 1598 µA = 3.27 A |
 | Voltage V | `vbus-max-millivolts` | 30 V |
 | Speed ω (electrical) | `max-speed-rpm` × `pole-pairs` × 2 (headroom) | 950 × 11 × 2 rpm = 2189 rad/s |
 | Time T | 1 / ω | 457 µs |
@@ -189,6 +189,7 @@ The build checks that each motor fits. The messages name the node and the proper
 | `flux-linkage-micro-webers x speed base exceeds 8 voltage bases` | ψ ω > 8 V: the back-EMF at twice the top speed would be beyond 8 × the bus limit | lower `max-speed-rpm` or raise `vbus-max-millivolts` |
 | `trip-current-milliamps exceeds 8 current bases` | trip current beyond the representable range | lower the trip current or change the current sensing |
 | `the PWM period exceeds 8 time bases` | ω T_s > 8 | raise `pwm-frequency-hz` or lower `max-speed-rpm` |
+| `pmsm_power_stage_needs_current_lsb_microamps_vbus_lsb_microvolts_or_shunt_properties` undeclared | the power stage's binding has neither form of count value | add `current-lsb-microamps` and `vbus-lsb-microvolts` to its binding and node (your driver reports the same in `power_stage_info`), or the shunt properties above with `vbus-gain-permille` |
 | `the power stage's full-scale current … must be in 1 uA..2 kA`, `… must be > 0` | a base is zero or too large | check the current-sensing, `vbus-max-millivolts`, `max-speed-rpm`, `pole-pairs` properties |
 
 Resolution follows from the bases: 2⁻²⁸ of 3.27 A is 12 nA, far below one ADC count, so the limits above are about
