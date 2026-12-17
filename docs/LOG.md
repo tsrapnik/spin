@@ -2470,3 +2470,24 @@ detent; flick = 60 mNm for 150 ms to the next detent):
   at boot the axis was electrical 0 + 30°, an arbitrary angle from the rotor's d axis. Bench boot log: motor start
   (offset calibration) at 9 ms, sound at 181 ms (brief run ≈ 170 ms, as estimated), restart at 795 ms; no
   "not played". Before that all twelve tunes played once at 30° / 300 mA in motor_basic, each after a hold + stop.
+
+## Follow-up: knob snap (2026-12-17)
+
+#### Knob: torque turns at the hysteresis edge
+
+- **Wish**: snappier detents, the torque turning round at once and with full force when the rotor leaves the
+  hysteresis zone into the next detent. Reverses the smooth midpoint of "P4.4 motor_demo: knob midpoint" (a ±6°
+  ramp through zero, chosen then because a 30 mNm step felt like a broken bearing ball).
+- **Change** (`knob_step()`): the profile stays flat at −15 mNm (`DEMO_KNOB_MID_NM`) up to 3° past the midpoint
+  (`DEMO_KNOB_HYST_DEG`); on the detent change a latch (`snap`) makes the new detent pull with the full 58 mNm
+  (`DEMO_KNOB_NM`) until the rotor is within the peak distance of it, then the usual profile. Not a function of the
+  angle alone any more: between the peak and the midpoint, arriving pulls 58 mNm, leaving resists 15–58 mNm.
+  `DEMO_KNOB_MID_RAMP_DEG` removed.
+- **Host sweep** of `knob_step()` in 0.08° steps: −15 → +58 mNm in one step at 43.0° (detent 0→1) and back at
+  117.0° (detent 1→0 going down), no other step above the profile's slope.
+- **Open (bench)**: the feel; overshoot past the new detent after the snap (≈ 4× the old mid-level energy; the
+  600 rpm drive cut-off and ζ 0.7 limit it); whether the step is felt as a clean snap or as the old "broken ball".
+- **Bench, first try**: the snap is right but a bit too hard. Snap torque now its own constant `DEMO_KNOB_SNAP_NM`
+  = 40 mNm (the pull is max(40 mNm, profile) until the peak, so it still rises to 58 mNm there). Host sweep:
+  −15 → +40 mNm at 43.0°.
+- **Bench, second try**: 40 mNm still too hard; `DEMO_KNOB_SNAP_NM` = 30 mNm.

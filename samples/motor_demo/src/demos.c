@@ -168,19 +168,14 @@ static struct demo_cmd free_step(struct demo *d, float speed, float dt)
 
 /*
  * Detent profile 0..1 (of DEMO_KNOB_NM) over the distance a (fraction of the
- * spacing, 0..0.5) from a detent: a quarter sine up to the peak, a raised
- * cosine down to the middle level, then flat, and a quarter sine to zero at
- * the midpoint (DEMO_KNOB_MID_RAMP_DEG).
+ * spacing, 0..0.5 + hysteresis) from a detent: a quarter sine up to the
+ * peak, a raised cosine down to the middle level, then flat.
  */
 static float detent_shape(float a)
 {
 	const float p = DEMO_KNOB_PEAK;
 	const float f = DEMO_KNOB_FALL;
 	const float m = DEMO_KNOB_MID_NM / DEMO_KNOB_NM;
-	const float z = DEMO_KNOB_MID_RAMP_DEG / DEMO_DETENT_DEG;
-	/* a is measured from the edge of the dead band: the midpoint is at 0.5 - dead. */
-	const float mid = 0.5f - DEMO_KNOB_DEAD_DEG / DEMO_DETENT_DEG;
-	float g = sinf(0.5f * PI * clampf((mid - a) / z, 0.0f, 1.0f));
 
 	if (a < p) {
 		return sinf(0.5f * PI * a / p);
@@ -188,13 +183,15 @@ static float detent_shape(float a)
 	if (a < f) {
 		return m + (1.0f - m) * 0.5f * (1.0f + cosf(PI * (a - p) / (f - p)));
 	}
-	return m * g;
+	return m;
 }
 
 /*
  * Knob (torque mode, a haptic detent). The rotor is attracted to the
  * present detent #detent, which changes only DEMO_KNOB_HYST_DEG past the
- * midpoint, so angle noise there cannot flip the torque. Around it a
+ * midpoint, so angle noise there cannot flip the torque. On a change the
+ * torque snaps round: the new detent pulls with at least DEMO_KNOB_SNAP_NM
+ * until the rotor reaches its peak, then along the profile. Around it a
  * periodic detent torque (0 within DEMO_KNOB_DEAD_DEG of the detent, so
  * the noisy HFI angle drives nothing at rest: cogging and friction hold the
  * rotor there), beyond the end detents a stiff wall up to the full current.
@@ -237,14 +234,19 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 	x = rel / s - (float)d->detent;
 	while (x > 0.5f + h && d->detent < last) {
 		d->detent++;
+		d->snap = true;
 		x -= 1.0f;
 	}
 	while (x < -0.5f - h && d->detent > 0) {
 		d->detent--;
+		d->snap = true;
 		x += 1.0f;
 	}
 	/* Distance from the edge of the dead band, fraction of the spacing. */
 	a = fmaxf(fabsf(x) - dead, 0.0f);
+	if (a < DEMO_KNOB_PEAK) {
+		d->snap = false;
+	}
 
 	if ((d->detent == 0 && x < 0.0f) || (d->detent == last && x > 0.0f)) {
 		/* Beyond an end detent: as a detent up to its peak, then a ramp to the wall. */
@@ -258,13 +260,12 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 		t = -copysignf(t, x);
 	} else {
 		k = DEMO_KNOB_NM * 0.5f * PI / (DEMO_KNOB_PEAK * s);
-		/*
-		 * Past the midpoint (up to the hysteresis) the next detent pulls:
-		 * the profile mirrored there, continuous through zero.
-		 */
-		t = (fabsf(x) <= 0.5f)
-			    ? -copysignf(DEMO_KNOB_NM * detent_shape(a), x)
-			    : copysignf(DEMO_KNOB_NM * detent_shape(1.0f - fabsf(x) - dead), x);
+		/* Up to the hysteresis past the midpoint the present detent pulls back. */
+		t = DEMO_KNOB_NM * detent_shape(a);
+		if (d->snap) {
+			t = fmaxf(t, DEMO_KNOB_SNAP_NM);
+		}
+		t = -copysignf(t, x);
 		/* Not close to a detent: there it would feed an oscillation. */
 		if (fabsf(d->w) >= DEMO_FREE_MIN_RPM * RPM &&
 		    fabsf(x) > DEMO_KNOB_FF_OFF_DEG / DEMO_DETENT_DEG) {
@@ -326,6 +327,7 @@ struct demo_cmd demo_enter(struct demo *d, enum demo_app app, float pot, float p
 		/* Detent 0 here; the others follow clockwise. */
 		d->base = pos;
 		d->detent = 0;
+		d->snap = false;
 		d->w_knob = 0.0f;
 		d->w = 0.0f;
 		c = torque_cmd(0.0f);

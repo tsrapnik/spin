@@ -75,6 +75,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `samples/motor_demo` knob: snappier detents. The pull back holds 15 mNm up to 3° past the midpoint, where the
+  torque turns at once to 30 mNm (`DEMO_KNOB_SNAP_NM`) towards the next detent, held until the rotor reaches that detent's
+  peak (was a smooth ±6° ramp through zero at the midpoint). `DEMO_KNOB_MID_RAMP_DEG` removed.
+
 - `samples/motor_demo`: the triple twist of the rotor no longer switches the application (`src/twist.c` removed);
   the double tap on the housing replaces it. The last column of `demo log` marks a double tap.
 

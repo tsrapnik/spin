@@ -63,6 +63,7 @@ struct demo {
 	float base;   /**< Reference position of the application, rad. */
 	float last;   /**< Last commanded value (speed or position). */
 	int detent;   /**< DEMO_KNOB: present detent (with hysteresis). */
+	bool snap;    /**< DEMO_KNOB: just switched, full pull until the detent's peak. */
 	float w_knob; /**< DEMO_KNOB: filtered fast speed, rad/s. */
 	bool upper;   /**< DEMO_MULTITURN: at the far position. */
 	float w;      /**< DEMO_FREE, DEMO_KNOB: measured speed (10 ms), rad/s. */
@@ -90,9 +91,9 @@ struct demo {
  * this profile (plus friction compensation and damping): 0 within
  * DEMO_KNOB_DEAD_DEG of a detent, from there rising to this peak
  * DEMO_KNOB_PEAK of the spacing further out, falling
- * to DEMO_KNOB_MID_NM by DEMO_KNOB_FALL, flat from there and through zero at
- * the midpoint along a smooth ramp of +-DEMO_KNOB_MID_RAMP_DEG: no point
- * between two detents is at rest but the midpoint itself.
+ * to DEMO_KNOB_MID_NM by DEMO_KNOB_FALL, flat from there up to
+ * DEMO_KNOB_HYST_DEG past the midpoint. There the torque snaps: the next
+ * detent pulls with DEMO_KNOB_SNAP_NM until the rotor reaches its peak.
  */
 #define DEMO_KNOB_NM            0.058f
 /**
@@ -111,14 +112,6 @@ struct demo {
  */
 #define DEMO_KNOB_MID_NM        0.015f
 /**
- * Knob: half width of the ramp through zero at the midpoint, deg. A step there
- * (the torque jumping from +DEMO_KNOB_MID_NM to -DEMO_KNOB_MID_NM) felt like a
- * broken bearing ball; over +-6 deg it is a smooth tip over. The rotor can
- * only stop within ~0.5 deg of the midpoint (friction 2 mNm), where angle
- * noise and the cogging tip it either way.
- */
-#define DEMO_KNOB_MID_RAMP_DEG  6.0f
-/**
  * Knob: beyond an end detent first the detent profile up to its peak, then a
  * wall rising to this torque (above max current: all of it), Nm.
  */
@@ -135,11 +128,16 @@ struct demo {
  */
 #define DEMO_KNOB_DEAD_DEG      0.5f
 /**
- * Knob: the present detent changes this far past the midpoint, deg. The
- * torque is a function of the angle alone (continuous through the
- * midpoint), so this only keeps the bookkeeping from chattering.
+ * Knob: the present detent changes this far past the midpoint, deg, and with
+ * it the torque, at once from -DEMO_KNOB_MID_NM to +DEMO_KNOB_SNAP_NM (snap). The
+ * width keeps angle noise from flipping it back and forth.
  */
 #define DEMO_KNOB_HYST_DEG      3.0f
+/**
+ * Knob: after the snap the new detent pulls with at least this until the rotor
+ * reaches its peak, Nm. The full DEMO_KNOB_NM and 40 mNm were too hard.
+ */
+#define DEMO_KNOB_SNAP_NM       0.030f
 /** Knob: damping ratio of the detent spring and of the wall ... */
 #define DEMO_KNOB_ZETA          0.7f
 /**

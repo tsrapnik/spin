@@ -37,7 +37,9 @@ green LED blinks the number of the running application every 2.5 s.
    stays there up to the midpoint, with the friction compensated
    beyond 4°, so a detent is clearly felt, turning from detent to detent is
    light and it always snaps in. The present detent changes only 3° past
-   the midpoint (angle noise there cannot flip the torque). Past detent 0
+   the midpoint (angle noise there cannot flip the torque); there the
+   torque snaps round at once: the next detent pulls with at least 30 mNm
+   until the rotor reaches its peak, then along the profile. Past detent 0
    or 3 the same rise to 58 mNm, then a wall reaching the full current 10°
    further. Damped with ζ 0.7: in the 0.5° band on the drive's smooth speed,
    from 3° past it on the 1 ms speed. Above 600 rpm the knob only brakes,
