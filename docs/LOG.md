@@ -2920,3 +2920,111 @@ applied). Their numbers, kept as the reference to beat:
   build at 36 kHz too (r = V_d / V_bus = 209 · 10⁻⁴, motor at 270 rpm, 24.2 V): the front end gives no signal now,
   so the float/fixed comparison at 20 kHz without a hand was not possible. Expected from the front end alone at
   20 kHz: k = R_L f C_m 0.080 → 0.044, v_out −43 %, ratio noise ≈ 1.75 × (FEATURES.md item stands).
+
+## v8: speed-up of both cores (2026-12-20)
+
+Review of two earlier drafts (`tmp/fixed-opt-v8.patch`: fixed core, `tmp/float-opt.patch`: float core and ISR glue),
+taken over step by step on branch `fixed-point` after verification; each step built, tested and measured before the
+next. User rule: optimise wherever control is not visibly affected; Claude decides and commits.
+
+### Method
+
+- **On-target core benchmark** (scratch app, not committed): the sim drive (`tests/sim/src/drive.c`, plant +
+  core + sequencer, FIT1036 salient plant, HFI config; plant with one substep) on nucleo_c542rc at 144 MHz, core in
+  SRAM (`CONFIG_PMSM_RAM_TEXT`), DWT cycles around `foc_cycle_step` / `foc_seq_step` / `foc_speed_step` via
+  `--wrap`, IRQs locked per call. Deterministic: same input every run. Phases: stop, HFI hold at 0 rpm, 150, 400,
+  −150 rpm (HF path), v1 drive at 150 and 400 rpm (align/I/f/observer, no HFI). Drive at 20 kHz in both builds.
+- **Bit-exactness**: FNV hash of every duty, θ̂, ω̂, |ê| per phase; a change counted as exact only with all hashes
+  unchanged.
+- **Bench** `ps timing` with the motor running: not possible, the 24 V supply was off (vbus 0.04 V). Stopped-state
+  ISR measured instead (motor_basic, both builds).
+
+### Review findings on the drafts
+
+- **O1 gain multiply** (v8): `foc_q_gmul_sh` allows sh + extra = 63, where the fast path shifted an `int32_t` by 32
+  (undefined). Fast path limited to sh 31..62; `test_gmul_exact` extended to 63.
+- **O1 size**: both paths inline at every gain site cost 1.2 KiB SRAM text; fixed motor_basic no longer linked (RAM
+  overflow 560 B, 1 024 B with O7), fixed core text 1.56 × float (limit 1.5 ×). Now only the sh 31..62 path inline,
+  the general path one function in `q.c`; the eight per-cycle sites with gains ≥ 1/8 (EMF normalisation, HF error,
+  HF schedule, speed average; found with a call-site histogram on the host) use `foc_q_gmul_big()` (general formula
+  inline). Result: faster than the all-inline draft (HFI hold 3 816 vs 3 835 cycles) and smaller than the baseline.
+- **O2/O3** (fixed square roots): gain only ≈ 40 cycles (1 %), kept (error ≤ 3e-6, +134 B). They flipped
+  `tests/sim` `test_over_current`, which injected exactly `i_trip`: the sign of the ±1 mA no-load phase current
+  decided the trip. Now 1.1 · `i_trip` (both cores; a test input, not a tolerance).
+- **O4** (speed average in the thread): kept as drafted. Checked: lock-free ring read (14-entry margin, retry), the
+  window refinement, behaviour in STOP (value held as before; zeroed on the first step after a restart). Status and
+  trace now see ω̂_f updated per sequencer step; the HF schedule uses a value ≤ 1 ms old.
+- **O7** (shared sin/cos): exact; float −50 cycles, fixed HF path ±0 (its sin/cos is a cheap table lookup), Clarke
+  once −140 on the fixed v1 path.
+- **Float C1–C7, I1–I3**: verified as drafted (C1: `foc_sincos` gives the same result below π/4; C2: `step_mix`
+  always runs `emf_error`; C3: rings index the same entries; C5: `foc_wrap_pi` rounds, so one wrap is enough; I3:
+  enable pins start inactive and `enable` masks the ADC interrupt). The draft left fixed `sample_current()` in flash
+  for lack of RAM; with the RAM now free it went to SRAM — and exposed the boot fault below.
+
+### Main stack overflow at boot (fixed build)
+
+- Fixed motor_basic with `sample_current()` in SRAM halted at boot: `K_ERR_STACK_CHK_FAIL` in thread `main` (PSPLIM
+  guard; garbage PC in the frame). Boots with `CONFIG_LOG_MODE_IMMEDIATE`. Same symptom as v6 "F9.1 boot fault with
+  deferred logging", root cause not found then.
+- Cause: device init runs on the main thread's stack (1 024 B). `motor_num_init()` held copies of `foc_cycle_cfg` and
+  `foc_seq_cfg` (508 B frame) under `foc_cycle_init()`. High-water mark (stack pre-filled, 2 KiB): **1 056 B**.
+  Depends on inlining, so unrelated changes made it come and go.
+- Fix: each configuration in its own non-inlined function. Fixed 1 056 → **848 B**, float **624 B**. Both builds of
+  motor_basic and motor_demo boot.
+
+### Before/after
+
+`foc_cycle_step`, mean cycles per call (on-target benchmark, 20 kHz drive, 144 MHz; max within +30 of the mean):
+
+| Phase | Fixed base | Fixed after | Saved | Float base | Float after | Saved |
+|---|---|---|---|---|---|---|
+| stop | 223 | 233 | −10 | 245 | 251 | −6 |
+| HFI hold 0 rpm | 4 103 | 3 578 | 525 (12.8 %) | 2 360 | 1 983 | 377 (16.0 %) |
+| 150 rpm (HF blend) | 4 197 | 3 581 | 616 (14.7 %) | 2 362 | 1 985 | 377 (16.0 %) |
+| 400 rpm | 3 954 | 3 343 | 611 (15.5 %) | 2 296 | 1 914 | 382 (16.6 %) |
+| −150 rpm | 4 206 | 3 591 | 615 (14.6 %) | 2 362 | 1 985 | 377 (16.0 %) |
+| v1 150 rpm | 3 591 | 2 852 | 739 (20.6 %) | 1 895 | 1 520 | 375 (19.8 %) |
+| v1 400 rpm | 3 599 | 2 853 | 746 (20.7 %) | 1 895 | 1 520 | 375 (19.8 %) |
+
+Step by step (HFI hold / 150 rpm / v1 150 rpm):
+
+| Step | Fixed | Float | Exact |
+|---|---|---|---|
+| Base 3079c2a | 4 103 / 4 197 / 3 591 | 2 360 / 2 362 / 1 895 | — |
+| O1 gain fast path (all inline) | 3 872 / 3 955 / 3 335 | — | yes |
+| O7 shared sin/cos, Clarke once | 3 876 / 3 957 / 3 195 | 2 307 / 2 310 / 1 817 | yes |
+| General gain path out of line, `_big` sites | 3 857 / 3 947 / 3 222 | — | yes |
+| O2/O3 fixed square roots | 3 816 / 3 908 / 3 184 | — | ≤ 3e-6 |
+| O4 speed average in the thread | 3 578 / 3 581 / 2 852 | 2 152 / 2 155 / 1 660 | window exact |
+| C1–C4, C7 float redundancies | — | 2 018 / 2 020 / 1 521 | yes |
+| C5, C6 | — | 1 983 / 1 985 / 1 520 | ≈ 1 ulp |
+
+- Thread side (once per ms): `foc_speed_step` float 624, fixed 995 (0 rpm) – 1 284 cycles; `foc_seq_step` float
+  245–284 → 260–293, fixed 309–314 → 341–349 (general gain path now a call from flash into SRAM). Net CPU: at
+  20 kHz the average moved out of 20 cycles × ≈ 250–330 per ms.
+- Expected bench ISR at 150 rpm, from the saved core cycles (not measured, no 24 V): fixed 35.8 → ≈ 31.5 µs (20 kHz,
+  63 % of the period), float 24.4 → ≈ 21.8 µs (36 kHz, 78 %). Fixed at 36 kHz (27.8 µs) still does not fit.
+
+Stopped-state ISR, `ps timing` mean (nucleo, 1 s windows):
+
+| | Base | After |
+|---|---|---|
+| motor_basic float (36 kHz) | 7 104 ns | 6 139 ns (−13.6 %) |
+| motor_basic fixed (20 kHz) | 7 250 ns | 6 194 ns (−14.6 %) |
+| motor_demo float / fixed | — | 5 729 / 5 646 ns |
+
+Sizes (nucleo_c542rc; fixed with the 20 kHz overlay and `CONFIG_FPU=n`; core text = `lib/foc*` archive):
+
+| | Base | After |
+|---|---|---|
+| Core text float / fixed | 17 792 / 26 396 B (1.48 ×) | 19 090 / 26 778 B (1.40 ×) |
+| motor_basic float flash / RAM | 106 124 / 58 152 B | 107 412 / 58 528 B |
+| motor_basic fixed flash / RAM | 110 944 / 64 432 B | 110 792 / 63 368 B |
+| motor_demo float flash / RAM | 119 892 / 40 096 B | 121 164 / 40 472 B |
+| motor_demo fixed flash / RAM | 124 360 / 46 344 B | 124 192 / 45 280 B |
+
+- Fixed motor_basic links no soft-float routine (`nm`). Float RAM +376 B: inlined PI and sin/cos in SRAM.
+- Tests: `scripts/lint.sh` all steps (format, checkpatch, GCC analyzer, twister on native_sim,
+  native_sim/native/64 with ASan/UBSan and nucleo_c542rc builds): 1 016 of 1 016 cases pass, tolerances unchanged.
+
+Open: bench `ps timing` with the motor running in both builds (24 V off on 2026-12-20).

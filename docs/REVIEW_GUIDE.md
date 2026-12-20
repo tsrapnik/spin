@@ -177,8 +177,14 @@ Check:
   while a fault is pending. A fault while off is dropped ("nothing to protect") — agree?
 - `check()`: only the three phase currents and V_bus. No over-temperature, no current derivative, no stall check
   (R-02).
-- `omega_avg()`: the angle history window, fractional interpolation, the `th_rot` trick for flips. The window is
-  capped at 6.4 ms (`FOC_OMEGA_AVG_T_MAX`).
+- `push_angle()` and `foc_speed_step()` (`speed.c`, thread): the ISR writes θ̂ − th_rot into a 256-entry ring and
+  publishes the count with a release store; the thread reads lock-free and retries if the writer came within 14
+  entries of what it read. Check the margin (`FOC_SPEED_RING` − `FOC_OMEGA_AVG_MAX` − 2) against the longest
+  thread delay: 14 cycles at 20 kHz is 0.7 ms, after 4 failed tries the step keeps the last value. The window is
+  capped at 240 cycles (6.4 ms at 36 kHz).
+- `foc_q_gmul_sh_()` (`foc_fixed.h`): the sh 31..62 path drops saturation (|m| < 2³¹ bounds the result) and
+  rounds on the high word; other shifts call the general path out of line. Per-cycle sites with gains ≥ 1/8 use
+  `foc_q_gmul_big()`. `test_gmul_exact` compares all shifts 1..63 with the reference.
 - `hfi_schedule()`: injection and weight rise at once, fall at the fade rate; schedule speed min(|ω_f|, |e|/ψ).
 - `count_turns()`: valid while |ω|·T_s < π. With w_max = 2 × max speed (motor.c, `W_MAX_ELEC`) that holds by a
   wide margin — check for your top speed and PWM.
@@ -376,7 +382,7 @@ LOG.md Z5.3, P4.4, M5.5; host `sizeof` for the structs; footprint from a `motor_
 |---|---|
 | Interrupt, align-if (v1) | ≈ 14 µs mean at 144 MHz (≈ 2000 cycles incl. entry and ADC reads) |
 | Interrupt, HF injection | ≈ 20.5 µs mean (`foc_cycle_step` ≈ 2370 cycles), with HF angle correction 21.9 µs |
-| `struct foc_cycle` | ≈ 2.0 KiB (speed-average history 1 KiB, HF angle table 0.5 KiB) |
+| `struct foc_cycle` | ≈ 2.0 KiB (angle ring for the speed average 1 KiB, HF angle table 0.5 KiB) |
 | `struct foc_seq` | ≈ 1.5 KiB (≈ 1.2 KiB of it detent fits and per-turn alignment state) |
 | Trace buffer (`CONFIG_PMSM_MOTOR_TRACE`) | 28 KiB per motor at the default 1024 samples |
 | `CONFIG_PMSM_RAM_TEXT` | ≈ 9 KiB SRAM |

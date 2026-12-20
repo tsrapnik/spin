@@ -186,19 +186,20 @@ measurement (header comment, "Non-finite values").
 
 | Group | Functions / types | File |
 |---|---|---|
-| Helpers | `foc_clampf`, `foc_sanitizef`, `foc_wrap_pi`, `foc_sincos`, `struct foc_pos` + `foc_pos_add/sub/diff` (unwrapped angles as turns + angle) | `foc.h`, `transforms.c` |
+| Helpers | `foc_clampf`, `foc_sanitizef`, `foc_wrap_pi`, `foc_sincos`, `foc_sincos_small` (|x| ≤ 0.785, no range reduction), `struct foc_pos` + `foc_pos_add/sub/diff` (unwrapped angles as turns + angle) | `foc.h`, `transforms.c` |
 | Transforms | `foc_clarke`, `foc_inv_clarke`, `foc_park`, `foc_inv_park`, `foc_limit_circle`, `foc_q_limit` | `foc.h`, `transforms.c` |
 | Modulation | `foc_svpwm`, `foc_svpwm_vmax`, `foc_duty_to_ab` | `svpwm.c` |
 | PI and gains | `foc_pi_init/step/reset`, `foc_gains_current/speed/pll`, `foc_torque_constant` | `pi.c`, `gains.c` |
-| Current loop | `struct foc_current`, `foc_current_init/step/step_ab/reset` | `foc.c` |
+| Current loop | `struct foc_current`, `foc_current_init/step/step_ab/step_sc/reset` (`step_sc`: with the sin/cos of the angle given, e.g. the PLL's) | `foc.c` |
 | Observer | `struct foc_duty_hist` (duty delay), `struct foc_obs`, `foc_obs_init/step/reset` | `observer.c` |
 | PLL | `struct foc_pll`, `foc_pll_init/reset/step/step_err/step_mix` | `pll.c` |
-| HF injection | `struct foc_hfi`, `foc_hfi_init/reset/split/error/inject/applied/axis` | `foc.h` (per-cycle, inline), `hfi.c` |
+| HF injection | `struct foc_hfi`, `foc_hfi_init/reset/split/error/inject/applied/axis/cur` | `foc.h` (per-cycle, inline), `hfi.c` |
 | Harmonics | `struct foc_harm`, `foc_harm_eval(_n)`, `struct foc_harm_fit` + `foc_harm_fit_init/add/get` | `harm.c` |
 | Per-cycle controller (ISR) | `struct foc_cycle_cfg`, `foc_cycle_init`, `foc_cycle_step`, `foc_cycle_trip` | `cycle.c` |
+| Speed average (thread) | `struct foc_speed`, `foc_speed_init/step`: 60° average of the cycle's angle ring + low-pass, every sequencer step before `foc_seq_step()`; the result goes into `foc_status.omega_f` and the sequencer forwards it in `foc_cmd.omega_f`; `FOC_OMEGA_AVG_MAX` 240 cycles | `speed.c` |
 | Sequencer (thread) | `struct foc_seq_cfg`, `foc_seq_init/step/start/stop`, `foc_seq_set_speed/position/current`, `foc_seq_set_gains/speed_filter/observer/observer_feedback`, detent: `foc_seq_set_detent(_mech)`, `foc_seq_fit_start/stop(_mech)`, `foc_seq_mech_align_start/stop` | `seq.c` |
 
-The drive is `foc_cycle_step()` every PWM period plus `foc_seq_step()` every millisecond, connected by
+The drive is `foc_cycle_step()` every PWM period plus `foc_speed_step()` and `foc_seq_step()` every millisecond, connected by
 `struct foc_cmd` / `struct foc_status`. The sim harness [tests/sim/src/drive.c](../tests/sim/src/drive.c) shows the
 smallest complete loop (plant, cycle, sequencer) without Zephyr devices.
 
@@ -213,8 +214,8 @@ INT32_MIN/MAX, ± full scale and angle wraps.
 
 | Group | Functions | File |
 |---|---|---|
-| Q primitives | `foc_q_add/sub/neg/abs/min/max/clamp/sat`, `foc_q_mul`, `foc_q_mul_int`, `foc_q_div`, `foc_q_recip`, `foc_q_sqrt`, `foc_q_mag` | `foc_fixed.h`, `q.c` |
-| Gains | `foc_q_gain_ratio` (from an integer ratio), `foc_q_gmul`, `foc_q_gmul_sh` (`q.c`); `foc_q_gain_mul/mul3/ang`, `foc_q_exp_neg` (`gains.c`) | `foc_fixed.h` |
+| Q primitives | `foc_q_add/sub/neg/abs/min/max/clamp/sat`, `foc_q_mul`, `foc_q_mul_int`, `foc_q_div`, `foc_q_recip`, `foc_q_sqrt`, `foc_q_sqrt_approx` (−4..+1 LSB, per cycle), `foc_q_inv_mag` (1/\|v\| as a gain and \|v\|, < 3e-6), `foc_q_mag` | `foc_fixed.h`, `q.c` |
+| Gains | `foc_q_gain_ratio` (from an integer ratio), `foc_q_gmul`, `foc_q_gmul_sh`, `foc_q_gmul_big`/`foc_q_gmul_sh_big` (same result, general path inline: per-cycle sites with gains ≥ 1/8) (`q.c`); `foc_q_gain_mul/mul3/ang`, `foc_q_exp_neg` (`gains.c`) | `foc_fixed.h` |
 | Angles | `foc_q_sincos` (quarter-wave table + interpolation), `foc_q_atan2`, `foc_ang_from_rad`, `foc_ang_to_rad`, `foc_ang_diff`, `foc_pos_make` | `foc_fixed.h`, `tables.c` |
 | Scales | `PMSM_BASE_*` (SI integers), `PMSM_PU_*` (DT property → Q3.28), `PMSM_PU_FITS` (the build checks) | `scale.h` |
 

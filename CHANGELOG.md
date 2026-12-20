@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Faster per-cycle code (v8, LOG.md "v8"): `foc_cycle_step` at 150 rpm (HF injection) on the nucleo 4 197 → 3 581
+  cycles fixed, 2 362 → 1 985 float; stopped ISR 7.1 → 6.1–6.2 µs. Bit-identical except the speed average timing,
+  the fixed square roots (≤ 3e-6) and two float changes of about 1 ulp.
+- The 60° speed average runs in the thread (both cores): new `struct foc_speed` / `foc_speed_init()` /
+  `foc_speed_step()`, called before every `foc_seq_step()`; the ISR only stores the PLL angle. Callers of the core
+  without the `pmsm,motor` device must add the call and copy the result into `foc_status.omega_f`; the sequencer
+  passes it to the cycle as the new `foc_cmd.omega_f`. `FOC_OMEGA_AVG_MAX` 256 → 240.
+- New: `foc_current_step_sc()`, `foc_sincos_small()`, `foc_hfi_cur()` (float); `foc_q_gmul_big()`,
+  `foc_q_gmul_sh_big()`, `foc_q_inv_mag()`, `foc_q_sqrt_approx()` (fixed). `foc_pi_step()` is inline.
+
 - `samples/motor_demo`: application logic (`src/demos.c`), touch detector and `src/main.c` in integer arithmetic
   in both builds; `demos.h` units mrad, mrad/s, µNm, µs, pot in ppm. `demo show` and `demo log` print without
   floating point (same columns and units).
@@ -120,6 +130,9 @@ All notable changes to this project are documented here. The format follows
   low-passed at 70 Hz: i_q noise at hold 20 → 3.8 mA, the hiss is gone.
 
 ### Fixed
+
+- Fixed build: boot fault of `motor_basic` on the nucleo (v6 "F9.1", unexplained then): the motor init overflowed
+  the 1 KiB main stack (1 056 B). Now 848 B (float 624 B).
 
 - Docs brought in line with the code: `pmsm,motor` binding example (measured inertia, bench limits), no
   "motor detent" shell command exists, all `motor` shell commands listed, trace sample size (28 bytes),

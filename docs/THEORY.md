@@ -233,10 +233,11 @@ lock and falls off as |ê|² below e_min. With it, acquisition from any preload 
 the PLL from the forced angle.
 
 **Speed feedback.** The PLL output carries Kp × the angle error of every cycle, and the speed loop samples it
-once per millisecond. The ISR therefore averages the PLL speed over the last 60° of electrical rotation
+once per millisecond. It therefore uses the PLL speed averaged over the last 60° of electrical rotation
 (`speed-average-degrees`): (θ̂[k] − θ̂[k−x])/(x·T_s), x from the speed. That cancels the angle wobble at 6·f_e
 from 5th/7th back-EMF harmonics at any speed (on the FIT1036: speed-feedback spread 29 → 9 rpm sd at 400 rpm,
-see BRINGUP.md, stage 10).
+see BRINGUP.md, stage 10). The ISR stores θ̂ every cycle; the 1 kHz thread forms the difference from that
+history, so the window is exact to the cycle while the work runs once per millisecond.
 
 ## Zero speed: HF injection
 
