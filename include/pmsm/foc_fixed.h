@@ -237,23 +237,34 @@ struct foc_q_gain foc_q_gain_ratio(int64_t num, int64_t den);
 /** \cond INTERNAL_HIDDEN */
 /*
  * m x 2^-sh, rounded and saturated: ((p >> (sh - 1)) + 1) >> 1 with
- * p = m x, |p| < 2^62. For sh >= 31 (gains below 1, most of them) it needs
- * neither the variable 64-bit shift nor the saturation, because the result
- * stays within (-2^31, 2^31): with P = p >> (sh - 1), the result
- * floor((P + 1) / 2) is floor(P / 2) + (P & 1) = (p >> sh) + bit sh - 1 of p,
- * and q = p >> 31 fits in 32 bits (floor shifts compose):
+ * p = m x, |p| < 2^62 (m != INT32_MIN; no gain constructor makes it).
+ * Out of line (q.c): the general path, a variable 64-bit shift and the
+ * saturation. Inline: sh 31..62 (gains below 1, most of them), where the
+ * result stays within (-2^31, 2^31) and needs neither: with
+ * P = p >> (sh - 1), floor((P + 1) / 2) = (p >> sh) + bit sh - 1 of p, and
+ * q = p >> 31 fits in 32 bits (floor shifts compose):
  * - sh 32..62: (q >> (sh - 31)) + ((q >> (sh - 32)) & 1);
  * - sh == 31: q + bit 30 of p.
  * sh 63 (foc_q_gmul_sh() allows sh + extra = 63) takes the general path: the
- * 32-bit shift by sh - 31 = 32 would be undefined. Needs m != INT32_MIN
- * (no gain constructor makes it). Bit-identical to the general formula
+ * 32-bit shift by sh - 31 = 32 would be undefined.
+ * Only the short path inline: both inline at every gain site cost 1.2 KiB
+ * of SRAM text (LOG.md, v8); per-cycle sites with gains of 1/8 and more use
+ * foc_q_gmul_big(). Bit-identical to the general formula
  * (tests/lib/foc_fixed test_gmul_exact).
  */
+foc_q foc_q_gmul_slow_(int32_t m, int32_t x, unsigned int sh);
+
+/* The general path inline (foc_q_gmul_big()). */
+FOC_INLINE foc_q foc_q_gmul_gen_(int32_t m, int32_t x, unsigned int sh)
+{
+	/* Shift by sh - 1, round with the last bit: one variable 64-bit shift. */
+	return foc_q_sat(((((int64_t)m * x) >> (sh - 1U)) + 1) >> 1);
+}
+
 FOC_INLINE foc_q foc_q_gmul_sh_(int32_t m, int32_t x, unsigned int sh)
 {
-	int64_t p = (int64_t)m * x;
-
 	if (sh >= 31U && sh <= 62U) {
+		int64_t p = (int64_t)m * x;
 		int32_t q = (int32_t)(p >> 31);
 
 		if (sh == 31U) {
@@ -261,8 +272,7 @@ FOC_INLINE foc_q foc_q_gmul_sh_(int32_t m, int32_t x, unsigned int sh)
 		}
 		return (q >> (sh - 31U)) + ((q >> (sh - 32U)) & 1);
 	}
-	/* Shift by sh - 1, round with the last bit: one variable 64-bit shift. */
-	return foc_q_sat(((p >> (sh - 1U)) + 1) >> 1);
+	return foc_q_gmul_slow_(m, x, sh);
 }
 /** \endcond */
 
@@ -270,6 +280,18 @@ FOC_INLINE foc_q foc_q_gmul_sh_(int32_t m, int32_t x, unsigned int sh)
 FOC_INLINE foc_q foc_q_gmul(struct foc_q_gain g, foc_q x)
 {
 	return foc_q_gmul_sh_(g.m, x, g.sh);
+}
+
+/**
+ * \brief As foc_q_gmul() (same result), always by the general formula inline.
+ *
+ * For per-cycle sites whose gain is mostly 1/8 or more (shift below 31,
+ * e.g. a reciprocal): there foc_q_gmul() would test the shift and call its
+ * general path out of line.
+ */
+FOC_INLINE foc_q foc_q_gmul_big(struct foc_q_gain g, foc_q x)
+{
+	return foc_q_gmul_gen_(g.m, x, g.sh);
 }
 
 /** \} */
@@ -411,6 +433,13 @@ FOC_INLINE struct foc_q_gain foc_q_recip(foc_q b)
 FOC_INLINE foc_q foc_q_gmul_sh(struct foc_q_gain g, int32_t x, unsigned int extra)
 {
 	return foc_q_gmul_sh_(g.m, x, g.sh + extra);
+}
+
+/** \brief As foc_q_gmul_sh() (same result), by the general formula inline (see foc_q_gmul_big()).
+ */
+FOC_INLINE foc_q foc_q_gmul_sh_big(struct foc_q_gain g, int32_t x, unsigned int extra)
+{
+	return foc_q_gmul_gen_(g.m, x, g.sh + extra);
 }
 
 /** \} */
@@ -1005,9 +1034,9 @@ FOC_INLINE foc_q foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
 		return 0;
 	}
 	/* q / d; |q / d| > 8 saturates and the clamp below takes it. */
-	foc_q r = foc_q_gmul(foc_q_recip(d.d), d.q);
+	foc_q r = foc_q_gmul_big(foc_q_recip(d.d), d.q);
 
-	return foc_q_clamp(foc_q_gmul(h->k_eps, r), -FOC_Q_ONE, FOC_Q_ONE);
+	return foc_q_clamp(foc_q_gmul_big(h->k_eps, r), -FOC_Q_ONE, FOC_Q_ONE);
 }
 
 /** \brief Injection voltage applied in the period the latest sample ends. */

@@ -92,6 +92,12 @@ foc_q foc_q_sqrt(foc_q x)
 	return (foc_q)isqrt64((uint64_t)x << FOC_Q_FRAC);
 }
 
+/* The general path of foc_q_gmul() out of line (see foc_q_gmul_sh_()). */
+foc_q foc_q_gmul_slow_(int32_t m, int32_t x, unsigned int sh)
+{
+	return foc_q_gmul_gen_(m, x, sh);
+}
+
 foc_q foc_q_mag(foc_q a, foc_q b)
 {
 	uint64_t ua = mag64(a);

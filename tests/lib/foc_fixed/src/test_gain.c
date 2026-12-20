@@ -139,6 +139,7 @@ ZTEST(foc_fixed_gain, test_gmul_exact)
 
 			zassert_equal(foc_q_gmul(g, x), gmul_ref(m, x, sh), "m %d x %d sh %u", m, x,
 				      sh);
+			zassert_equal(foc_q_gmul_big(g, x), gmul_ref(m, x, sh));
 			if (sh + 4U <= 63U) {
 				zassert_equal(foc_q_gmul_sh(g, x, 4U), gmul_ref(m, x, sh + 4U));
 			}

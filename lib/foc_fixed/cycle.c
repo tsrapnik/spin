@@ -226,7 +226,7 @@ static foc_q omega_avg(struct foc_cycle *c)
 	}
 
 	foc_q den = foc_q_mul(foc_q_abs(c->omega_f), c->ts); /* rad per cycle */
-	int32_t x = (den > 0) ? foc_q_gmul_sh(foc_q_recip(den), c->avg_rad, 12U) : c->avg_n_max;
+	int32_t x = (den > 0) ? foc_q_gmul_sh_big(foc_q_recip(den), c->avg_rad, 12U) : c->avg_n_max;
 
 	x = (x < (1 << 16)) ? (1 << 16) : ((x > c->avg_n_max) ? c->avg_n_max : x);
 
@@ -236,7 +236,7 @@ static foc_q omega_avg(struct foc_cycle *c)
 	foc_ang b = th_at(c, n + 1U);
 	foc_ang th_old = a + (uint32_t)(int32_t)(((int64_t)frac * foc_ang_diff(b, a)) >> 16);
 	int32_t t20 = foc_q_gmul(c->k_ang2w, foc_ang_diff(th, th_old));
-	foc_q w = foc_q_gmul_sh(foc_q_recip(x), t20, 4U);
+	foc_q w = foc_q_gmul_sh_big(foc_q_recip(x), t20, 4U);
 
 	return foc_q_clamp(w, -c->w_max, c->w_max);
 }
@@ -335,7 +335,7 @@ static foc_q hfi_speed_weight(const struct foc_cycle *c, foc_q w)
 	foc_q k;
 
 	if (c->hfi_k_span.m != 0) {
-		k = foc_q_gmul(c->hfi_k_span, foc_q_sub(c->hfi_w_hi, w));
+		k = foc_q_gmul_big(c->hfi_k_span, foc_q_sub(c->hfi_w_hi, w));
 	} else {
 		k = (w < c->hfi_w_hi) ? FOC_Q_ONE : 0;
 	}
@@ -351,7 +351,7 @@ static foc_q hfi_sched_speed(const struct foc_cycle *c)
 {
 	foc_q w = foc_q_abs(c->omega_f);
 
-	return (c->hfi_inv_psi.m != 0) ? foc_q_min(w, foc_q_gmul(c->hfi_inv_psi, c->e_mag)) : w;
+	return (c->hfi_inv_psi.m != 0) ? foc_q_min(w, foc_q_gmul_big(c->hfi_inv_psi, c->e_mag)) : w;
 }
 
 static void hfi_schedule(struct foc_cycle *c, bool run, bool hf, bool entered)

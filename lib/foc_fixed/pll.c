@@ -58,7 +58,7 @@ static foc_q emf_error(struct foc_pll *p, struct foc_ab e, foc_q *f)
 	foc_q mag = foc_q_mag(e.alpha, e.beta);
 	struct foc_q_gain inv = foc_q_recip(foc_q_max(mag, p->e_min));
 	/* Normalised: magnitude <= 1 (falls off below e_min). */
-	struct foc_dq n = {.d = foc_q_gmul(inv, e_dq.d), .q = foc_q_gmul(inv, e_dq.q)};
+	struct foc_dq n = {.d = foc_q_gmul_big(inv, e_dq.d), .q = foc_q_gmul_big(inv, e_dq.q)};
 
 	p->e_mag = mag;
 	p->sc = sc;
