@@ -521,35 +521,51 @@ float motor_cycle_period(const struct device *dev)
 	return (float)power_stage_get_info(motor_ps(dev))->ts_ns * 1e-9f;
 }
 
-void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
+/*
+ * The two configurations are built in their own functions (not inlined), so
+ * only one copy is on the stack at a time: device init runs on the main
+ * thread's stack (1 KiB by default; LOG.md "v8 Main stack").
+ */
+static __noinline void init_cycle(struct motor_num *m, const struct power_stage_info *info)
 {
-	struct motor_num *m = motor_num_of(dev);
-	const struct power_stage_info *info = power_stage_get_info(motor_ps(dev));
-
-	m->cfg = motor_num_cfg_of(dev);
-
 	struct foc_cycle_cfg cc = m->cfg->cycle;
-	struct foc_seq_cfg sc = m->cfg->seq;
 
 	cc.ts = (float)info->ts_ns * 1e-9f;
 	cc.max_duty = foc_duty_from_q16(info->max_duty);
 	cc.t_adv = FOC_ADVANCE_PERIODS * cc.ts;
 	cc.delay = info->duty_delay;
-	sc.ts = SEQ_TS;
 
 	m->i_lsb = (float)info->current_lsb_ua * 1e-6f;
 	m->v_lsb = (float)info->vbus_lsb_uv * 1e-6f;
 	foc_cycle_init(&m->cycle, &cc);
 	foc_speed_init(&m->speed, &cc);
-	foc_seq_init(&m->seq, &sc);
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 	foc_current_init(&m->ex_cur, foc_gains_current(cc.rs, cc.ls, m->cfg->ex_bw_hz), cc.ts,
 			 cc.max_duty, cc.t_adv);
-	m->ex_i_max = sc.i_max;
 	m->ex_i_trip = cc.i_trip;
 	m->ex_vbus_min = cc.vbus_min;
 	m->ex_vbus_max = cc.vbus_max;
 #endif
+}
+
+static __noinline void init_seq(struct motor_num *m)
+{
+	struct foc_seq_cfg sc = m->cfg->seq;
+
+	sc.ts = SEQ_TS;
+	foc_seq_init(&m->seq, &sc);
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	m->ex_i_max = sc.i_max;
+#endif
+}
+
+void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
+{
+	struct motor_num *m = motor_num_of(dev);
+
+	m->cfg = motor_num_cfg_of(dev);
+	init_cycle(m, power_stage_get_info(motor_ps(dev)));
+	init_seq(m);
 	*cmd0 = m->seq.cmd;
 }
 

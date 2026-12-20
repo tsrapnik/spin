@@ -220,8 +220,9 @@ static int32_t ang_m(foc_ang a)
 /* ---- Interrupt side ---- */
 
 /* Phase currents of \p s per unit (a shift when the stage has the largest full scale). */
-static inline struct foc_abc sample_current(const struct motor_num *m,
-					    const struct power_stage_sample *s)
+/* In SRAM like its callers: GCC at -Os emits it out of line (two callers). */
+MOTOR_HOT static struct foc_abc sample_current(const struct motor_num *m,
+					       const struct power_stage_sample *s)
 {
 	return (struct foc_abc){
 		.a = foc_q_sat((int64_t)s->ia * m->i_lsb),
@@ -667,22 +668,16 @@ motor_value motor_cycle_period(const struct device *dev)
 	return (motor_value)power_stage_get_info(motor_ps(dev))->ts_ns;
 }
 
-void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
+/*
+ * The two configurations are built in their own functions (not inlined), so
+ * only one copy is on the stack at a time: device init runs on the main
+ * thread's stack (1 KiB by default), and both copies plus foc_cycle_init()
+ * took 1056 B there (boot fault, LOG.md "v8 Main stack").
+ */
+static __noinline void init_cycle(struct motor_num *m, const struct power_stage_info *info)
 {
-	struct motor_num *m = motor_num_of(dev);
-	const struct power_stage_info *info = power_stage_get_info(motor_ps(dev));
-
-	m->cfg = motor_num_cfg_of(dev);
-
 	struct foc_cycle_cfg cc = m->cfg->cycle;
-	struct foc_seq_cfg sc = m->cfg->seq;
 	uint32_t ts_ns = (info->ts_ns > 0U) ? info->ts_ns : 1U;
-
-	/* Per unit to milli-SI, global. */
-	g_w_el = foc_q_gain_ratio(BASE_W, Q_ONE);
-	g_mv = foc_q_gain_ratio(BASE_V, Q_ONE);
-	g_ma = foc_q_gain_ratio(BASE_I, 1000 * Q_ONE);
-	g_milli = foc_q_gain_ratio(1000, Q_ONE);
 
 	/* PWM period per unit: ts_ns 1e-9 speed base mrad/s 1e-3. */
 	cc.ts = foc_q_gmul(gain4(ts_ns, (uint64_t)BASE_W, 1000000000000ULL, 1U), FOC_Q_ONE);
@@ -694,6 +689,24 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 	cc.hfi_fade_cycles =
 		(uint32_t)(((uint64_t)m->cfg->hfi_fade_ms * 1000000U + ts_ns / 2U) / ts_ns);
 
+	m->i_lsb = q_of(info->current_lsb_ua, BASE_I);
+	m->v_lsb = q_of(info->vbus_lsb_uv, BASE_V * 1000);
+	foc_cycle_init(&m->cycle, &cc);
+	foc_speed_init(&m->speed, &cc);
+#if defined(CONFIG_PMSM_MOTOR_EXCITE)
+	foc_current_init(&m->ex_cur, foc_gains_current(cc.rs, cc.ls, m->cfg->ex_bw, cc.ts),
+			 cc.max_duty, cc.t_adv);
+	m->ex_ma_q = foc_q_gain_ratio(1000 * Q_ONE, BASE_I);
+	m->ex_i_trip = cc.i_trip;
+	m->ex_vbus_min = cc.vbus_min;
+	m->ex_vbus_max = cc.vbus_max;
+#endif
+}
+
+static __noinline void init_seq(struct motor_num *m)
+{
+	struct foc_seq_cfg sc = m->cfg->seq;
+
 	/* Step period per unit; k_acc = 1.5 pp^2 psi I_base ts / (J speed_base). */
 	sc.ts = gain4(SEQ_US, (uint64_t)BASE_W, 1000000000ULL, 1U);
 	sc.ts_us = SEQ_US;
@@ -702,22 +715,27 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 				   (uint64_t)BASE_I, 2ULL * m->cfg->inertia_nkgm2 * 1000000U,
 				   (uint64_t)BASE_W)
 			   : FOC_Q_GAIN_ZERO;
-
-	m->i_lsb = q_of(info->current_lsb_ua, BASE_I);
-	m->v_lsb = q_of(info->vbus_lsb_uv, BASE_V * 1000);
-	foc_cycle_init(&m->cycle, &cc);
-	foc_speed_init(&m->speed, &cc);
 	foc_seq_init(&m->seq, &sc);
 	m->w_mech = foc_q_gain_ratio(BASE_W, Q_ONE * m->seq.pp);
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
-	foc_current_init(&m->ex_cur, foc_gains_current(cc.rs, cc.ls, m->cfg->ex_bw, cc.ts),
-			 cc.max_duty, cc.t_adv);
-	m->ex_ma_q = foc_q_gain_ratio(1000 * Q_ONE, BASE_I);
 	m->ex_i_max = sc.i_max;
-	m->ex_i_trip = cc.i_trip;
-	m->ex_vbus_min = cc.vbus_min;
-	m->ex_vbus_max = cc.vbus_max;
 #endif
+}
+
+void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
+{
+	struct motor_num *m = motor_num_of(dev);
+
+	m->cfg = motor_num_cfg_of(dev);
+
+	/* Per unit to milli-SI, global. */
+	g_w_el = foc_q_gain_ratio(BASE_W, Q_ONE);
+	g_mv = foc_q_gain_ratio(BASE_V, Q_ONE);
+	g_ma = foc_q_gain_ratio(BASE_I, 1000 * Q_ONE);
+	g_milli = foc_q_gain_ratio(1000, Q_ONE);
+
+	init_cycle(m, power_stage_get_info(motor_ps(dev)));
+	init_seq(m);
 	*cmd0 = m->seq.cmd;
 }
 
