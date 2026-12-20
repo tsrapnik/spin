@@ -234,11 +234,42 @@ struct foc_q_gain {
  */
 struct foc_q_gain foc_q_gain_ratio(int64_t num, int64_t den);
 
+/** \cond INTERNAL_HIDDEN */
+/*
+ * m x 2^-sh, rounded and saturated: ((p >> (sh - 1)) + 1) >> 1 with
+ * p = m x, |p| < 2^62. For sh >= 31 (gains below 1, most of them) it needs
+ * neither the variable 64-bit shift nor the saturation, because the result
+ * stays within (-2^31, 2^31): with P = p >> (sh - 1), the result
+ * floor((P + 1) / 2) is floor(P / 2) + (P & 1) = (p >> sh) + bit sh - 1 of p,
+ * and q = p >> 31 fits in 32 bits (floor shifts compose):
+ * - sh 32..62: (q >> (sh - 31)) + ((q >> (sh - 32)) & 1);
+ * - sh == 31: q + bit 30 of p.
+ * sh 63 (foc_q_gmul_sh() allows sh + extra = 63) takes the general path: the
+ * 32-bit shift by sh - 31 = 32 would be undefined. Needs m != INT32_MIN
+ * (no gain constructor makes it). Bit-identical to the general formula
+ * (tests/lib/foc_fixed test_gmul_exact).
+ */
+FOC_INLINE foc_q foc_q_gmul_sh_(int32_t m, int32_t x, unsigned int sh)
+{
+	int64_t p = (int64_t)m * x;
+
+	if (sh >= 31U && sh <= 62U) {
+		int32_t q = (int32_t)(p >> 31);
+
+		if (sh == 31U) {
+			return q + (int32_t)(((uint32_t)p >> 30) & 1U);
+		}
+		return (q >> (sh - 31U)) + ((q >> (sh - 32U)) & 1);
+	}
+	/* Shift by sh - 1, round with the last bit: one variable 64-bit shift. */
+	return foc_q_sat(((p >> (sh - 1U)) + 1) >> 1);
+}
+/** \endcond */
+
 /** \brief g * x, rounded and saturated. */
 FOC_INLINE foc_q foc_q_gmul(struct foc_q_gain g, foc_q x)
 {
-	/* Shift by sh - 1, round with the last bit: one variable 64-bit shift. */
-	return foc_q_sat((((int64_t)g.m * x >> (g.sh - 1U)) + 1) >> 1);
+	return foc_q_gmul_sh_(g.m, x, g.sh);
 }
 
 /** \} */
@@ -379,9 +410,7 @@ FOC_INLINE struct foc_q_gain foc_q_recip(foc_q b)
 /** \brief As foc_q_gmul() with \p extra more bits shifted out (sh + extra <= 63). */
 FOC_INLINE foc_q foc_q_gmul_sh(struct foc_q_gain g, int32_t x, unsigned int extra)
 {
-	unsigned int sh = g.sh + extra;
-
-	return foc_q_sat((((int64_t)g.m * x >> (sh - 1U)) + 1) >> 1);
+	return foc_q_gmul_sh_(g.m, x, g.sh + extra);
 }
 
 /** \} */

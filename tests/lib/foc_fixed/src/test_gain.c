@@ -106,4 +106,46 @@ ZTEST(foc_fixed_gain, test_gmul)
 	zassert_equal(foc_q_gmul(foc_q_gain_ratio(1, 2), -3), -1);
 }
 
+/* The general 64-bit formula the fast path for sh 31..62 replaces. */
+static foc_q gmul_ref(int32_t m, int32_t x, unsigned int sh)
+{
+	return foc_q_sat((((int64_t)m * x >> (sh - 1U)) + 1) >> 1);
+}
+
+/* Bit-identical to the reference for every shift, including the extremes. */
+ZTEST(foc_fixed_gain, test_gmul_exact)
+{
+	static const int32_t edge[] = {INT32_MIN, -INT32_MAX, -1,      0,
+				       1,         INT32_MAX,  1 << 30, -(1 << 30)};
+	uint32_t s = 17U;
+
+	for (unsigned int sh = 1U; sh <= 62U; sh++) {
+		for (size_t i = 0; i < ARRAY_SIZE(edge); i++) {
+			for (size_t j = 0; j < ARRAY_SIZE(edge); j++) {
+				int32_t m = (edge[i] == INT32_MIN) ? -INT32_MAX : edge[i];
+				struct foc_q_gain g = {.m = m, .sh = (uint8_t)sh};
+
+				zassert_equal(foc_q_gmul(g, edge[j]), gmul_ref(m, edge[j], sh),
+					      "m %d x %d sh %u", m, edge[j], sh);
+			}
+		}
+		for (int k = 0; k < 2000; k++) {
+			int32_t m = (int32_t)fx_rand(&s);
+			int32_t x = (int32_t)fx_rand(&s);
+
+			m = (m == INT32_MIN) ? -INT32_MAX : m;
+
+			struct foc_q_gain g = {.m = m, .sh = (uint8_t)sh};
+
+			zassert_equal(foc_q_gmul(g, x), gmul_ref(m, x, sh), "m %d x %d sh %u", m, x,
+				      sh);
+			if (sh + 4U <= 63U) {
+				zassert_equal(foc_q_gmul_sh(g, x, 4U), gmul_ref(m, x, sh + 4U));
+			}
+			/* sh + extra = 63, the largest foc_q_gmul_sh() allows (general path). */
+			zassert_equal(foc_q_gmul_sh(g, x, 63U - sh), gmul_ref(m, x, 63U));
+		}
+	}
+}
+
 ZTEST_SUITE(foc_fixed_gain, NULL, NULL, NULL, NULL, NULL);
