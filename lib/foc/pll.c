@@ -53,7 +53,8 @@ static float emf_error(struct foc_pll *p, struct foc_ab e, float *f_err)
 	/* EMF in the estimated rotor frame: e_d ~ -|e| sin(theta - theta_hat) sign(omega). */
 	struct foc_sincos sc = foc_sincos(p->theta);
 	struct foc_dq e_dq = foc_park(e, sc);
-	float inv = 1.0f / fmaxf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), p->e_min);
+	float mag = sqrtf(e.alpha * e.alpha + e.beta * e.beta);
+	float inv = 1.0f / fmaxf(mag, p->e_min);
 	float err = -e_dq.d * inv;
 	/*
 	 * Rotation of e in this frame since the last step, which already
@@ -71,6 +72,7 @@ static float emf_error(struct foc_pll *p, struct foc_ab e, float *f_err)
 				    .q = foc_sanitizef(e_dq.q, FLT_MAX)};
 	p->sc = sc;
 	p->sc_theta = p->theta;
+	p->e_mag = mag;
 	return foc_sanitizef((p->pi.integ < 0.0f) ? -err : err, 1.0f);
 }
 

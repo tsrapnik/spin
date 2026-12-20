@@ -67,8 +67,12 @@ void foc_obs_init(struct foc_obs *o, float rs, float ls, float ts, float bw_hz, 
 
 struct foc_ab foc_obs_step(struct foc_obs *o, struct foc_ab i, struct foc_ab v, float omega)
 {
-	/* Half the rotation per period; NaN -> 0, at most pi per period. */
-	struct foc_sincos sc = foc_sincos(foc_sanitizef(omega * o->ts_half, 0.5f * FOC_PI_F));
+	/*
+	 * Half the rotation per period; NaN -> 0, at most pi/2 per period (a
+	 * quarter turn per PWM period, far above any real speed).
+	 */
+	struct foc_sincos sc =
+		foc_sincos_small(foc_sanitizef(omega * o->ts_half, FOC_SINCOS_SMALL_MAX));
 	struct foc_ab e_mid = rot(o->e, sc);
 	struct foc_ab e_pred = rot(e_mid, sc);
 
@@ -96,7 +100,8 @@ struct foc_ab foc_obs_step(struct foc_obs *o, struct foc_ab i, struct foc_ab v, 
 void foc_duty_hist_init(struct foc_duty_hist *h, unsigned int delay)
 {
 	h->delay = (delay < FOC_DUTY_DELAY_MAX) ? delay : FOC_DUTY_DELAY_MAX;
-	for (unsigned int k = 0; k <= FOC_DUTY_DELAY_MAX; k++) {
+	h->w = 0U;
+	for (unsigned int k = 0; k < FOC_DUTY_RING; k++) {
 		h->d[k] = (struct foc_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f};
 	}
 }

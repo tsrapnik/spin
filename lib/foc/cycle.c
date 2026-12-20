@@ -178,6 +178,12 @@ static void push_angle(struct foc_cycle *c)
 	__atomic_store_n(&c->th_cnt, n + 1U, __ATOMIC_RELEASE);
 }
 
+/* |e| from the PLL's latest EMF step (same expression), NaN -> 0. */
+static float emf_mag(const struct foc_pll *p)
+{
+	return foc_clampf(p->e_mag, 0.0f, FLT_MAX);
+}
+
 /* sin/cos of theta: the PLL's when its latest EMF step used this angle (RUN), else computed. */
 static struct foc_sincos sincos_of(const struct foc_cycle *c, float theta)
 {
@@ -227,7 +233,8 @@ static void fill_status(const struct foc_cycle *c, struct foc_status *st, float 
 	st->turns = c->turns;
 	st->omega = c->pll.omega;
 	st->omega_f = c->omega_f;
-	st->delta = foc_wrap_pi(c->theta_f - c->pll.theta);
+	/* 0 in the closed loop, where theta_f follows the PLL. */
+	st->delta = (c->theta_f == c->pll.theta) ? 0.0f : foc_wrap_pi(c->theta_f - c->pll.theta);
 	st->e_mag = c->e_mag;
 	st->i = c->cur.i;
 	st->v = c->cur.v;
@@ -273,8 +280,9 @@ static void measure(struct foc_cycle *c, const struct foc_cmd *cmd, const struct
 	}
 
 	/* Along the axis injected in that period, per volt of its amplitude. */
-	float u = fabsf(c->hfi.h[0].u);
-	float x = foc_park(r->hf, c->hfi.h[0].sc).d / u;
+	const struct foc_hfi_entry *e = foc_hfi_cur(&c->hfi);
+	float u = fabsf(e->u);
+	float x = foc_park(r->hf, e->sc).d / u;
 
 	if (u > 0.0f && isfinite(x)) {
 		c->meas_sum += x;
@@ -386,8 +394,6 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 
 	struct foc_ab e = foc_obs_step(&c->obs, r.fund, v, c->pll.omega);
 
-	c->e_mag = foc_clampf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), 0.0f, FLT_MAX);
-
 	c->theta_f = foc_wrap_pi(c->theta_f + w_f * c->ts);
 	c->hfi_w = 0.0f;
 	if (closed || cmd->pll_hold == 0U) {
@@ -409,8 +415,10 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 			c->hfi_w = fminf(c->hfi_s, c->hfi_level);
 		}
 		foc_pll_step_mix(&c->pll, e, eps, foc_hfi_axis(&c->hfi), c->hfi_w);
+		c->e_mag = emf_mag(&c->pll);
 	} else {
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
+		c->e_mag = foc_clampf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), 0.0f, FLT_MAX);
 	}
 	count_turns(c);
 	push_angle(c);
@@ -491,13 +499,13 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	struct foc_ab v = foc_duty_to_ab(foc_duty_hist_applied(&c->hist), vbus);
 	struct foc_ab e = foc_obs_step(&c->obs, i_ab, v, c->pll.omega);
 
-	c->e_mag = foc_clampf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), 0.0f, FLT_MAX);
-
 	c->theta_f = foc_wrap_pi(c->theta_f + w_f * c->ts);
 	if (c->state == FOC_STATE_RUN || cmd->pll_hold == 0U) {
 		foc_pll_step(&c->pll, e);
+		c->e_mag = emf_mag(&c->pll);
 	} else {
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
+		c->e_mag = foc_clampf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), 0.0f, FLT_MAX);
 	}
 	count_turns(c);
 	push_angle(c);

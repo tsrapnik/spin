@@ -769,7 +769,7 @@ static bool hfi_ok(const struct foc_hfi *h)
 	bool ok = h->delay <= FOC_DUTY_DELAY_MAX && isfinite(h->k_eps) &&
 		  in_range(h->di_min, 0.0f, FLT_MAX) && isfinite(h->u_prev);
 
-	for (unsigned int k = 0; k <= FOC_DUTY_DELAY_MAX; k++) {
+	for (unsigned int k = 0; k < FOC_DUTY_RING; k++) {
 		ok = ok && isfinite(h->h[k].u) && in_range(h->h[k].theta, -FOC_PI_F, FOC_PI_F) &&
 		     in_range(h->h[k].sc.sin, -1.0f, 1.0f) && in_range(h->h[k].sc.cos, -1.0f, 1.0f);
 	}

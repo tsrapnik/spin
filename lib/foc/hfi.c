@@ -22,7 +22,8 @@ void foc_hfi_init(struct foc_hfi *h, float ks, unsigned int delay, float di_min)
 
 void foc_hfi_reset(struct foc_hfi *h)
 {
-	for (unsigned int k = 0U; k <= FOC_DUTY_DELAY_MAX; k++) {
+	h->w = 0U;
+	for (unsigned int k = 0U; k < FOC_DUTY_RING; k++) {
 		h->h[k].u = 0.0f;
 		h->h[k].theta = 0.0f;
 		h->h[k].sc = (struct foc_sincos){.sin = 0.0f, .cos = 1.0f};

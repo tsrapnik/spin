@@ -15,16 +15,6 @@
 #define PIO2_LO  7.549790126404332e-8f
 #define INV_PIO2 0.636619772f
 
-/* Taylor coefficients; on |r| <= pi/4 the truncation error is < 3e-8. */
-#define S3 (-1.0f / 6.0f)
-#define S5 (1.0f / 120.0f)
-#define S7 (-1.0f / 5040.0f)
-#define S9 (1.0f / 362880.0f)
-#define C2 (-1.0f / 2.0f)
-#define C4 (1.0f / 24.0f)
-#define C6 (-1.0f / 720.0f)
-#define C8 (1.0f / 40320.0f)
-
 struct foc_sincos foc_sincos(float x)
 {
 	/* NaN, +-Inf and out-of-range arguments fail this test: use 0. */
@@ -36,9 +26,10 @@ struct foc_sincos foc_sincos(float x)
 	float kf = roundf(x * INV_PIO2);
 	int32_t k = (int32_t)kf;
 	float r = ((x - kf * PIO2_HI) - kf * PIO2_MID) - kf * PIO2_LO;
-	float r2 = r * r;
-	float s = r + r * r2 * (S3 + r2 * (S5 + r2 * (S7 + r2 * S9)));
-	float c = 1.0f + r2 * (C2 + r2 * (C4 + r2 * (C6 + r2 * C8)));
+	/* |r| <= pi/4 */
+	struct foc_sincos p = foc_sincos_small(r);
+	float s = p.sin;
+	float c = p.cos;
 
 	/* x = k * pi/2 + r: rotate (sin r, cos r) by k quarter turns. */
 	if (k & 1) {

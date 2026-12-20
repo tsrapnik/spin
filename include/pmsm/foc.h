@@ -238,6 +238,36 @@ struct foc_sincos foc_sincos(float x);
 /** \brief Largest |x| that foc_sincos() reduces exactly. */
 #define FOC_SINCOS_MAX_ARG 3000.0f
 
+/** \brief Largest |x| for foc_sincos_small(), pi/4 rounded down. */
+#define FOC_SINCOS_SMALL_MAX 0.785f
+
+/**
+ * \brief Sine and cosine of a small angle: the polynomials of foc_sincos()
+ *        without the range reduction (same result for |x| < pi/4).
+ *
+ * Taylor polynomials; on |x| <= pi/4 the truncation error is < 3e-8.
+ *
+ * \pre |x| <= #FOC_SINCOS_SMALL_MAX (larger |x| lose accuracy; the caller
+ *      clamps). NaN propagates.
+ */
+FOC_INLINE struct foc_sincos foc_sincos_small(float x)
+{
+	const float s3 = -1.0f / 6.0f;
+	const float s5 = 1.0f / 120.0f;
+	const float s7 = -1.0f / 5040.0f;
+	const float s9 = 1.0f / 362880.0f;
+	const float c2 = -1.0f / 2.0f;
+	const float c4 = 1.0f / 24.0f;
+	const float c6 = -1.0f / 720.0f;
+	const float c8 = 1.0f / 40320.0f;
+	float x2 = x * x;
+
+	return (struct foc_sincos){
+		.sin = x + x * x2 * (s3 + x2 * (s5 + x2 * (s7 + x2 * s9))),
+		.cos = 1.0f + x2 * (c2 + x2 * (c4 + x2 * (c6 + x2 * c8))),
+	};
+}
+
 /**
  * \brief Clarke transform (amplitude-invariant), three-input form.
  *
@@ -440,7 +470,30 @@ FOC_INLINE void foc_pi_reset(struct foc_pi *pi, float integ)
  * \return Output clamped to [\p lo, \p hi].
  * \pre lo <= hi, neither is NaN
  */
-float foc_pi_step(struct foc_pi *pi, float err, float lo, float hi);
+FOC_INLINE float foc_pi_step(struct foc_pi *pi, float err, float lo, float hi)
+{
+	/*
+	 * With finite err and finite non-negative gains, p and the new
+	 * integrator have the sign of err, so p + integ cannot be Inf - Inf.
+	 * An overflow to +-Inf is clamped below.
+	 */
+	float e = foc_sanitizef(err, FLT_MAX);
+	float p = pi->kp * e;
+	float integ = pi->integ + pi->ki_ts * e;
+
+	/*
+	 * Anti-windup: the integrator may move towards a limit only until the
+	 * output reaches it (integ <= hi - p), and never moves away from where
+	 * it was because of that rule (if p alone already saturates, it holds).
+	 */
+	integ = fminf(integ, fmaxf(pi->integ, hi - p));
+	integ = fmaxf(integ, fminf(pi->integ, lo - p));
+
+	/* Also covers limits that shrank since the last step. */
+	pi->integ = foc_clampf(integ, lo, hi);
+
+	return foc_clampf(p + pi->integ, lo, hi);
+}
 
 /**
  * \brief Current PI gains by pole cancellation: Kp = L*wc, Ki = R*wc.
@@ -581,6 +634,12 @@ struct foc_ab foc_current_step_sc(struct foc_current *c, struct foc_ab i_ab, flo
 #define FOC_DUTY_DELAY_MAX 2U
 
 /**
+ * \brief Entries in the duty and HF injection histories: a ring, power of two
+ *        above #FOC_DUTY_DELAY_MAX (a push moves an index, not the array).
+ */
+#define FOC_DUTY_RING 4U
+
+/**
  * \brief History of written duties, to pair each sample with the duty that
  *        was applied during the PWM period before it.
  *
@@ -592,8 +651,9 @@ struct foc_ab foc_current_step_sc(struct foc_current *c, struct foc_ab i_ab, flo
  * foc_duty_hist_push() with the new duty.
  */
 struct foc_duty_hist {
-	struct foc_abc d[FOC_DUTY_DELAY_MAX + 1U]; /**< d[0] is the oldest. */
-	unsigned int delay;                        /**< d[0..delay] are in use. */
+	struct foc_abc d[FOC_DUTY_RING]; /**< Ring; d[w] is the latest push. */
+	unsigned int w;                  /**< Index of the latest push. */
+	unsigned int delay;              /**< The applied duty is delay pushes older. */
 };
 
 /**
@@ -606,20 +666,14 @@ void foc_duty_hist_init(struct foc_duty_hist *h, unsigned int delay);
 /** \brief Duty applied during the PWM period that ended at the latest sample. */
 FOC_INLINE struct foc_abc foc_duty_hist_applied(const struct foc_duty_hist *h)
 {
-	return h->d[0];
+	return h->d[(h->w - h->delay) & (FOC_DUTY_RING - 1U)];
 }
 
 /** \brief Record the duty written in this cycle. */
 FOC_INLINE void foc_duty_hist_push(struct foc_duty_hist *h, struct foc_abc duty)
 {
-	/* Clamped again so the index is provably in range. */
-	unsigned int last = (h->delay < FOC_DUTY_DELAY_MAX) ? h->delay : FOC_DUTY_DELAY_MAX;
-
-	/* Shift the whole array (fixed bound); entries above last are unused. */
-	for (unsigned int k = 0U; k < FOC_DUTY_DELAY_MAX; k++) {
-		h->d[k] = h->d[k + 1U];
-	}
-	h->d[last] = duty;
+	h->w = (h->w + 1U) & (FOC_DUTY_RING - 1U);
+	h->d[h->w] = duty;
 }
 
 /**
@@ -694,7 +748,7 @@ FOC_INLINE void foc_obs_reset(struct foc_obs *o)
  * A NaN current component counts as zero prediction error (the estimate
  * coasts on the model); the error is clamped to +-2 i_lim. NaN voltage
  * components count as 0, +-Inf saturates at v_lim. A NaN speed counts as
- * 0; the rotation per step is clamped to +-pi.
+ * 0; the rotation per step is clamped to +-2 #FOC_SINCOS_SMALL_MAX (pi/2).
  *
  * \param i Measured current at this sample, see foc_clarke().
  * \param v Voltage applied during the period that ended at this sample,
@@ -746,6 +800,7 @@ struct foc_pll {
 	struct foc_dq e_prev; /**< EMF of the previous step, in its PLL frame. */
 	struct foc_sincos sc; /**< sin/cos of sc_theta, from the latest EMF step (for reuse). */
 	float sc_theta;       /**< The angle sc belongs to. */
+	float e_mag;          /**< |e| of the latest EMF step, V (NaN if e was not finite). */
 };
 
 /** \brief Frequency-aid gain of the PLL relative to its Kp. */
@@ -854,12 +909,13 @@ void foc_pll_step_mix(struct foc_pll *p, struct foc_ab e, float err, float theta
  * written in this cycle.
  */
 struct foc_hfi {
-	/** Injections written in the last delay + 1 cycles; h[0] is the oldest. */
-	struct {
+	/** Injections written in the last cycles: a ring, h[w] the latest. */
+	struct foc_hfi_entry {
 		float u;              /**< Signed amplitude, V (0: none). */
 		float theta;          /**< Injection axis, rad, wrapped. */
 		struct foc_sincos sc; /**< sin/cos of theta. */
-	} h[FOC_DUTY_DELAY_MAX + 1U];
+	} h[FOC_DUTY_RING];
+	unsigned int w;       /**< Index of the latest injection. */
 	unsigned int delay;   /**< As foc_duty_hist.delay. */
 	float k_eps;          /**< (1 + k_s) / (2 k_s); 0 disables the error. */
 	float di_min;         /**< Smallest di_par per volt of injection for a valid error, A/V. */
@@ -907,6 +963,12 @@ void foc_hfi_init(struct foc_hfi *h, float ks, unsigned int delay, float di_min)
 /** \brief Clear the history and the previous sample (e.g. leaving STOP). */
 void foc_hfi_reset(struct foc_hfi *h);
 
+/** \brief The injection applied during the period that ended at the latest sample. */
+FOC_INLINE const struct foc_hfi_entry *foc_hfi_cur(const struct foc_hfi *h)
+{
+	return &h->h[(h->w - h->delay) & (FOC_DUTY_RING - 1U)];
+}
+
 /**
  * \brief Split the sample of this cycle into fundamental and HF response.
  *
@@ -917,7 +979,7 @@ void foc_hfi_reset(struct foc_hfi *h);
 FOC_INLINE struct foc_hfi_split foc_hfi_split(struct foc_hfi *h, struct foc_ab i)
 {
 	struct foc_hfi_split r = {.fund = i, .hf = {0.0f, 0.0f}, .hf_valid = 0U};
-	float u = h->h[0].u;
+	float u = foc_hfi_cur(h)->u;
 
 	if (h->have_prev != 0U) {
 		if (u != 0.0f || h->u_prev != 0.0f) {
@@ -950,10 +1012,11 @@ FOC_INLINE struct foc_hfi_split foc_hfi_split(struct foc_hfi *h, struct foc_ab i
  */
 FOC_INLINE float foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
 {
-	struct foc_dq d = foc_park(hf, h->h[0].sc);
+	const struct foc_hfi_entry *e = foc_hfi_cur(h);
+	struct foc_dq d = foc_park(hf, e->sc);
 
 	/* NaN-aware: a NaN par fails the comparison. */
-	if (!(d.d > h->di_min * fabsf(h->h[0].u) && d.d <= FLT_MAX)) {
+	if (!(d.d > h->di_min * fabsf(e->u) && d.d <= FLT_MAX)) {
 		return 0.0f;
 	}
 	return foc_sanitizef(h->k_eps * d.q / d.d, 1.0f);
@@ -966,14 +1029,15 @@ FOC_INLINE float foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
  */
 FOC_INLINE struct foc_ab foc_hfi_applied(const struct foc_hfi *h)
 {
-	return (struct foc_ab){.alpha = h->h[0].u * h->h[0].sc.cos,
-			       .beta = h->h[0].u * h->h[0].sc.sin};
+	const struct foc_hfi_entry *e = foc_hfi_cur(h);
+
+	return (struct foc_ab){.alpha = e->u * e->sc.cos, .beta = e->u * e->sc.sin};
 }
 
 /** \brief Injection axis of the period that ended at the latest sample, rad. */
 FOC_INLINE float foc_hfi_axis(const struct foc_hfi *h)
 {
-	return h->h[0].theta;
+	return foc_hfi_cur(h)->theta;
 }
 
 /**
@@ -994,19 +1058,16 @@ FOC_INLINE struct foc_ab foc_hfi_inject(struct foc_hfi *h, float theta, struct f
 {
 	float a = (vh > 0.0f) ? fminf(vh, FLT_MAX) : 0.0f;
 	float u = (h->pos != 0U) ? a : -a;
-	unsigned int last = (h->delay < FOC_DUTY_DELAY_MAX) ? h->delay : FOC_DUTY_DELAY_MAX;
 
 	/* sin/cos come in from the caller: guard them like theta. */
 	if (!(fabsf(sc.sin) <= 1.0f && fabsf(sc.cos) <= 1.0f)) {
 		sc = (struct foc_sincos){.sin = 0.0f, .cos = 1.0f};
 		u = 0.0f;
 	}
-	for (unsigned int k = 0U; k < FOC_DUTY_DELAY_MAX; k++) {
-		h->h[k] = h->h[k + 1U];
-	}
-	h->h[last].u = u;
-	h->h[last].theta = foc_wrap_pi(theta);
-	h->h[last].sc = sc;
+	h->w = (h->w + 1U) & (FOC_DUTY_RING - 1U);
+	h->h[h->w].u = u;
+	h->h[h->w].theta = foc_wrap_pi(theta);
+	h->h[h->w].sc = sc;
 	h->pos = (h->pos != 0U) ? 0U : 1U;
 	return (struct foc_ab){.alpha = u * sc.cos, .beta = u * sc.sin};
 }
