@@ -86,7 +86,8 @@ static float ext_error(const struct foc_pll *p, float err, float theta_ref)
 	if (!isfinite(err) || !isfinite(theta_ref)) {
 		return NAN;
 	}
-	return err + 0.5f * foc_wrap_pi(2.0f * foc_wrap_pi(theta_ref - p->theta));
+	/* One wrap: 2 (theta_ref - theta) and 2 wrap(theta_ref - theta) differ by turns. */
+	return err + 0.5f * foc_wrap_pi(2.0f * (theta_ref - p->theta));
 }
 
 void foc_pll_step(struct foc_pll *p, struct foc_ab e)

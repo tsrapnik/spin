@@ -1357,6 +1357,7 @@ struct foc_cycle {
 	float hfi_vh;          /**< Full amplitude, V. */
 	float hfi_w_lo, hfi_w_hi, hfi_w_off; /**< Sanitised speeds, rad/s electrical. */
 	float hfi_k_fade;                    /**< Level change per cycle. */
+	float hfi_inv_span;                  /**< 1 / (hfi_w_hi - hfi_w_lo); 0 if not positive. */
 	float hfi_inv_psi;                   /**< 1 / hfi_psi, 1/Wb; 0: not used. */
 	float e_mag;                         /**< |e| of the last step, V. */
 	float hfi_level; /**< Injection level 0..1 (amplitude = level * hfi_vh). */

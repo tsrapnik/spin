@@ -29,6 +29,10 @@ static void hfi_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 	c->hfi_w_hi = fmaxf(pos_or_zero(cfg->hfi_w_hi), c->hfi_w_lo);
 	c->hfi_w_off = fmaxf(pos_or_zero(cfg->hfi_w_off), c->hfi_w_hi);
 
+	float span = c->hfi_w_hi - c->hfi_w_lo;
+
+	c->hfi_inv_span = (span > 0.0f) ? pos_or_zero(1.0f / span) : 0.0f;
+
 	float t = pos_or_zero(cfg->hfi_t_fade);
 
 	c->hfi_k_fade = (t > c->ts) ? c->ts / t : 1.0f;
@@ -293,8 +297,8 @@ static void measure(struct foc_cycle *c, const struct foc_cmd *cmd, const struct
 /* Speed part of the HF weight at the schedule speed w: 1 below w_lo, 0 above w_hi. */
 static float hfi_speed_weight(const struct foc_cycle *c, float w)
 {
-	float span = c->hfi_w_hi - c->hfi_w_lo;
-	float k = (span > 0.0f) ? (c->hfi_w_hi - w) / span : ((w < c->hfi_w_hi) ? 1.0f : 0.0f);
+	float k = (c->hfi_inv_span > 0.0f) ? (c->hfi_w_hi - w) * c->hfi_inv_span
+					   : ((w < c->hfi_w_hi) ? 1.0f : 0.0f);
 
 	return foc_clampf(k, 0.0f, 1.0f);
 }
