@@ -18,6 +18,7 @@ void foc_pll_init(struct foc_pll *p, struct foc_pi_gains g, foc_q ts, foc_q w_ma
 	p->k_w = foc_q_gain_ang(ts);
 	p->w_max = (w_max > 0) ? w_max : 0;
 	p->e_min = (e_min > 0) ? e_min : 1;
+	p->inv_e_min = foc_q_gain_ratio(FOC_Q_ONE, p->e_min);
 	p->k_f = p->pi.kp;
 	if (p->k_f.m != 0 && p->k_f.sh <= 60U) {
 		p->k_f.sh += 2U; /* x 0.25 = FOC_PLL_FLL_RATIO_Q */
@@ -55,8 +56,11 @@ static foc_q emf_error(struct foc_pll *p, struct foc_ab e, foc_q *f)
 {
 	struct foc_q_sincos sc = foc_q_sincos(p->theta);
 	struct foc_dq e_dq = foc_park(e, sc);
-	foc_q mag = foc_q_mag(e.alpha, e.beta);
-	struct foc_q_gain inv = foc_q_recip(foc_q_max(mag, p->e_min));
+	foc_q mag;
+	struct foc_q_gain inv = foc_q_inv_mag(e.alpha, e.beta, &mag);
+
+	/* Below e_min the fixed gain 1 / e_min: the normalised EMF falls off. */
+	inv = (mag >= p->e_min) ? inv : p->inv_e_min;
 	/* Normalised: magnitude <= 1 (falls off below e_min). */
 	struct foc_dq n = {.d = foc_q_gmul_big(inv, e_dq.d), .q = foc_q_gmul_big(inv, e_dq.q)};
 

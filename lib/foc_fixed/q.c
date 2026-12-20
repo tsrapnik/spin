@@ -46,12 +46,45 @@ static const uint32_t rsqrt_tab[24] = {
 };
 
 /*
- * floor(sqrt(v)) for v < 2^63, without division: normalise to u = v 4^k in
- * [2^62, 2^64), 1 / sqrt of its top 32 bits (t 2^-30 in [1, 4)) from the
- * table and three Newton steps r = r (3 - t r^2) / 2 (3 % -> 1e-9), then
- * sqrt(u) ~ t r and an exact correction (at most 5 steps, 0.26 on average
- * over random inputs; tests/lib/foc_fixed test_arith checks against the
- * digit-by-digit method).
+ * 1 / sqrt(t 2^-30) in Q2.30 for t in [2^30, 2^32): the table, then Newton
+ * steps r = r (3 - t r^2) / 2. Each step about squares the relative error
+ * (3 % -> 1.4e-3 -> 2.7e-6 -> 1e-9, the last limited by 32 bits) and, up to
+ * the truncation of the products, ends below the true value.
+ */
+static uint32_t rsqrt_q30(uint32_t t, int steps)
+{
+	uint32_t r = rsqrt_tab[(t >> 27) - 8U];
+
+	for (int k = 0; k < steps; k++) {
+		uint32_t r2 = (uint32_t)(((uint64_t)r * r) >> 30);
+		uint32_t tr2 = (uint32_t)(((uint64_t)t * r2) >> 30);
+
+		r = (uint32_t)(((uint64_t)r * ((3U << 30) - tr2)) >> 31);
+	}
+	return r;
+}
+
+/*
+ * sqrt(v) for 0 < v < 2^63 from \p steps Newton steps, without correction:
+ * normalise to u = v 4^k in [2^62, 2^64); the top 32 bits are t 2^-30 in
+ * [1, 4); sqrt(u) ~ t r. Sets *rs = r and *k2 = k.
+ */
+static uint64_t sqrt_newton(uint64_t v, int steps, uint32_t *rs, int *k2)
+{
+	int n = __builtin_clzll(v) & ~1;
+	uint32_t t = (uint32_t)((v << n) >> 32);
+	uint32_t r = rsqrt_q30(t, steps);
+
+	*rs = r;
+	*k2 = n / 2;
+	/* t r 2^-29 = sqrt(t 2^-30) 2^31 ~ sqrt(u); y < 2^31.5, (y + 1)^2 < 2^64. */
+	return (((uint64_t)t * r) >> 29) >> (n / 2);
+}
+
+/*
+ * floor(sqrt(v)) for v < 2^63, without division: three Newton steps, then
+ * an exact correction (at most 5 steps, 0.26 on average over random inputs;
+ * tests/lib/foc_fixed test_arith checks against the digit-by-digit method).
  */
 static uint64_t isqrt64(uint64_t v)
 {
@@ -59,20 +92,9 @@ static uint64_t isqrt64(uint64_t v)
 		return 0U;
 	}
 
-	int n = __builtin_clzll(v) & ~1;
-	uint64_t u = v << n;
-	uint32_t t = (uint32_t)(u >> 32);
-	uint32_t r = rsqrt_tab[(t >> 27) - 8U];
-
-	for (int k = 0; k < 3; k++) {
-		uint32_t r2 = (uint32_t)(((uint64_t)r * r) >> 30);
-		uint32_t tr2 = (uint32_t)(((uint64_t)t * r2) >> 30);
-
-		r = (uint32_t)(((uint64_t)r * ((3U << 30) - tr2)) >> 31);
-	}
-
-	/* t r 2^-29 = sqrt(t 2^-30) 2^31 ~ sqrt(u); y < 2^31.5, (y + 1)^2 < 2^64. */
-	uint64_t y = (((uint64_t)t * r) >> 29) >> (n / 2);
+	uint32_t r;
+	int k2;
+	uint64_t y = sqrt_newton(v, 3, &r, &k2);
 
 	while (y * y > v) {
 		y--;
@@ -90,6 +112,42 @@ foc_q foc_q_sqrt(foc_q x)
 	}
 	/* sqrt(x 2^-28) 2^28 = sqrt(x 2^28) for the raw x < 2^31: below 2^29.5, fits. */
 	return (foc_q)isqrt64((uint64_t)x << FOC_Q_FRAC);
+}
+
+foc_q foc_q_sqrt_approx(foc_q x)
+{
+	if (x <= 0) {
+		return 0;
+	}
+
+	uint32_t r;
+	int k2;
+
+	return (foc_q)sqrt_newton((uint64_t)x << FOC_Q_FRAC, 3, &r, &k2);
+}
+
+struct foc_q_gain foc_q_inv_mag(foc_q a, foc_q b, foc_q *mag)
+{
+	uint64_t ua = mag64(a);
+	uint64_t ub = mag64(b);
+	uint64_t s = ua * ua + ub * ub; /* < 2^63 */
+
+	if (s == 0U) {
+		*mag = 0;
+		return FOC_Q_GAIN_MAX;
+	}
+
+	uint32_t r;
+	int k2;
+
+	*mag = signed_sat(sqrt_newton(s, 2, &r, &k2), false);
+	/*
+	 * |v| = sqrt(s) 2^-28 with sqrt(s) ~ 2^61 / r 2^-k2 (sqrt_newton), so
+	 * 1 / |v| = r 2^(k2 - 33): r in (2^29, 2^30], shift 33 - k2 in [2, 33].
+	 * r - 2: the truncated products can leave r up to ~1e-9 high; this keeps
+	 * the gain below 1 / |v| (a normalised vector inside the unit circle).
+	 */
+	return (struct foc_q_gain){.m = (int32_t)(r - 2U), .sh = (uint8_t)(33 - k2)};
 }
 
 /* The general path of foc_q_gmul() out of line (see foc_q_gmul_sh_()). */

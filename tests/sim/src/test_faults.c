@@ -57,13 +57,17 @@ static void clear_and_restart(struct drive *d)
 	zassert_within(d->p.wm, 50.0, DRIVE_WM_TOL);
 }
 
-/* A current-sense offset pushes one phase past the trip level. */
+/*
+ * A current-sense offset pushes one phase past the trip level: 10 % past, so
+ * the ~1 mA no-load phase current cannot keep it below (with exactly the
+ * trip level the sign of that current decided).
+ */
 ZTEST(sim_faults, test_over_current)
 {
 	struct drive d;
 
 	running(&d);
-	d.i_add.a = drive_cycle_cfg.i_trip;
+	d.i_add.a = 1.1f * drive_cycle_cfg.i_trip;
 	expect_trip(&d, FOC_FAULT_OC);
 	d.i_add.a = 0.0f;
 	clear_and_restart(&d);

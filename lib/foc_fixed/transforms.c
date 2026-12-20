@@ -19,7 +19,7 @@ foc_q foc_q_limit(foc_q d, foc_q vmax)
 	int64_t p = (int64_t)(vmax - ad) * ((int64_t)vmax + ad);
 
 	/* sqrt(p 2^-56) 2^28 = sqrt(p): p < 2^64 / 4. */
-	return foc_q_sqrt(foc_q_sat((p + ((int64_t)1 << 27)) >> FOC_Q_FRAC));
+	return foc_q_sqrt_approx(foc_q_sat((p + ((int64_t)1 << 27)) >> FOC_Q_FRAC));
 }
 
 struct foc_dq foc_limit_circle(struct foc_dq v, foc_q vmax)

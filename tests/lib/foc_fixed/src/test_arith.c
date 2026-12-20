@@ -172,6 +172,47 @@ ZTEST(foc_fixed_arith, test_mag)
 	zassert_equal(foc_q_mag(-1, 0), 1);
 }
 
+/*
+ * Per-cycle approximations (v8): foc_q_sqrt_approx within [exact - 4, exact
+ * + 1] LSB; foc_q_inv_mag: magnitude and gain below the exact value by at
+ * most 1e-5 relative (+ 2 LSB); the magnitude at most 2^-28 relative + 1 LSB
+ * above (truncated products), the gain never.
+ */
+ZTEST(foc_fixed_arith, test_sqrt_approx)
+{
+	uint32_t s = 123U;
+	double worst = 0.0;
+
+	for (int k = 0; k < 200000; k++) {
+		foc_q x = (foc_q)(fx_rand(&s) >> (k % 31));
+		foc_q a = (foc_q)fx_rand(&s) >> (fx_rand(&s) % 31U);
+		foc_q b = (foc_q)fx_rand(&s) >> (fx_rand(&s) % 31U);
+		int64_t e = (int64_t)foc_q_sqrt_approx(x) - foc_q_sqrt(x);
+
+		zassert_true(e >= -4 && e <= 1, "sqrt %d: %lld", x, (long long)e);
+
+		foc_q m;
+		struct foc_q_gain g = foc_q_inv_mag(a, b, &m);
+		double want = hypot((double)a, (double)b);
+
+		zassert_true(g.sh >= 1U && g.sh <= 62U && g.m > 0);
+		if (want == 0.0) {
+			zassert_equal(m, 0);
+			continue;
+		}
+		zassert_true((double)m <= fmin(want, (double)FOC_Q_MAX) * (1.0 + 0x1p-28) + 1.0 &&
+				     (double)m >=
+					     fmin(want, (double)FOC_Q_MAX) * (1.0 - 1e-5) - 2.0,
+			     "mag %d %d: %d vs %f", a, b, m, want);
+
+		double inv = fx_gain_d(g) * want / (double)FOC_Q_ONE; /* 1 when exact */
+
+		zassert_true(inv <= 1.0 && inv >= 1.0 - 1e-5, "inv %d %d: %.9f", a, b, inv);
+		worst = fmax(worst, 1.0 - inv);
+	}
+	TC_PRINT("inv_mag: largest relative error %.2e\n", worst);
+}
+
 /* Square roots exact: floor, checked with integer squares (any input range). */
 ZTEST(foc_fixed_arith, test_sqrt_exact)
 {

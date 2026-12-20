@@ -189,6 +189,14 @@ foc_q foc_q_div(foc_q a, foc_q b);
 foc_q foc_q_sqrt(foc_q x);
 
 /**
+ * \brief Square root of \p x for the per-cycle path; 0 for x <= 0.
+ *
+ * As foc_q_sqrt() without its exact correction (three Newton steps from a
+ * table): within a few LSB below the exact value, at most 1 LSB above.
+ */
+foc_q foc_q_sqrt_approx(foc_q x);
+
+/**
  * \brief Magnitude sqrt(a^2 + b^2), truncated, saturating at FOC_Q_MAX.
  *
  * Any inputs, INT32_MIN included: the sum of squares is formed in 64 bits.
@@ -441,6 +449,19 @@ FOC_INLINE foc_q foc_q_gmul_sh_big(struct foc_q_gain g, int32_t x, unsigned int 
 {
 	return foc_q_gmul_gen_(g.m, x, g.sh + extra);
 }
+
+/**
+ * \brief 1 / |(\p a, \p b)| as a gain, and the magnitude in \p mag.
+ *
+ * One reciprocal square root of a^2 + b^2 (table and two Newton steps, no
+ * division): the gain up to 1e-5 relative below the exact value, never
+ * above (a vector scaled by it stays within the unit circle); \p mag up to
+ * 1e-5 relative below, at most 2^-28 relative + 1 LSB above, saturating at
+ * FOC_Q_MAX. For the per-cycle path, where foc_q_mag() and
+ * foc_q_recip() would cost two Newton series and a correction loop.
+ * (0, 0) gives #FOC_Q_GAIN_MAX and \p mag 0.
+ */
+struct foc_q_gain foc_q_inv_mag(foc_q a, foc_q b, foc_q *mag);
 
 /** \} */
 
@@ -917,14 +938,15 @@ struct foc_ab foc_obs_step(struct foc_obs *o, struct foc_ab i, struct foc_ab v, 
 
 /** \brief Back-EMF PLL with frequency aid (as pmsm/foc.h). */
 struct foc_pll {
-	struct foc_pi pi;       /**< Angle error (rad) to speed (per unit). */
-	struct foc_q_gain k_w;  /**< Speed (per unit) to angle per period (foc_ang). */
-	struct foc_q_gain k_f;  /**< Frequency-aid gain on the normalised EMF cross product. */
-	foc_q w_max;            /**< Speed limit. */
-	foc_q e_min;            /**< EMF magnitude below which the gain falls off. */
-	foc_ang theta;          /**< Angle estimate. */
-	foc_q omega;            /**< Speed estimate. */
-	foc_q err;              /**< Normalised angle error of the latest step. */
+	struct foc_pi pi;            /**< Angle error (rad) to speed (per unit). */
+	struct foc_q_gain k_w;       /**< Speed (per unit) to angle per period (foc_ang). */
+	struct foc_q_gain k_f;       /**< Frequency-aid gain on the normalised EMF cross product. */
+	foc_q w_max;                 /**< Speed limit. */
+	foc_q e_min;                 /**< EMF magnitude below which the gain falls off. */
+	struct foc_q_gain inv_e_min; /**< 1 / e_min. */
+	foc_ang theta;               /**< Angle estimate. */
+	foc_q omega;                 /**< Speed estimate. */
+	foc_q err;                   /**< Normalised angle error of the latest step. */
 	foc_q f_err;            /**< Normalised EMF rotation of the latest step (frequency aid). */
 	foc_q f_lim;            /**< Limit of f_err (2 w_max ts). */
 	foc_q e_mag;            /**< |e| of the latest EMF step. */

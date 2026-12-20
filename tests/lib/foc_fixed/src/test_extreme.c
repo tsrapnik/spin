@@ -75,6 +75,12 @@ ZTEST(foc_fixed_extreme, test_arith)
 			(void)foc_q_clamp(a, foc_q_min(a, b), foc_q_max(a, b));
 			zassert_true(foc_q_neg(a) != INT32_MIN && foc_q_abs(a) >= 0);
 			zassert_true(foc_q_sqrt(a) >= 0);
+			zassert_true(foc_q_sqrt_approx(a) >= 0);
+
+			foc_q m;
+			struct foc_q_gain im = foc_q_inv_mag(a, b, &m);
+
+			zassert_true(m >= 0 && im.m > 0 && im.sh >= 1U && im.sh <= 62U);
 			zassert_true(foc_q_exp_neg(a) > 0 && foc_q_exp_neg(a) <= FOC_Q_ONE);
 			zassert_true(foc_q_gain_ratio(a, b).sh >= 1U &&
 				     foc_q_gain_ratio(a, b).sh <= 62U);
