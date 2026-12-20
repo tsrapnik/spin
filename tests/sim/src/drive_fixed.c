@@ -278,6 +278,7 @@ void drive_init(struct drive *d, const struct plant_params *prm, const drive_cc_
 	cycle_cfg_of(&c, cc);
 	seq_cfg_of(&s, sc);
 	foc_cycle_init(&d->fc, &c);
+	foc_speed_init(&d->fsp, &c);
 	foc_seq_init(&d->fs, &s);
 	d->div = (unsigned int)(sc->ts / cc->ts + 0.5f);
 	d->fcmd = d->fs.cmd;
@@ -308,8 +309,13 @@ static foc_q i_counts(float x)
 
 void drive_cycle(struct drive *d)
 {
+	if (d->k % d->div == 0U) {
+		/* As the motor thread: the speed average, then the sequencer. */
+		d->fst.omega_f = foc_speed_step(&d->fsp, &d->fc);
+	}
 	if (d->manual) {
 		d->fcmd = cmd_of(&d->cmd);
+		d->fcmd.omega_f = d->fst.omega_f;
 	} else if (d->k % d->div == 0U) {
 		d->fcmd = *foc_seq_step(&d->fs, &d->fst);
 		d->cmd = cmd_si(d, &d->fcmd);

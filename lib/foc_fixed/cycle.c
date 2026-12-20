@@ -10,14 +10,7 @@
 
 #include <pmsm/foc_fixed.h>
 
-/* 2 pi 2^44, rounded (as gains.c). */
-#define TWO_PI_2_44 110534964875444LL
-
 #define HALF 0x80000000U
-#define TH_N (FOC_OMEGA_AVG_MAX + 2U)
-
-/* Default speed-average window when the cfg gives none, cycles. */
-#define AVG_N_DEFAULT 128U
 
 static foc_q pos_or_zero(foc_q x)
 {
@@ -126,21 +119,6 @@ void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 		     foc_q_add(c->vbus_max, c->vbus_max));
 	foc_pll_init(&c->pll, foc_gains_pll(cfg->bw_pll, ts), ts, c->w_max, cfg->e_min);
 
-	foc_q bw = pos_or_zero(cfg->bw_omega);
-
-	c->k_omega = (bw > 0) ? FOC_Q_ONE - foc_q_exp_neg(foc_q_mul(bw, ts)) : FOC_Q_ONE;
-
-	foc_q avg =
-		(cfg->omega_avg_angle < HALF) ? foc_ang_to_rad(cfg->omega_avg_angle) : FOC_Q(3.0);
-
-	c->avg_rad = foc_q_min(avg, FOC_Q(3.0));
-
-	unsigned int n = (cfg->omega_avg_n_max > 0U) ? cfg->omega_avg_n_max : AVG_N_DEFAULT;
-
-	n = (n < FOC_OMEGA_AVG_MAX) ? n : FOC_OMEGA_AVG_MAX;
-	c->avg_n_max = (int32_t)(n << 16);
-	c->k_ang2w = (ts > 0) ? foc_q_gain_ratio(TWO_PI_2_44, (int64_t)ts << FOC_Q_FRAC)
-			      : FOC_Q_GAIN_ZERO;
 	foc_duty_hist_init(&c->hist, cfg->delay);
 	hfi_init(c, cfg);
 	c->state = FOC_STATE_STOP;
@@ -171,8 +149,8 @@ static void reset(struct foc_cycle *c)
 	foc_duty_hist_init(&c->hist, c->hist.delay);
 	c->theta_f = 0U;
 	c->omega_f = 0;
-	c->th_k = 0U;
-	c->th_n = 0U;
+	/* The ring is not cleared (ISR time): foc_speed_step() ignores entries before th_base. */
+	__atomic_store_n(&c->th_base, c->th_cnt, __ATOMIC_RELEASE);
 	c->th_rot = 0U;
 	foc_hfi_reset(&c->hfi);
 	c->hfi_req = 0U;
@@ -202,43 +180,17 @@ static void count_turns(struct foc_cycle *c)
 	c->th_prev = c->pll.theta;
 }
 
-static foc_ang th_at(const struct foc_cycle *c, unsigned int age)
-{
-	return (age < c->th_n) ? c->th_hist[(c->th_k + TH_N - age) % TH_N] : 0U;
-}
-
 /*
- * Mean PLL speed over the last avg_rad of rotation (see lib/foc/cycle.c).
- * x (cycles, Q16) from the filtered speed; the angle difference over x
- * cycles to speed: Q20 rad per time unit (k_ang2w), then / x.
+ * Push the PLL angle (flip-free frame) for foc_speed_step(), which averages
+ * it in the thread: entry, then the count (store-release), so a reader that
+ * sees the count sees the entry.
  */
-static foc_q omega_avg(struct foc_cycle *c)
+static void push_angle(struct foc_cycle *c)
 {
-	foc_ang th = c->pll.theta - c->th_rot;
+	uint32_t n = c->th_cnt;
 
-	c->th_k = (c->th_k + 1U) % TH_N;
-	c->th_hist[c->th_k] = th;
-	if (c->th_n < TH_N) {
-		c->th_n++;
-	}
-	if (c->avg_rad <= 0) {
-		return c->pll.omega;
-	}
-
-	foc_q den = foc_q_mul(foc_q_abs(c->omega_f), c->ts); /* rad per cycle */
-	int32_t x = (den > 0) ? foc_q_gmul_sh_big(foc_q_recip(den), c->avg_rad, 12U) : c->avg_n_max;
-
-	x = (x < (1 << 16)) ? (1 << 16) : ((x > c->avg_n_max) ? c->avg_n_max : x);
-
-	unsigned int n = (unsigned int)x >> 16;
-	int32_t frac = x & 0xFFFF;
-	foc_ang a = th_at(c, n);
-	foc_ang b = th_at(c, n + 1U);
-	foc_ang th_old = a + (uint32_t)(int32_t)(((int64_t)frac * foc_ang_diff(b, a)) >> 16);
-	int32_t t20 = foc_q_gmul(c->k_ang2w, foc_ang_diff(th, th_old));
-	foc_q w = foc_q_gmul_sh_big(foc_q_recip(x), t20, 4U);
-
-	return foc_q_clamp(w, -c->w_max, c->w_max);
+	c->th_hist[n & (FOC_SPEED_RING - 1U)] = c->pll.theta - c->th_rot;
+	__atomic_store_n(&c->th_cnt, n + 1U, __ATOMIC_RELEASE);
 }
 
 static void rotate_integ(struct foc_current *cur, struct foc_q_sincos sc)
@@ -451,8 +403,7 @@ static struct foc_duty_q16 step_hfi(struct foc_cycle *c, const struct foc_cmd *c
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
 	count_turns(c);
-	c->omega_f =
-		foc_q_add(c->omega_f, foc_q_mul(c->k_omega, foc_q_sub(omega_avg(c), c->omega_f)));
+	push_angle(c);
 	hfi_schedule(c, run, hf, entered);
 	c->hfi_run = closed ? 1U : 0U;
 
@@ -484,6 +435,7 @@ struct foc_duty_q16 foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cm
 	bool was_stop = (c->state == FOC_STATE_STOP);
 
 	c->seq++;
+	c->omega_f = foc_q_clamp(cmd->omega_f, -c->w_max, c->w_max);
 	if (transition(c, req)) {
 		unsigned int f = check(c, i_abc, vbus) | c->ext;
 
@@ -531,8 +483,7 @@ struct foc_duty_q16 foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cm
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
 	count_turns(c);
-	c->omega_f =
-		foc_q_add(c->omega_f, foc_q_mul(c->k_omega, foc_q_sub(omega_avg(c), c->omega_f)));
+	push_angle(c);
 
 	bool run = (c->state == FOC_STATE_RUN);
 

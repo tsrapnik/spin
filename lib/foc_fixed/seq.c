@@ -1166,5 +1166,7 @@ const struct foc_cmd *foc_seq_step(struct foc_seq *s, const struct foc_status *s
 		*c = (struct foc_cmd){.state = FOC_STATE_FAULT};
 		break;
 	}
+	/* The thread's speed average, for the cycle's HF schedule (foc_cmd.omega_f). */
+	c->omega_f = st->omega_f;
 	return c;
 }

@@ -377,15 +377,15 @@ ZTEST(foc_cycle, test_pos_diff)
 ZTEST(foc_cycle, test_avg_window_cap)
 {
 	static const float ts[] = {50e-6f, 1.0f / 36000.0f, 25e-6f, 10e-6f, 1.0f, 0.0f, NAN};
-	static const float n[] = {128.0f, 230.0f, 256.0f, 256.0f, 1.0f, 256.0f, 256.0f};
-	struct foc_cycle c;
+	static const float n[] = {128.0f, 230.0f, 240.0f, 240.0f, 1.0f, 240.0f, 240.0f};
+	struct foc_speed sp;
 
 	for (size_t k = 0; k < ARRAY_SIZE(ts); k++) {
 		struct foc_cycle_cfg x = cfg;
 
 		x.ts = ts[k];
-		foc_cycle_init(&c, &x);
-		zassert_equal(c.avg_n_max, n[k], "ts %g: %g", (double)ts[k], (double)c.avg_n_max);
+		foc_speed_init(&sp, &x);
+		zassert_equal(sp.avg_n_max, n[k], "ts %g: %g", (double)ts[k], (double)sp.avg_n_max);
 	}
 }
 

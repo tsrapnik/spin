@@ -20,6 +20,7 @@
 
 struct ctl {
 	struct foc_cycle c;
+	struct foc_speed sp;
 	struct foc_seq s;
 	struct foc_cmd cmd;
 	struct foc_status st;
@@ -36,6 +37,8 @@ static void on_sample(const struct device *dev, const struct power_stage_sample 
 	struct ctl *x = user;
 
 	if (x->k++ % x->div == 0U) {
+		/* Speed average, then the sequencer (the motor thread's part). */
+		x->st.omega_f = foc_speed_step(&x->sp, &x->c);
 		x->cmd = *foc_seq_step(&x->s, &x->st);
 	}
 	if ((smp->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
@@ -103,6 +106,7 @@ static void before(void *f)
 
 	ctl = (struct ctl){0};
 	foc_cycle_init(&ctl.c, &cc);
+	foc_speed_init(&ctl.sp, &cc);
 	foc_seq_init(&ctl.s, &sc);
 	ctl.cmd = ctl.s.cmd;
 	ctl.st.state = FOC_STATE_STOP;

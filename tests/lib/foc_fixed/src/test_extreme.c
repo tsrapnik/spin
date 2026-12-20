@@ -407,8 +407,11 @@ ZTEST(foc_fixed_extreme, test_cycle)
 		}
 		foc_cycle_init(&c, &cfg);
 
+		struct foc_speed sp;
 		struct foc_cmd cmd = {0};
 		struct foc_status st;
+
+		foc_speed_init(&sp, &cfg);
 
 		for (int n = 0; n < 60; n++) {
 			if (n % 10 == 0) {
@@ -422,6 +425,8 @@ ZTEST(foc_fixed_extreme, test_cycle)
 			}
 			cmd.i_ref = (struct foc_dq){pick(&s), pick(&s)};
 			cmd.w_forced = pick(&s);
+			cmd.omega_f = (n % 5 == 0) ? foc_speed_step(&sp, &c) : pick(&s);
+			zassert_true(foc_q_abs(sp.omega_f) <= sp.w_max);
 			if (n % 17 == 0) {
 				foc_cycle_trip(&c, (unsigned int)pick(&s));
 			}

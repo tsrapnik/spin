@@ -120,6 +120,7 @@ struct drive_st_view {
 struct drive {
 	struct plant p;
 	struct foc_cycle fc; /**< The fixed core. */
+	struct foc_speed fsp;
 	struct foc_seq fs;
 	struct foc_status fst;
 	struct foc_cmd fcmd;
@@ -180,6 +181,7 @@ typedef struct foc_cmd drive_cmd_t;
 struct drive {
 	struct plant p;
 	struct foc_cycle c;
+	struct foc_speed sp; /**< The thread's speed average (before each sequencer step). */
 	struct foc_seq s;
 	struct foc_status st;
 	struct foc_cmd cmd;     /**< Latest command, as the ISR sees it. */

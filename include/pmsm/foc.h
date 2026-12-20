@@ -1067,6 +1067,12 @@ struct foc_cmd {
 	unsigned char hf_meas;
 	/** Each change turns the PLL angle by pi (polarity correction). */
 	unsigned char flip;
+	/**
+	 * Averaged, low-passed PLL speed from foc_speed_step() (thread), rad/s
+	 * electrical; the sequencer copies foc_status.omega_f here. The cycle
+	 * uses it for the HF schedule and reports it in foc_status.omega_f.
+	 */
+	float omega_f;
 };
 
 /**
@@ -1089,7 +1095,9 @@ struct foc_status {
 	/**
 	 * PLL speed averaged over foc_cycle_cfg.omega_avg_angle, then low-passed
 	 * at foc_cycle_cfg.bw_omega_hz, rad/s electrical: the speed feedback for
-	 * loops sampled slower than the PWM.
+	 * loops sampled slower than the PWM. Computed in the thread by
+	 * foc_speed_step(), which fills its copy of the status; the cycle reports
+	 * foc_cmd.omega_f, the value the thread last sent.
 	 */
 	float omega_f;
 	/** Forced angle minus PLL angle, wrapped: the rotor lag in I/f; 0 in RUN. */
@@ -1189,8 +1197,14 @@ struct foc_cycle_cfg {
 	/** \} */
 };
 
-/** \brief Longest speed-average window, PWM cycles (history length). */
-#define FOC_OMEGA_AVG_MAX       256U
+/** \brief Entries of the PLL-angle ring of the speed average (power of two). */
+#define FOC_SPEED_RING          256U
+/**
+ * \brief Longest speed-average window, PWM cycles. The thread reads the ring
+ *        while the interrupt writes it: the margin to #FOC_SPEED_RING lets
+ *        the interrupt run 14 cycles during one read.
+ */
+#define FOC_OMEGA_AVG_MAX       240U
 /**
  * \brief Longest speed-average window, s: 128 cycles at 20 kHz, so the
  * window does not depend on the PWM frequency up to 40 kHz.
@@ -1254,22 +1268,20 @@ struct foc_cycle {
 	float ts;
 	float w_max;
 	float i_trip, vbus_min, vbus_max;
-	float theta_f;   /**< Forced angle, rad electrical, wrapped. */
-	float omega_f;   /**< Averaged, low-passed PLL speed, rad/s electrical. */
-	float k_omega;   /**< Low-pass coefficient per cycle, 0..1. */
-	float avg_angle; /**< Speed-average window, rad electrical; 0: off. */
-	float avg_n_max; /**< Longest window, cycles, 1..#FOC_OMEGA_AVG_MAX. */
+	float theta_f; /**< Forced angle, rad electrical, wrapped. */
+	float omega_f; /**< foc_cmd.omega_f of this cycle, finite, within w_max. */
 	/**
-	 * PLL angles of the last cycles minus th_rot, newest at th_k: a flip
-	 * turns th_rot instead of the whole history (O(1) in the ISR).
+	 * PLL angles minus th_rot, one per active cycle, for foc_speed_step()
+	 * (thread): entry k at k mod #FOC_SPEED_RING. A flip turns th_rot
+	 * instead of the whole history. Written by the interrupt only.
 	 */
-	float th_hist[FOC_OMEGA_AVG_MAX + 2U];
-	unsigned int th_k;
+	float th_hist[FOC_SPEED_RING];
+	uint32_t th_cnt; /**< Entries written since init (store-release after the entry). */
 	/**
-	 * Entries written since the reset; older ones read as 0 (not cleared:
+	 * th_cnt at the last reset: older entries do not count (not cleared:
 	 * clearing 1 KiB in the first cycle took ~7400 cycles, LOG.md, PWM 36 kHz).
 	 */
-	unsigned int th_n;
+	uint32_t th_base;
 	float th_rot;            /**< Sum of the flips, 0 or pi. */
 	enum foc_state state;    /**< Current state. */
 	unsigned int faults;     /**< Latched fault bits. */
@@ -1339,6 +1351,48 @@ FOC_INLINE void foc_cycle_trip(struct foc_cycle *c, unsigned int bits)
 {
 	c->ext |= bits;
 }
+
+/**
+ * \brief Speed average, run in the thread (speed.c).
+ *
+ * The PLL speed averaged over the last foc_cycle_cfg.omega_avg_angle of
+ * rotation, then low-passed at foc_cycle_cfg.bw_omega_hz. The PLL angle
+ * advances by omega * ts per cycle, so the mean over x cycles is the angle
+ * difference over x * ts; x is fractional (interpolated) and follows from
+ * the filtered speed, so periodic angle wobble with period x * ts (the
+ * 6 f_e ripple of 5th/7th back-EMF harmonics at pi/3) cancels exactly.
+ * foc_cycle_step() only stores the angle of every cycle in a ring; the
+ * average runs at the sequencer's rate from that ring (v8: out of the
+ * interrupt). Owned by the thread; reads struct foc_cycle only.
+ */
+struct foc_speed {
+	float ts;
+	float w_max;
+	float bw_hz;     /**< Low-pass corner; 0: none. */
+	float avg_angle; /**< Window, rad electrical; 0: off (the newest PLL speed). */
+	float avg_n_max; /**< Longest window, cycles, 1..#FOC_OMEGA_AVG_MAX. */
+	float omega_f;   /**< The result, rad/s electrical. */
+	float k;         /**< Low-pass coefficient for k_n cycles. */
+	uint32_t k_n;    /**< Cycles \p k belongs to; 0: not computed. */
+	uint32_t cnt;    /**< foc_cycle.th_cnt at the last step. */
+	uint32_t base;   /**< foc_cycle.th_base at the last step. */
+};
+
+/** \brief Settings from the cycle's (\p ts, \p w_max, \p bw_omega_hz, \p omega_avg_angle). */
+void foc_speed_init(struct foc_speed *sp, const struct foc_cycle_cfg *cfg);
+
+/**
+ * \brief Update from the angles \p c pushed since the last call (thread).
+ *
+ * Safe against foc_cycle_step() running meanwhile (lock-free: retried if
+ * the interrupt overwrote what was read). A reset of the cycle (leaving
+ * STOP) restarts at 0; no new angles (STOP, FAULT) keep the value.
+ *
+ * \return The averaged, low-passed speed, finite, within +-w_max: put it in
+ *         foc_status.omega_f before foc_seq_step(), which forwards it to
+ *         the cycle in foc_cmd.omega_f.
+ */
+float foc_speed_step(struct foc_speed *sp, const struct foc_cycle *c);
 
 /** \brief Orders of the mechanical-order detent feedforward. */
 #define FOC_SEQ_MECH_MAX       8U

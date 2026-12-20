@@ -100,14 +100,6 @@ void foc_cycle_init(struct foc_cycle *c, const struct foc_cycle_cfg *cfg)
 		     foc_clampf(2.0f * c->i_trip, 0.0f, FLT_MAX),
 		     foc_clampf(2.0f * c->vbus_max, 0.0f, FLT_MAX));
 	foc_pll_init(&c->pll, foc_gains_pll(cfg->bw_pll_hz), ts, c->w_max, cfg->e_min);
-	/* First-order low-pass, exact for a step held over one period; 0 Hz -> pass-through. */
-	float bw = pos_or_zero(cfg->bw_omega_hz);
-
-	c->k_omega = (bw > 0.0f) ? foc_clampf(1.0f - expf(-FOC_2PI_F * bw * ts), 0.0f, 1.0f) : 1.0f;
-	c->avg_angle = fminf(pos_or_zero(cfg->omega_avg_angle), FOC_OMEGA_AVG_ANGLE_MAX);
-	/* ts is finite and >= 0 (pos_or_zero); ts == 0 gives +Inf, clamped. */
-	c->avg_n_max =
-		foc_clampf(floorf(FOC_OMEGA_AVG_T_MAX / ts + 0.5f), 1.0f, (float)FOC_OMEGA_AVG_MAX);
 	foc_duty_hist_init(&c->hist, cfg->delay);
 	hfi_init(c, cfg);
 	c->state = FOC_STATE_STOP;
@@ -138,9 +130,8 @@ static void reset(struct foc_cycle *c)
 	foc_duty_hist_init(&c->hist, c->hist.delay);
 	c->theta_f = 0.0f;
 	c->omega_f = 0.0f;
-	/* History not cleared (ISR time): entries beyond th_n read as 0. */
-	c->th_k = 0U;
-	c->th_n = 0U;
+	/* The ring is not cleared (ISR time): foc_speed_step() ignores entries before th_base. */
+	__atomic_store_n(&c->th_base, c->th_cnt, __ATOMIC_RELEASE);
 	c->th_rot = 0.0f;
 	foc_hfi_reset(&c->hfi);
 	c->hfi_req = 0U;
@@ -174,43 +165,17 @@ static void count_turns(struct foc_cycle *c)
 	c->th_prev = c->pll.theta;
 }
 
-#define TH_N (FOC_OMEGA_AVG_MAX + 2U)
-
-/* History entry \p age cycles old (0: newest); 0 before the reset. */
-static float th_at(const struct foc_cycle *c, unsigned int age)
-{
-	return (age < c->th_n) ? c->th_hist[(c->th_k + TH_N - age) % TH_N] : 0.0f;
-}
-
 /*
- * Mean PLL speed over the last avg_angle of rotation: the PLL angle advances
- * by omega * ts per cycle, so the mean over x cycles is the angle difference
- * over x * ts. x is fractional (interpolated) and from the filtered speed;
- * periodic angle wobble with period x * ts cancels exactly.
+ * Push the PLL angle (flip-free frame, within (-2 pi, pi]) for
+ * foc_speed_step(), which averages it in the thread: entry, then the count
+ * (store-release), so a reader that sees the count sees the entry.
  */
-static float omega_avg(struct foc_cycle *c)
+static void push_angle(struct foc_cycle *c)
 {
-	/* In the flip-free frame: theta - th_rot, within (-2 pi, pi]; differences are wrapped. */
-	float th = c->pll.theta - c->th_rot;
+	uint32_t n = c->th_cnt;
 
-	c->th_k = (c->th_k + 1U) % TH_N;
-	c->th_hist[c->th_k] = th;
-	if (c->th_n < TH_N) {
-		c->th_n++;
-	}
-	if (c->avg_angle <= 0.0f) {
-		return c->pll.omega;
-	}
-
-	/* Cycles per window; |omega_f| * ts == 0 gives +Inf, clamped. */
-	float x = foc_clampf(c->avg_angle / (fabsf(c->omega_f) * c->ts), 1.0f, c->avg_n_max);
-	unsigned int n = (unsigned int)x;
-	float frac = x - (float)n;
-	float a = th_at(c, n);
-	float b = th_at(c, n + 1U);
-	float th_old = a + frac * foc_wrap_pi(b - a);
-
-	return foc_sanitizef(foc_wrap_pi(th - th_old) / (x * c->ts), c->w_max);
+	c->th_hist[n & (FOC_SPEED_RING - 1U)] = c->pll.theta - c->th_rot;
+	__atomic_store_n(&c->th_cnt, n + 1U, __ATOMIC_RELEASE);
 }
 
 /* sin/cos of theta: the PLL's when its latest EMF step used this angle (RUN), else computed. */
@@ -448,7 +413,7 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
 	count_turns(c);
-	c->omega_f += c->k_omega * (omega_avg(c) - c->omega_f);
+	push_angle(c);
 	hfi_schedule(c, run, hf, entered);
 	c->hfi_run = closed ? 1U : 0U;
 
@@ -486,6 +451,7 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	bool was_stop = (c->state == FOC_STATE_STOP);
 
 	c->seq++;
+	c->omega_f = foc_sanitizef(cmd->omega_f, c->w_max);
 	if (transition(c, req)) {
 		unsigned int f = check(c, i_abc, vbus) | c->ext;
 
@@ -534,8 +500,7 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 		foc_pll_reset(&c->pll, c->theta_f, w_f);
 	}
 	count_turns(c);
-	/* omega_avg() is finite and clamped, so omega_f stays within +-w_max. */
-	c->omega_f += c->k_omega * (omega_avg(c) - c->omega_f);
+	push_angle(c);
 
 	bool run = (c->state == FOC_STATE_RUN);
 

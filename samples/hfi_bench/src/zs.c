@@ -104,6 +104,7 @@ static K_MUTEX_DEFINE(lock);                 /* seq and the API. */
 /* Torque test (zs inertia): the thread sends i_q = tq_ma instead of the sequencer's. */
 static atomic_t tq_on;
 static atomic_t tq_ma;
+static struct foc_speed spd; /* Thread: speed average from cyc's angle ring. */
 static struct foc_seq seq;
 static struct foc_status st; /* Latest status seen by the thread. */
 
@@ -180,6 +181,7 @@ static void zs_thread(void *a, void *b, void *c)
 		}
 		k_mutex_lock(&lock, K_FOREVER);
 		status_read(&st);
+		st.omega_f = foc_speed_step(&spd, &cyc);
 		struct foc_cmd c = *foc_seq_step(&seq, &st);
 
 		if (atomic_get(&tq_on) != 0 && c.state == FOC_STATE_RUN) {
@@ -235,6 +237,7 @@ int zs_start(float rpm)
 
 	k_mutex_lock(&lock, K_FOREVER);
 	foc_cycle_init(&cyc, &cc);
+	foc_speed_init(&spd, &cc);
 	foc_seq_init(&seq, &seq_cfg);
 	/* A new frame: the terms are in the old one until "zs mech align". */
 	foc_seq_set_detent_mech(&seq, mech_h);

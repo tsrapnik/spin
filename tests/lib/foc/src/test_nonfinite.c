@@ -1019,6 +1019,53 @@ ZTEST(foc_nonfinite, test_cycle_init)
 	}
 }
 
+/*
+ * Speed average: each float setting bad in turn, then all at once; the
+ * cycle runs through its states between the steps. Always finite, within
+ * w_max.
+ */
+ZTEST(foc_nonfinite, test_speed)
+{
+	const struct foc_cmd cmds[] = {
+		{.state = FOC_STATE_IF, .i_ref = {.d = 1.0f}, .w_forced = 300.0f},
+		{.state = FOC_STATE_RUN, .i_ref = {.q = 0.5f}},
+		{.state = FOC_STATE_STOP},
+		{.state = FOC_STATE_RUN, .i_ref = {.q = 0.5f}, .flip = 1U},
+	};
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (size_t k = 0; k <= ARRAY_SIZE(cyc_fields); k++) {
+			struct foc_cycle_cfg cfg = cyc_cfg;
+			struct foc_cycle c;
+			struct foc_speed sp;
+			struct foc_status st;
+
+			for (size_t n = 0; n < ARRAY_SIZE(cyc_fields); n++) {
+				if (n == k || k == ARRAY_SIZE(cyc_fields)) {
+					set_field(&cfg, cyc_fields[n], bad[i]);
+				}
+			}
+			foc_cycle_init(&c, &cfg);
+			foc_speed_init(&sp, &cfg);
+			for (size_t m = 0; m < ARRAY_SIZE(cmds); m++) {
+				struct foc_cmd cmd = cmds[m];
+
+				for (int n = 0; n < 30; n++) {
+					float w = foc_speed_step(&sp, &c);
+
+					zassert_true(isfinite(w) && fabsf(w) <= sp.w_max &&
+							     isfinite(sp.k),
+						     "x %e field %zu", (double)bad[i], k);
+					cmd.omega_f = w;
+					(void)foc_cycle_step(&c, &cmd,
+							     (struct foc_abc){0.5f, -0.2f, -0.3f},
+							     24.0f, &st);
+				}
+			}
+		}
+	}
+}
+
 /* Each step input bad in turn (currents, vbus, command), then all at once. */
 ZTEST(foc_nonfinite, test_cycle_step)
 {
@@ -1049,6 +1096,7 @@ ZTEST(foc_nonfinite, test_cycle_step)
 				cmd.i_ref.d = (k == 4 || k == 7) ? x : cmd.i_ref.d;
 				cmd.i_ref.q = (k == 5 || k == 7) ? x : cmd.i_ref.q;
 				cmd.w_forced = (k == 6 || k == 7) ? x : cmd.w_forced;
+				cmd.omega_f = (k == 6 || k == 7) ? x : cmd.omega_f;
 				for (int n = 0; n < 5; n++) {
 					struct foc_abc d = foc_cycle_step(&c, &cmd, i, vbus, &st);
 
@@ -1110,7 +1158,7 @@ static struct foc_seq_cfg seq_cfg_hfi(void)
 static bool cmd_ok(const struct foc_cmd *c)
 {
 	return (unsigned int)c->state <= (unsigned int)FOC_STATE_FAULT && isfinite(c->i_ref.d) &&
-	       isfinite(c->i_ref.q) && isfinite(c->w_forced);
+	       isfinite(c->i_ref.q) && isfinite(c->w_forced) && isfinite(c->omega_f);
 }
 
 /* Through every state with a status that follows the command. */

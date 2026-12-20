@@ -90,6 +90,7 @@ struct motor_num {
 #endif
 
 	/* Thread side, guarded by the device lock. */
+	struct foc_speed speed;
 	struct foc_seq seq;
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 	/* Rotor-still check: the outputs were ever on, last went off at off_ms at off_speed. */
@@ -369,12 +370,16 @@ const struct foc_cmd *motor_num_step(struct motor_num *m, const struct foc_statu
 	enum foc_state prev = m->seq.state;
 	const struct foc_cmd *cmd = NULL;
 
+	/* The speed average runs here, from the interrupt's angle ring (v8). */
+	struct foc_status s = *st;
+
+	s.omega_f = foc_speed_step(&m->speed, &m->cycle);
 	for (uint32_t k = 0; k < n; k++) {
-		cmd = foc_seq_step(&m->seq, st);
+		cmd = foc_seq_step(&m->seq, &s);
 	}
 	*faults = (m->seq.state == FOC_STATE_FAULT && prev != FOC_STATE_FAULT) ? m->seq.faults : 0U;
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
-	still_track(m, st, motor_state_on(st->state));
+	still_track(m, &s, motor_state_on(s.state));
 #endif
 	return cmd;
 }
@@ -701,6 +706,7 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 	m->i_lsb = q_of(info->current_lsb_ua, BASE_I);
 	m->v_lsb = q_of(info->vbus_lsb_uv, BASE_V * 1000);
 	foc_cycle_init(&m->cycle, &cc);
+	foc_speed_init(&m->speed, &cc);
 	foc_seq_init(&m->seq, &sc);
 	m->w_mech = foc_q_gain_ratio(BASE_W, Q_ONE * m->seq.pp);
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)

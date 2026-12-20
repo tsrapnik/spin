@@ -12,6 +12,7 @@ zephyr_library_sources(
   hfi.c
   cycle.c
   seq.c
+  speed.c
   harm.c
 )
 

@@ -382,15 +382,15 @@ ZTEST(foc_fixed_cycle, test_turns_flip_is_not_a_turn)
 ZTEST(foc_fixed_cycle, test_avg_window)
 {
 	static const unsigned int n[] = {0U, 1U, 200U, 256U, 1000U};
-	static const unsigned int want[] = {128U, 1U, 200U, 256U, 256U};
-	struct foc_cycle c;
+	static const unsigned int want[] = {128U, 1U, 200U, FOC_OMEGA_AVG_MAX, FOC_OMEGA_AVG_MAX};
+	struct foc_speed sp;
 
 	for (size_t k = 0; k < ARRAY_SIZE(n); k++) {
 		struct foc_cycle_cfg x = cfg;
 
 		x.omega_avg_n_max = n[k];
-		foc_cycle_init(&c, &x);
-		zassert_equal(c.avg_n_max, (int32_t)(want[k] << 16), "n %u", n[k]);
+		foc_speed_init(&sp, &x);
+		zassert_equal(sp.avg_n_max, (int32_t)(want[k] << 16), "n %u", n[k]);
 	}
 }
 
@@ -418,6 +418,7 @@ ZTEST(foc_fixed_cycle, test_closed_loop_run)
 	for (size_t n = 0; n < ARRAY_SIZE(ws); n++) {
 		struct fx_plant p;
 		struct foc_cycle c;
+		struct foc_speed sp;
 		struct foc_status st;
 		struct foc_duty_q16 d = zero_duty;
 		struct foc_cmd cmd = {.state = FOC_STATE_IF,
@@ -427,9 +428,14 @@ ZTEST(foc_fixed_cycle, test_closed_loop_run)
 
 		plant_init(&p, ws[n], 0.2);
 		foc_cycle_init(&c, &cfg);
+		foc_speed_init(&sp, &cfg);
 		for (int k = 0; k < 8000; k++) {
 			if (k == 2000) {
 				cmd.state = FOC_STATE_RUN;
+			}
+			/* The thread's speed average every 20 cycles (1 kHz), as the motor glue. */
+			if (k % 20 == 0) {
+				cmd.omega_f = foc_speed_step(&sp, &c);
 			}
 			fx_plant_step(&p, d);
 			d = foc_cycle_step(&c, &cmd, fx_plant_i(&p), ft_v(VBUS), &st);

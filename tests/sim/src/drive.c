@@ -99,6 +99,7 @@ void drive_init(struct drive *d, const struct plant_params *prm, const struct fo
 	*d = (struct drive){.rng = 0x12345678U};
 	zassert_equal(plant_init(&d->p, prm), 0);
 	foc_cycle_init(&d->c, cc);
+	foc_speed_init(&d->sp, cc);
 	foc_seq_init(&d->s, sc);
 	d->div = (unsigned int)(sc->ts / cc->ts + 0.5f);
 	d->cmd = d->s.cmd;
@@ -117,8 +118,14 @@ static struct foc_abc q16(struct foc_abc d)
 
 void drive_cycle(struct drive *d)
 {
-	if (!d->manual && d->k % d->div == 0U) {
-		d->cmd = *foc_seq_step(&d->s, &d->st);
+	if (d->k % d->div == 0U) {
+		/* As the motor thread: speed average, then sequencer (or manual command). */
+		d->st.omega_f = foc_speed_step(&d->sp, &d->c);
+		if (d->manual) {
+			d->cmd.omega_f = d->st.omega_f;
+		} else {
+			d->cmd = *foc_seq_step(&d->s, &d->st);
+		}
 	}
 
 	struct plant_sample smp = plant_sample(&d->p);
