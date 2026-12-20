@@ -13,7 +13,7 @@
 
 void foc_pll_init(struct foc_pll *p, struct foc_pi_gains g, foc_q ts, foc_q w_max, foc_q e_min)
 {
-	*p = (struct foc_pll){0};
+	*p = (struct foc_pll){.sc = {.sin = 0, .cos = FOC_Q_ONE}};
 	foc_pi_init(&p->pi, g.kp, g.ki_ts);
 	p->k_w = foc_q_gain_ang(ts);
 	p->w_max = (w_max > 0) ? w_max : 0;
@@ -53,13 +53,16 @@ static void close_loop(struct foc_pll *p, foc_q err, foc_q f)
 /* EMF angle error in [-1, 1]; *f the EMF rotation since the last step; updates e_prev. */
 static foc_q emf_error(struct foc_pll *p, struct foc_ab e, foc_q *f)
 {
-	struct foc_dq e_dq = foc_park(e, foc_q_sincos(p->theta));
+	struct foc_q_sincos sc = foc_q_sincos(p->theta);
+	struct foc_dq e_dq = foc_park(e, sc);
 	foc_q mag = foc_q_mag(e.alpha, e.beta);
 	struct foc_q_gain inv = foc_q_recip(foc_q_max(mag, p->e_min));
 	/* Normalised: magnitude <= 1 (falls off below e_min). */
 	struct foc_dq n = {.d = foc_q_gmul(inv, e_dq.d), .q = foc_q_gmul(inv, e_dq.q)};
 
 	p->e_mag = mag;
+	p->sc = sc;
+	p->sc_theta = p->theta;
 	*f = foc_q_sat(
 		((int64_t)p->e_prev.d * n.q - (int64_t)p->e_prev.q * n.d + ((int64_t)1 << 27)) >>
 		FOC_Q_FRAC);

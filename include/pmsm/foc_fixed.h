@@ -804,6 +804,16 @@ FOC_INLINE void foc_current_reset(struct foc_current *c)
 struct foc_ab foc_current_step_ab(struct foc_current *c, struct foc_ab i_ab, foc_q vmax,
 				  foc_ang theta, foc_q omega, struct foc_dq ref);
 
+/**
+ * \brief As foc_current_step_ab() with \p sc = foc_q_sincos(\p theta) given
+ *        (the PLL's, when it has the same angle).
+ *
+ * \pre \p sc from foc_q_sincos() (|sin|, |cos| <= 1, as foc_park() needs).
+ */
+struct foc_ab foc_current_step_sc(struct foc_current *c, struct foc_ab i_ab, foc_q vmax,
+				  foc_ang theta, struct foc_q_sincos sc, foc_q omega,
+				  struct foc_dq ref);
+
 /** \brief Full current-loop step: Clarke, PIs, inverse Park, SVPWM. */
 struct foc_duty_q16 foc_current_step(struct foc_current *c, struct foc_abc i_abc, foc_q vbus,
 				     foc_ang theta, foc_q omega, struct foc_dq ref);
@@ -878,18 +888,20 @@ struct foc_ab foc_obs_step(struct foc_obs *o, struct foc_ab i, struct foc_ab v, 
 
 /** \brief Back-EMF PLL with frequency aid (as pmsm/foc.h). */
 struct foc_pll {
-	struct foc_pi pi;      /**< Angle error (rad) to speed (per unit). */
-	struct foc_q_gain k_w; /**< Speed (per unit) to angle per period (foc_ang). */
-	struct foc_q_gain k_f; /**< Frequency-aid gain on the normalised EMF cross product. */
-	foc_q w_max;           /**< Speed limit. */
-	foc_q e_min;           /**< EMF magnitude below which the gain falls off. */
-	foc_ang theta;         /**< Angle estimate. */
-	foc_q omega;           /**< Speed estimate. */
-	foc_q err;             /**< Normalised angle error of the latest step. */
-	foc_q f_err;           /**< Normalised EMF rotation of the latest step (frequency aid). */
-	foc_q f_lim;           /**< Limit of f_err (2 w_max ts). */
-	foc_q e_mag;           /**< |e| of the latest EMF step. */
-	struct foc_dq e_prev;  /**< Normalised EMF of the previous step, its PLL frame. */
+	struct foc_pi pi;       /**< Angle error (rad) to speed (per unit). */
+	struct foc_q_gain k_w;  /**< Speed (per unit) to angle per period (foc_ang). */
+	struct foc_q_gain k_f;  /**< Frequency-aid gain on the normalised EMF cross product. */
+	foc_q w_max;            /**< Speed limit. */
+	foc_q e_min;            /**< EMF magnitude below which the gain falls off. */
+	foc_ang theta;          /**< Angle estimate. */
+	foc_q omega;            /**< Speed estimate. */
+	foc_q err;              /**< Normalised angle error of the latest step. */
+	foc_q f_err;            /**< Normalised EMF rotation of the latest step (frequency aid). */
+	foc_q f_lim;            /**< Limit of f_err (2 w_max ts). */
+	foc_q e_mag;            /**< |e| of the latest EMF step. */
+	struct foc_dq e_prev;   /**< Normalised EMF of the previous step, its PLL frame. */
+	struct foc_q_sincos sc; /**< sin/cos of sc_theta, from the latest EMF step (for reuse). */
+	foc_ang sc_theta;       /**< The angle sc belongs to. */
 };
 
 /** \brief Frequency-aid gain relative to Kp (as pmsm/foc.h). */

@@ -21,7 +21,13 @@ void foc_current_init(struct foc_current *c, struct foc_pi_gains g, float ts, fl
 struct foc_ab foc_current_step_ab(struct foc_current *c, struct foc_ab i_ab, float vmax,
 				  float theta, float omega, struct foc_dq ref)
 {
-	struct foc_dq i = foc_park(i_ab, foc_sincos(theta));
+	return foc_current_step_sc(c, i_ab, vmax, theta, foc_sincos(theta), omega, ref);
+}
+
+struct foc_ab foc_current_step_sc(struct foc_current *c, struct foc_ab i_ab, float vmax,
+				  float theta, struct foc_sincos sc, float omega, struct foc_dq ref)
+{
+	struct foc_dq i = foc_park(i_ab, sc);
 
 	/* NaN -> 0 (fmaxf returns the non-NaN operand). */
 	vmax = foc_clampf(vmax, 0.0f, FLT_MAX);

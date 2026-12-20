@@ -213,6 +213,12 @@ static float omega_avg(struct foc_cycle *c)
 	return foc_sanitizef(foc_wrap_pi(th - th_old) / (x * c->ts), c->w_max);
 }
 
+/* sin/cos of theta: the PLL's when its latest EMF step used this angle (RUN), else computed. */
+static struct foc_sincos sincos_of(const struct foc_cycle *c, float theta)
+{
+	return (theta == c->pll.sc_theta) ? c->pll.sc : foc_sincos(theta);
+}
+
 /* Rotate a PI integrator pair by the angle with sine/cosine sc. */
 static void rotate_integ(struct foc_current *cur, struct foc_sincos sc)
 {
@@ -457,7 +463,8 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 	};
 	float vh = c->hfi_level * c->hfi_vh;
 	float vmax = foc_svpwm_vmax(vbus, c->cur.max_duty) - vh;
-	struct foc_ab vc = foc_current_step_ab(&c->cur, r.fund, vmax, theta, omega, ref);
+	struct foc_ab vc =
+		foc_current_step_sc(&c->cur, r.fund, vmax, theta, sincos_of(c, theta), omega, ref);
 	/* Along the advanced d axis of the voltage written now. */
 	struct foc_ab vi = foc_hfi_inject(&c->hfi, c->cur.theta_v, c->cur.sc_v, vh);
 	struct foc_abc duty =
@@ -514,8 +521,9 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	}
 
 	float w_f = foc_sanitizef(cmd->w_forced, c->w_max);
+	struct foc_ab i_ab = foc_clarke(i_abc);
 	struct foc_ab v = foc_duty_to_ab(foc_duty_hist_applied(&c->hist), vbus);
-	struct foc_ab e = foc_obs_step(&c->obs, foc_clarke(i_abc), v, c->pll.omega);
+	struct foc_ab e = foc_obs_step(&c->obs, i_ab, v, c->pll.omega);
 
 	c->e_mag = foc_clampf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), 0.0f, FLT_MAX);
 
@@ -542,7 +550,10 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 		.q = foc_sanitizef(cmd->i_ref.q, c->i_trip),
 	};
 
-	duty = foc_current_step(&c->cur, i_abc, vbus, theta, omega, ref);
+	struct foc_ab vc = foc_current_step_sc(&c->cur, i_ab, foc_svpwm_vmax(vbus, c->cur.max_duty),
+					       theta, sincos_of(c, theta), omega, ref);
+
+	duty = foc_svpwm(vc, vbus, c->cur.max_duty);
 	foc_duty_hist_push(&c->hist, duty);
 	fill_status(c, st, vbus);
 	return duty;

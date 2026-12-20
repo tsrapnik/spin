@@ -23,7 +23,7 @@ static void close_loop(struct foc_pll *p, float err, float f_err)
 
 void foc_pll_init(struct foc_pll *p, struct foc_pi_gains g, float ts, float w_max, float e_min)
 {
-	*p = (struct foc_pll){0};
+	*p = (struct foc_pll){.sc = {.sin = 0.0f, .cos = 1.0f}};
 	p->ts = nonneg_or_zero(ts);
 	foc_pi_init(&p->pi, g, p->ts);
 	p->w_max = nonneg_or_zero(w_max);
@@ -51,7 +51,8 @@ static void advance(struct foc_pll *p)
 static float emf_error(struct foc_pll *p, struct foc_ab e, float *f_err)
 {
 	/* EMF in the estimated rotor frame: e_d ~ -|e| sin(theta - theta_hat) sign(omega). */
-	struct foc_dq e_dq = foc_park(e, foc_sincos(p->theta));
+	struct foc_sincos sc = foc_sincos(p->theta);
+	struct foc_dq e_dq = foc_park(e, sc);
 	float inv = 1.0f / fmaxf(sqrtf(e.alpha * e.alpha + e.beta * e.beta), p->e_min);
 	float err = -e_dq.d * inv;
 	/*
@@ -68,6 +69,8 @@ static float emf_error(struct foc_pll *p, struct foc_ab e, float *f_err)
 	 */
 	p->e_prev = (struct foc_dq){.d = foc_sanitizef(e_dq.d, FLT_MAX),
 				    .q = foc_sanitizef(e_dq.q, FLT_MAX)};
+	p->sc = sc;
+	p->sc_theta = p->theta;
 	return foc_sanitizef((p->pi.integ < 0.0f) ? -err : err, 1.0f);
 }
 

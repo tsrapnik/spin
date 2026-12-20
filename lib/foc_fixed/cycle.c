@@ -389,6 +389,12 @@ static void hfi_schedule(struct foc_cycle *c, bool run, bool hf, bool entered)
 	}
 }
 
+/* sin/cos of theta: the PLL's when its latest EMF step used this angle (RUN), else the table's. */
+static struct foc_q_sincos sincos_of(const struct foc_cycle *c, foc_ang theta)
+{
+	return (theta == c->pll.sc_theta) ? c->pll.sc : foc_q_sincos(theta);
+}
+
 static struct foc_dq clamp_ref(const struct foc_cycle *c, struct foc_dq r)
 {
 	return (struct foc_dq){.d = foc_q_clamp(r.d, -c->i_trip, c->i_trip),
@@ -457,8 +463,8 @@ static struct foc_duty_q16 step_hfi(struct foc_cycle *c, const struct foc_cmd *c
 	foc_q omega = closed ? c->pll.omega : w_f;
 	foc_q vh = foc_q_mul(c->hfi_level, c->hfi_vh);
 	foc_q vmax = foc_q_sub(foc_svpwm_vmax(vbus, c->cur.max_duty), vh);
-	struct foc_ab vc =
-		foc_current_step_ab(&c->cur, r.fund, vmax, theta, omega, clamp_ref(c, cmd->i_ref));
+	struct foc_ab vc = foc_current_step_sc(&c->cur, r.fund, vmax, theta, sincos_of(c, theta),
+					       omega, clamp_ref(c, cmd->i_ref));
 	struct foc_ab vi = foc_hfi_inject(&c->hfi, c->cur.theta_v, c->cur.sc_v, vh);
 	struct foc_duty_q16 duty = foc_svpwm((struct foc_ab){.alpha = foc_q_add(vc.alpha, vi.alpha),
 							     .beta = foc_q_add(vc.beta, vi.beta)},
@@ -512,8 +518,9 @@ struct foc_duty_q16 foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cm
 	}
 
 	foc_q w_f = foc_q_clamp(cmd->w_forced, -c->w_max, c->w_max);
+	struct foc_ab i_ab = foc_clarke(i_abc);
 	struct foc_ab v = foc_duty_to_ab(foc_duty_hist_applied(&c->hist), vbus);
-	struct foc_ab e = foc_obs_step(&c->obs, foc_clarke(i_abc), v, c->pll.omega);
+	struct foc_ab e = foc_obs_step(&c->obs, i_ab, v, c->pll.omega);
 
 	c->theta_f += (uint32_t)foc_q_gmul(c->k_w, w_f);
 	if (c->state == FOC_STATE_RUN || cmd->pll_hold == 0U) {
@@ -535,7 +542,11 @@ struct foc_duty_q16 foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cm
 	foc_ang theta = run ? c->pll.theta : c->theta_f;
 	foc_q omega = run ? c->pll.omega : w_f;
 
-	duty = foc_current_step(&c->cur, i_abc, vbus, theta, omega, clamp_ref(c, cmd->i_ref));
+	struct foc_ab vc =
+		foc_current_step_sc(&c->cur, i_ab, foc_svpwm_vmax(vbus, c->cur.max_duty), theta,
+				    sincos_of(c, theta), omega, clamp_ref(c, cmd->i_ref));
+
+	duty = foc_svpwm(vc, vbus, c->cur.max_duty);
 	foc_duty_hist_push(&c->hist, duty);
 	fill_status(c, st, vbus);
 	return duty;

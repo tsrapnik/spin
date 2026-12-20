@@ -19,7 +19,14 @@ void foc_current_init(struct foc_current *c, struct foc_pi_gains g, uint16_t max
 struct foc_ab foc_current_step_ab(struct foc_current *c, struct foc_ab i_ab, foc_q vmax,
 				  foc_ang theta, foc_q omega, struct foc_dq ref)
 {
-	struct foc_dq i = foc_park(i_ab, foc_q_sincos(theta));
+	return foc_current_step_sc(c, i_ab, vmax, theta, foc_q_sincos(theta), omega, ref);
+}
+
+struct foc_ab foc_current_step_sc(struct foc_current *c, struct foc_ab i_ab, foc_q vmax,
+				  foc_ang theta, struct foc_q_sincos sc, foc_q omega,
+				  struct foc_dq ref)
+{
+	struct foc_dq i = foc_park(i_ab, sc);
 
 	vmax = (vmax > 0) ? vmax : 0;
 

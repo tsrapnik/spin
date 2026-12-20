@@ -130,6 +130,20 @@ ZTEST(foc_fixed_extreme, test_transforms)
 			(void)foc_park((struct foc_ab){a, b}, (struct foc_q_sincos){a, b});
 			(void)foc_inv_park((struct foc_dq){a, b}, (struct foc_q_sincos){b, a});
 
+			/* foc_current_step_sc() with real sin/cos: bounded output. */
+			struct foc_current cur;
+
+			foc_current_init(&cur,
+					 (struct foc_pi_gains){FOC_Q_GAIN_MAX, FOC_Q_GAIN_MAX},
+					 65535U, a);
+			for (int n = 0; n < 3; n++) {
+				struct foc_ab v = foc_current_step_sc(
+					&cur, (struct foc_ab){a, b}, foc_q_max(b, 0), (foc_ang)a,
+					foc_q_sincos((foc_ang)b), b, (struct foc_dq){b, a});
+
+				zassert_true(v.alpha != INT32_MIN && v.beta != INT32_MIN);
+			}
+
 			foc_q ql = foc_q_limit(a, b);
 
 			zassert_true(ql >= 0 && ql <= foc_q_max(b, 0), "%d %d: %d", a, b, ql);

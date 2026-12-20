@@ -739,6 +739,31 @@ ZTEST(foc_nonfinite, test_current_step_ab)
 	zassert_equal(v.beta, 0.0f);
 }
 
+/* With the sin/cos given (foc_current_step_sc): any bad pair, output finite within vmax. */
+ZTEST(foc_nonfinite, test_current_step_sc)
+{
+	struct foc_current c;
+
+	foc_current_init(&c, foc_gains_current(3.6f, 1.5e-3f, 500.0f), 50e-6f, 0.95f, 75e-6f);
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (size_t j = 0; j < N_BAD; j++) {
+			struct foc_ab v =
+				foc_current_step_sc(&c, (struct foc_ab){0.1f, 0.2f}, 10.0f, 0.3f,
+						    (struct foc_sincos){bad[i], bad[j]}, 100.0f,
+						    (struct foc_dq){1.0f, 0.5f});
+
+			zassert_true(in_range(v.alpha, -10.0f, 10.0f) &&
+					     in_range(v.beta, -10.0f, 10.0f),
+				     "sin %e cos %e", (double)bad[i], (double)bad[j]);
+			v = foc_current_step_sc(&c, (struct foc_ab){bad[i], bad[j]}, bad[i], bad[j],
+						(struct foc_sincos){bad[j], bad[i]}, bad[i],
+						(struct foc_dq){bad[j], bad[i]});
+			zassert_true(isfinite(v.alpha) && isfinite(v.beta), "x %e y %e",
+				     (double)bad[i], (double)bad[j]);
+		}
+	}
+}
+
 static bool hfi_ok(const struct foc_hfi *h)
 {
 	bool ok = h->delay <= FOC_DUTY_DELAY_MAX && isfinite(h->k_eps) &&

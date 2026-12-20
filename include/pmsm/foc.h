@@ -569,6 +569,14 @@ struct foc_abc foc_current_step(struct foc_current *c, struct foc_abc i_abc, flo
 struct foc_ab foc_current_step_ab(struct foc_current *c, struct foc_ab i_ab, float vmax,
 				  float theta, float omega, struct foc_dq ref);
 
+/**
+ * \brief As foc_current_step_ab() with \p sc = foc_sincos(\p theta) given
+ *        (the PLL's, when it has the same angle).
+ */
+struct foc_ab foc_current_step_sc(struct foc_current *c, struct foc_ab i_ab, float vmax,
+				  float theta, struct foc_sincos sc, float omega,
+				  struct foc_dq ref);
+
 /** \brief Longest duty-to-sample delay foc_duty_hist supports, in PWM periods. */
 #define FOC_DUTY_DELAY_MAX 2U
 
@@ -736,6 +744,8 @@ struct foc_pll {
 	float k_f_ts;         /**< Frequency-aid gain times ts. */
 	float inv_ts;         /**< 1 / ts, 1/s. */
 	struct foc_dq e_prev; /**< EMF of the previous step, in its PLL frame. */
+	struct foc_sincos sc; /**< sin/cos of sc_theta, from the latest EMF step (for reuse). */
+	float sc_theta;       /**< The angle sc belongs to. */
 };
 
 /** \brief Frequency-aid gain of the PLL relative to its Kp. */
