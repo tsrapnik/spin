@@ -99,6 +99,27 @@ struct motor_data {
 	struct k_thread thread;
 };
 
+/*
+ * atomic_get() and atomic_set() for the per-cycle path. GCC at -Os may emit
+ * Zephyr's static inline versions out of line, in flash: with
+ * CONFIG_PMSM_RAM_TEXT a veneer call per use (LOG.md, v9). Same semantics
+ * (sequentially consistent).
+ */
+#if defined(CONFIG_ATOMIC_OPERATIONS_BUILTIN)
+static ALWAYS_INLINE atomic_val_t hot_get(const atomic_t *x)
+{
+	return __atomic_load_n(x, __ATOMIC_SEQ_CST);
+}
+
+static ALWAYS_INLINE void hot_set(atomic_t *x, atomic_val_t v)
+{
+	__atomic_store_n(x, v, __ATOMIC_SEQ_CST);
+}
+#else
+#define hot_get(x)    atomic_get(x)
+#define hot_set(x, v) ((void)atomic_set((x), (v)))
+#endif
+
 static void cmd_publish(struct cmd_buf *x, const struct foc_cmd *c)
 {
 	atomic_val_t n = atomic_get(&x->n);
@@ -126,7 +147,7 @@ static void status_read(struct status_buf *x, struct foc_status *st)
 MOTOR_HOT static bool excite_step(const struct device *ps, struct motor_data *d,
 				  const struct power_stage_sample *s)
 {
-	if (atomic_get(&d->ex_on) == 0) {
+	if (hot_get(&d->ex_on) == 0) {
 		return false;
 	}
 
@@ -143,9 +164,9 @@ MOTOR_HOT static bool excite_step(const struct device *ps, struct motor_data *d,
 		}
 	}
 	if (f != 0U) {
-		atomic_set(&d->ex_faults, (atomic_val_t)f);
-		atomic_set(&d->ex_fault_new, 1);
-		atomic_set(&d->ex_on, 0);
+		hot_set(&d->ex_faults, (atomic_val_t)f);
+		hot_set(&d->ex_fault_new, 1);
+		hot_set(&d->ex_on, 0);
 		return false;
 	}
 	return true;
@@ -158,15 +179,15 @@ MOTOR_HOT static void on_sample(const struct device *ps, const struct power_stag
 {
 	struct motor_data *d = user;
 	struct status_buf *sb = &d->status;
-	atomic_val_t n = atomic_get(&sb->n);
+	atomic_val_t n = hot_get(&sb->n);
 	struct foc_status *st = &sb->b[(n + 1) & 1];
-	const struct foc_cmd *cmd = &d->cmd.b[atomic_get(&d->cmd.n) & 1];
+	const struct foc_cmd *cmd = &d->cmd.b[hot_get(&d->cmd.n) & 1];
 	struct motor_duty duty;
 	bool on = motor_num_cycle(d->num, s, cmd, st, &duty);
 
 	atomic_inc(&sb->n);
 #if defined(CONFIG_PMSM_MOTOR_TRACE)
-	atomic_val_t left = atomic_get(&d->tr_left);
+	atomic_val_t left = hot_get(&d->tr_left);
 
 	if (left > 0 && ++d->tr_cnt >= d->tr_div) {
 		d->tr_cnt = 0U;

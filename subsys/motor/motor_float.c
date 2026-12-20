@@ -83,7 +83,8 @@ static inline struct foc_abc sample_current(const struct motor_num *m,
 	};
 }
 
-static inline struct motor_duty to_duty(struct foc_abc d)
+/* In SRAM like its callers: GCC at -Os may emit it out of line. */
+MOTOR_HOT static struct motor_duty to_duty(struct foc_abc d)
 {
 	struct foc_duty_q16 q = foc_duty_q16(d);
 

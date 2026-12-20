@@ -587,12 +587,18 @@ out:
 	return ret;
 }
 
+/*
+ * Called every PWM cycle while the motor is off (resets the duty after a
+ * break): the GPIO writes only when enabled.
+ */
 static void ps_stm32_disable(const struct device *dev)
 {
 	const struct ps_stm32_config *cfg = dev->config;
 	struct ps_stm32_data *data = dev->data;
 
-	set_enables(cfg, 0);
+	if (data->enabled) {
+		set_enables(cfg, 0);
+	}
 	data->enabled = false;
 	write_duty(dev, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF);
 }
