@@ -26,11 +26,10 @@
 #define POT_DOWN       450000
 
 /* Knob profile, mdeg from the edge of the dead band (see detent_shape()). */
-#define KNOB_P   ((int32_t)((int64_t)DEMO_KNOB_PEAK_PPM * DEMO_DETENT_MDEG / PPM))
-#define KNOB_F   ((int32_t)((int64_t)DEMO_KNOB_FALL_PPM * DEMO_DETENT_MDEG / PPM))
-#define KNOB_MID (DEMO_DETENT_MDEG / 2 - DEMO_KNOB_DEAD_MDEG)
+#define KNOB_P ((int32_t)((int64_t)DEMO_KNOB_PEAK_PPM * DEMO_DETENT_MDEG / PPM))
+#define KNOB_F ((int32_t)((int64_t)DEMO_KNOB_FALL_PPM * DEMO_DETENT_MDEG / PPM))
 /* DEMO_KNOB_MID_UNM / DEMO_KNOB_UNM, ppm. */
-#define KNOB_M   ((int32_t)((int64_t)DEMO_KNOB_MID_UNM * PPM / DEMO_KNOB_UNM))
+#define KNOB_M ((int32_t)((int64_t)DEMO_KNOB_MID_UNM * PPM / DEMO_KNOB_UNM))
 
 static int64_t abs64(int64_t x)
 {
@@ -273,9 +272,9 @@ static struct demo_cmd free_step(struct demo *d, int32_t speed, uint32_t dt)
 
 /*
  * Detent profile 0..PPM (of DEMO_KNOB_UNM) over the distance a (mdeg from
- * the edge of the dead band, up to the midpoint): a quarter sine up to the
- * peak, a raised cosine down to the middle level, then flat, and a quarter
- * sine to zero at the midpoint (DEMO_KNOB_MID_RAMP_MDEG). The raised cosine
+ * the edge of the dead band, up to the midpoint plus the hysteresis): a
+ * quarter sine up to the peak, a raised cosine down to the middle level,
+ * then flat. The raised cosine
  * 0.5 (1 + cos(pi v)) is cos^2(pi v / 2) = 1 - sin^2(pi v / 2).
  */
 static int64_t detent_shape(int64_t a)
@@ -289,11 +288,7 @@ static int64_t detent_shape(int64_t a)
 
 		return KNOB_M + div_round((PPM - KNOB_M) * c2, PPM);
 	}
-
-	int64_t g = sin_quarter(div_round(clamp64(KNOB_MID - a, 0, DEMO_KNOB_MID_RAMP_MDEG) * PPM,
-					  DEMO_KNOB_MID_RAMP_MDEG));
-
-	return div_round(KNOB_M * g, PPM);
+	return KNOB_M;
 }
 
 static int64_t knob_torque(int64_t shape)
@@ -304,7 +299,9 @@ static int64_t knob_torque(int64_t shape)
 /*
  * Knob (torque mode, a haptic detent). The rotor is attracted to the
  * present detent #detent, which changes only DEMO_KNOB_HYST_MDEG past the
- * midpoint, so angle noise there cannot flip the torque. Around it a
+ * midpoint, so angle noise there cannot flip the torque. On a change the
+ * torque snaps round: the new detent pulls with at least DEMO_KNOB_SNAP_UNM
+ * until the rotor reaches its peak, then along the profile. Around it a
  * periodic detent torque (0 within DEMO_KNOB_DEAD_MDEG of the detent, so
  * the noisy HFI angle drives nothing at rest: cogging and friction hold the
  * rotor there), beyond the end detents a stiff wall up to the full current.
@@ -343,15 +340,20 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 	x = rel - d->detent * s;
 	while (x > s / 2 + h && d->detent < last) {
 		d->detent++;
+		d->snap = true;
 		x -= s;
 	}
 	while (x < -s / 2 - h && d->detent > 0) {
 		d->detent--;
+		d->snap = true;
 		x += s;
 	}
 	/* Distance from the edge of the dead band, mdeg. */
 	a = abs64(x) - DEMO_KNOB_DEAD_MDEG;
 	a = (a > 0) ? a : 0;
+	if (a < KNOB_P) {
+		d->snap = false;
+	}
 
 	if ((d->detent == 0 && x < 0) || (d->detent == last && x > 0)) {
 		/* Beyond an end detent: as a detent up to its peak, then a ramp to the wall. */
@@ -368,14 +370,12 @@ static struct demo_cmd knob_step(struct demo *d, const struct demo_in *in)
 		t = -sign_of(t, x);
 	} else {
 		c = d->c_detent;
-		/*
-		 * Past the midpoint (up to the hysteresis) the next detent pulls:
-		 * the profile mirrored there, continuous through zero.
-		 */
-		t = (abs64(x) <= s / 2)
-			    ? -sign_of(knob_torque(detent_shape(a)), x)
-			    : sign_of(knob_torque(detent_shape(s - abs64(x) - DEMO_KNOB_DEAD_MDEG)),
-				      x);
+		/* Up to the hysteresis past the midpoint the present detent pulls back. */
+		t = knob_torque(detent_shape(a));
+		if (d->snap && t < DEMO_KNOB_SNAP_UNM) {
+			t = DEMO_KNOB_SNAP_UNM;
+		}
+		t = -sign_of(t, x);
 		/* Not close to a detent: there it would feed an oscillation. */
 		if (abs64(d->w) >= RPM_U(DEMO_FREE_MIN_RPM) && abs64(x) > DEMO_KNOB_FF_OFF_MDEG) {
 			t += d->cfg.cw * friction(d, d->w);
@@ -460,6 +460,7 @@ struct demo_cmd demo_enter(struct demo *d, enum demo_app app, int32_t pot, int32
 		/* Detent 0 here; the others follow clockwise. */
 		d->base = pos;
 		d->detent = 0;
+		d->snap = false;
 		d->w_knob = 0;
 		d->w = 0;
 		c = torque_cmd(0);

@@ -36,12 +36,9 @@ static void init(struct demo *d, int32_t cw)
 /* Reference detent profile (0..1) at a (fraction of the spacing past the dead band). */
 static double shape_ref(double a)
 {
-	const double s = DEMO_DETENT_MDEG;
 	const double p = DEMO_KNOB_PEAK_PPM * 1e-6;
 	const double f = DEMO_KNOB_FALL_PPM * 1e-6;
 	const double m = (double)DEMO_KNOB_MID_UNM / DEMO_KNOB_UNM;
-	const double z = DEMO_KNOB_MID_RAMP_MDEG / s;
-	const double mid = 0.5 - DEMO_KNOB_DEAD_MDEG / s;
 
 	if (a < p) {
 		return sin(0.5 * PI_D * a / p);
@@ -49,11 +46,11 @@ static double shape_ref(double a)
 	if (a < f) {
 		return m + (1.0 - m) * 0.5 * (1.0 + cos(PI_D * (a - p) / (f - p)));
 	}
-	return m * sin(0.5 * PI_D * fmin(fmax((mid - a) / z, 0.0), 1.0));
+	return m;
 }
 
-/* Reference knob torque at rest (no damping, no feedforward), uNm, with its detent state. */
-static double knob_ref(double deg, int *detent)
+/* Reference knob torque at rest (no damping, no feedforward), uNm; detent and snap state. */
+static double knob_ref(double deg, int *detent, bool *snap)
 {
 	const double s = DEMO_DETENT_MDEG * 1e-3;
 	const double h = DEMO_KNOB_HYST_MDEG / (double)DEMO_DETENT_MDEG;
@@ -65,14 +62,20 @@ static double knob_ref(double deg, int *detent)
 
 	while (x > 0.5 + h && *detent < last) {
 		(*detent)++;
+		*snap = true;
 		x -= 1.0;
 	}
 	while (x < -0.5 - h && *detent > 0) {
 		(*detent)--;
+		*snap = true;
 		x += 1.0;
 	}
 
 	double a = fmax(fabs(x) - dead, 0.0);
+
+	if (a < pk) {
+		*snap = false;
+	}
 
 	if ((*detent == 0 && x < 0.0) || (*detent == last && x > 0.0)) {
 		if (a < pk) {
@@ -84,8 +87,11 @@ static double knob_ref(double deg, int *detent)
 		}
 		return -copysign(t, x);
 	}
-	return (fabs(x) <= 0.5) ? -copysign(DEMO_KNOB_UNM * shape_ref(a), x)
-				: copysign(DEMO_KNOB_UNM * shape_ref(1.0 - fabs(x) - dead), x);
+	t = DEMO_KNOB_UNM * shape_ref(a);
+	if (*snap) {
+		t = fmax(t, DEMO_KNOB_SNAP_UNM);
+	}
+	return -copysign(t, x);
 }
 
 ZTEST(demos, test_speed_map)
@@ -129,7 +135,9 @@ ZTEST(demos, test_knob_profile)
 {
 	struct demo d;
 	int detent = 0;
+	bool snap = false;
 	double err = 0.0;
+	int snaps = 0;
 	struct demo_in in = {.has_obs = true, .dt = 1000U};
 
 	init(&d, 1);
@@ -142,13 +150,24 @@ ZTEST(demos, test_knob_profile)
 
 			in.pos = pos;
 			struct demo_cmd c = demo_step(&d, &in);
-			double ref = knob_ref(deg, &detent);
+			int before = detent;
+			double ref = knob_ref(deg, &detent, &snap);
 
 			zassert_equal(c.kind, DEMO_CMD_TORQUE);
 			zassert_equal(d.detent, detent, "pos %d", pos);
+			zassert_equal(d.snap, snap, "pos %d", pos);
+			if (detent != before) {
+				/* The snap: at once DEMO_KNOB_SNAP_UNM toward the new detent. */
+				zassert_within(fabs(c.value), DEMO_KNOB_SNAP_UNM, 15.0, "pos %d",
+					       pos);
+				zassert_true((c.value > 0) == (detent > before), "pos %d", pos);
+				snaps++;
+			}
 			err = fmax(err, fabs(c.value - ref));
 		}
 	}
+	/* Three detent changes up, three down. */
+	zassert_equal(snaps, 2 * (DEMO_DETENTS - 1));
 	printf("knob profile: largest error %.1f uNm of %d\n", err, DEMO_KNOB_UNM);
 	/* sin fit 1.1e-4 (6 uNm) plus the rounding of the integer chain. */
 	zassert_true(err < 15.0, "error %f uNm", err);
@@ -177,7 +196,8 @@ ZTEST(demos, test_knob_damping)
 	in.pos = 70; /* 4.0 deg */
 	struct demo_cmd c = demo_step(&d, &in);
 	int detent = 0;
-	double prof = knob_ref(70 * (180.0 / PI_D) * 1e-3, &detent);
+	bool snap = false;
+	double prof = knob_ref(70 * (180.0 / PI_D) * 1e-3, &detent, &snap);
 
 	zassert_within(c.value - prof, want, 10.0, "%d vs %f", c.value, prof + want);
 }
