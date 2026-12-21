@@ -3028,3 +3028,43 @@ Sizes (nucleo_c542rc; fixed with the 20 kHz overlay and `CONFIG_FPU=n`; core tex
   native_sim/native/64 with ASan/UBSan and nucleo_c542rc builds): 1 016 of 1 016 cases pass, tolerances unchanged.
 
 Open: bench `ps timing` with the motor running in both builds (24 V off on 2026-12-20).
+
+### Bench, motor running, 24 V (2026-12-21)
+
+- nucleo_c542rc + IHM16M1 + FIT1036, 24.2 V, motor unloaded, AS5600 encoder connected. Builds as in "Before/after"
+  (motor_basic with deferred logging: both builds boot). Base = 3079c2a built from a worktree, same bench.
+- `ps timing` run mean (1 s window, after the start transient), motor_basic:
+
+  | | stopped | 0 rpm (HFI) | 150 rpm | 400 rpm | −150 rpm |
+  |---|---|---|---|---|---|
+  | float 36 kHz, F9.1 base | 7.6 µs | 24.4 µs (89 %) | 24.4 µs | 23.2 µs | — |
+  | float 36 kHz, after | 6.1 µs | 21.0 µs (77 %) | 21.0 µs | 19.8 µs | 21.0 µs |
+  | fixed 20 kHz, F9.1 base | 7.6 µs | 35.8 µs (72 %) | 35.7 µs | 33.3 µs | — |
+  | fixed 20 kHz, after | 6.2 µs | 31.1 µs (63 %) | 31.1 µs | 28.8 µs | 31.2 µs |
+
+  Max within +0.4 µs of the mean, late 0 in every window. Saved −3.4 µs float, −4.7 µs fixed at 150 rpm
+  (expected from the core benchmark: −2.6 / −4.3 µs). Fixed at 36 kHz (27.8 µs) still does not fit.
+- motor_demo, all five applications: float 19.2 µs, max 19.5 µs (70 %; base 22.0, max 90 %), fixed 29.2 µs, max
+  29.6 µs (59 %; base 33.4, max 71 %), late 0. Knob kick 120 mNm / 150 ms ends at detent 3, 1.1–1.2° off; zero
+  friction 15 mNm kick held at 620–830 rpm; position 0.0°.
+- motor_basic: `pos 360` / `pos -720 300` reached exactly in both builds; speeds 0 / ±150 / 400 rpm held.
+- **Control unchanged**, `motor trace 10` (core stopped before the SWD read; halting it while running faults the
+  drive), PLL speed SD / i_q SD, after vs base:
+
+  | | 0 rpm | 150 rpm | 400 rpm | −150 rpm |
+  |---|---|---|---|---|
+  | float base | 29–31 rpm / 4.7 mA | 21.4 / 43 | 44.9 / 28 | 21.3 / 37 |
+  | float after | 29–30 rpm / 5.7 mA | 23.5 / 41 | 45.0 / 25 | 19.3 / 37 |
+  | fixed base | 23.7 rpm / 4.4 mA | 19.5 / 41 | 47.4 / 24 | 17.5 / 39 |
+  | fixed after | 16–20 rpm / 2–11 mA | 17.8 / 40 | 47.9 / 24 | 21.2 / 40 |
+
+  Differences within the run-to-run spread (float 0 rpm repeated three times each: 29.2–31.0 vs 28.5–30.0 rpm; fixed after
+  0 rpm three more times: 15.8–16.6 rpm, 2.2–2.6 mA, so the 10.8 mA was one outlier).
+- Base float at 89 % ISR load drops shell input characters while the motor runs (`moto status`); the after build
+  does not. Bench scripts type one character per 10 ms since.
+- Fixed motor_demo, zero friction kick: a false double tap switched to app 1 in 2 of 10 kicks. Encoder connected
+  (extra ground path, touch is reliable only without it, user 2026-12-21): not counted against v8.
+- Encoder disconnected, fixed motor_demo: 0 false taps in 10 zero-friction kicks and in 20 `demo next` switches
+  (nobody touching; double-tap counter unchanged). Double tap by hand: works (user). This closes the F9.2 open
+  points "double tap by hand" and "false double tap at a switch" for the fixed build: the cause was the encoder's
+  ground path.
