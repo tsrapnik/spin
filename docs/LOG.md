@@ -3216,3 +3216,29 @@ TIM1_CC `<39 0>`) unless noted. `ps timing` means over a quiet window (no shell 
 - **Float unsplit 36 kHz**: 150 rpm run mean 21.5 µs (v8: 21.0), late 0, RAM 58 904 B boots.
 - The status counter `late` is the motor thread's missed periods (v1), not the split's late windows: those show as
   `over` in `ps timing` and as `FOC_FAULT_LATE`.
+
+### S4 Per-function benchmark, fixed core (2026-12-22)
+
+On-target benchmark as in v8 (LOG.md, "Method": the sim drive, HFI config, salient plant, 144 MHz, SRAM, IRQs locked
+per call; scratch app, not committed), `CONFIG_TEST_DRIVE_DIV` 1 and 2 at the same controller period (50 µs), so
+the gains are identical. The cycle.c helpers temporarily `noinline`, DWT around each call (≈ 10 cycles each).
+Cycles per controller step at 150 rpm:
+
+| Part | Unsplit `foc_cycle_step` | Split `foc_cycle_slow` | Δ |
+|---|---|---|---|
+| `enter()` | 180 | 175 | 0 |
+| `window()` | — | 1 142 | +1 142 |
+| `measure()` | 31 | 32 | 0 |
+| `track_hfi()` (observer, PLL mix, HF error) | 1 730 | 1 728 | 0 |
+| `foc_current_step_sc()` | 674 | 675 | 0 |
+| `foc_svpwm()` | 420 | 867 (twice) | +447 |
+| `fill_status()` | 89 | 92 | 0 |
+| rest (unsplit: HF split, Clarke, Park, duty history, injection; split: A/B vectors, pair metadata) | 659 | 439 | −220 |
+| total | 3 785 | 5 152 | +1 367 |
+
+- Without the probes: 3 799 vs 5 095 (HFI hold 3 794 / 4 977, 400 rpm 3 602 / 4 667); fast path 237 per PWM
+  period. The controller math (observer, PLL, current loop) runs once per window and costs the same in both.
+- The +1 367: `window()` replaces the unsplit input stage (≈ +920 net) and the second SVPWM (+447).
+  `window()` has no flash calls; it calls `duty_mean()` 3 times and `foc_q_gmul_slow_` twice (the 1/N gain).
+  `foc_q_gmul_slow_` per step: 0.05 in both builds (wrapped count), so no gain fell off the inline path.
+- Unsplit regression: 3 799 against v8's 3 581 in the same app (+218, 6 %); bench ISR +0.6 µs. Not explained yet.
