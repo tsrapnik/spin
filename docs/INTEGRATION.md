@@ -189,9 +189,49 @@ The build checks that each motor fits. The messages name the node and the proper
 | `flux-linkage-micro-webers x speed base exceeds 8 voltage bases` | ψ ω > 8 V: the back-EMF at twice the top speed would be beyond 8 × the bus limit | lower `max-speed-rpm` or raise `vbus-max-millivolts` |
 | `trip-current-milliamps exceeds 8 current bases` | trip current beyond the representable range | lower the trip current or change the current sensing |
 | `the PWM period exceeds 8 time bases` | ω T_s > 8 | raise `pwm-frequency-hz` or lower `max-speed-rpm` |
+| `the controller's angle advance exceeds 8 time bases` | ω (2N + 1) T_PWM > 8 (split cycle) | lower `control-divider` or `max-speed-rpm` |
 | `pmsm_power_stage_needs_current_lsb_microamps_vbus_lsb_microvolts_or_shunt_properties` undeclared | the power stage's binding has neither form of count value | add `current-lsb-microamps` and `vbus-lsb-microvolts` to its binding and node (your driver reports the same in `power_stage_info`), or the shunt properties above with `vbus-gain-permille` |
 | `the power stage's full-scale current … must be in 1 uA..2 kA`, `… must be > 0` | a base is zero or too large | check the current-sensing, `vbus-max-millivolts`, `max-speed-rpm`, `pole-pairs` properties |
 
 Resolution follows from the bases: 2⁻²⁸ of 3.27 A is 12 nA, far below one ADC count, so the limits above are about
 range, not precision. Keep `vbus-max-millivolts` and `max-speed-rpm` close to what the drive really sees: larger
 values only waste range.
+
+## 9. Choosing the rates
+
+Three rates follow from two devicetree properties of the power stage: `pwm-frequency-hz` (f_PWM) and
+`control-divider` (N, default 1).
+
+| Rate | Value | What it sets |
+|---|---|---|
+| PWM, sampling, fault checks | f_PWM | switching losses, the current ripple, how fast a fault switches off |
+| HF injection (`zero-speed = "hfi"`) | f_PWM / 2, for any N | the tone you hear at standstill and low speed (inaudible above ≈ 16 kHz), the HF current Δi = v_h / (L f_PWM) |
+| Controller (current loop, observer, PLL) | f_PWM / N | the CPU time: one controller step must fit N PWM periods |
+
+**N = 1** (unsplit): the whole controller runs in the ADC interrupt and must end within one PWM period. Measure
+with `CONFIG_PMSM_POWER_STAGE_STM32_TIMING` and `ps timing` (samples): `late` must stay 0, `end max` well below
+the period.
+
+**N > 1** (split cycle, `CONFIG_PMSM_FOC_SPLIT=y`): the ADC interrupt only samples, checks faults and writes the
+next of two prepared duty sets (A = v + v_h, B = v − v_h along the injection axis, alternating every period).
+Every N periods it pends a deferred interrupt, one priority below, which runs the controller over the N + 1
+samples of its window and prepares the next pair; it may take up to N periods. Use it when the controller does
+not fit one PWM period at the injection rate you want: the fixed build on the C542 takes 36 µs per step, so 36
+kHz (27.8 µs) does not fit unsplit, while 40 kHz with N = 2 gives it 50 µs and the tone moves from 10 to 20 kHz.
+
+- STM32: give the deferred interrupt a vector the application does not use, in `interrupts` on the power-stage
+  node, with a priority below the ADC interrupt's (with the zero-latency ADC interrupt, the default, priority 0
+  is right). On the C542, TIM1's capture/compare vector (39) is free. Example:
+  [samples/motor_basic/boards/nucleo_c542rc_split.overlay](../samples/motor_basic/boards/nucleo_c542rc_split.overlay).
+- `ps timing` adds the deferred run time (wall clock, preemptions included) and `over`: pends while the previous
+  step was still running, must stay 0. If the controller misses `FOC_LATE_MAX` (3) windows in a row, the motor
+  faults with `late` (`FOC_FAULT_LATE`); until then the fast path keeps writing the last pair.
+- Costs against the same controller rate unsplit: one more PWM period of delay (the angle advance and the gains
+  take it into account), and at the same v_h half the HF current per period: per window the HF error comes from
+  2 i₁ − i₀ − i₂ instead of i₁ − i₀, √3 the angle noise in the sim. Raise `hfi-voltage-millivolts` if the
+  position or speed jitter at standstill matters more than the extra losses.
+- Lower `max-duty-permille` as f_PWM rises: the low-side sampling window is (1 − max duty) × T_PWM; the
+  nucleo overlays keep 2.5 µs (950 at 20 kHz, 910 at 36 kHz, 900 at 40 kHz).
+- The excitation (`motor_excite_*`) keeps running every PWM period in the fast interrupt.
+- With `CONFIG_PMSM_RAM_TEXT` the split code takes about 4 KiB more SRAM (motor_basic on the C542 needed a smaller
+  trace buffer).

@@ -17,7 +17,8 @@ All notable changes to this project are documented here. The format follows
   passes it to the cycle as the new `foc_cmd.omega_f`. `FOC_OMEGA_AVG_MAX` 256 → 240.
 - New: `foc_current_step_sc()`, `foc_sincos_small()`, `foc_hfi_cur()` (float); `foc_q_gmul_big()`,
   `foc_q_gmul_sh_big()`, `foc_q_inv_mag()`, `foc_q_sqrt_approx()` (fixed). `foc_pi_step()` is inline.
-
+- `motor_trace_start()` / `motor trace`: one sample every `div` controller steps (the same as PWM cycles unless
+  `control-divider` > 1).
 - `samples/motor_demo`: application logic (`src/demos.c`), touch detector and `src/main.c` in integer arithmetic
   in both builds; `demos.h` units mrad, mrad/s, µNm, µs, pot in ppm. `demo show` and `demo log` print without
   floating point (same columns and units).
@@ -33,6 +34,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Split cycle (v7): power-stage property `control-divider` N (1..8, default 1) runs the controller every N PWM
+  periods in a deferred interrupt one priority below the ADC interrupt, while sampling, fault checks and the HF
+  injection (f_PWM / 2) keep the PWM rate. Needs `CONFIG_PMSM_FOC_SPLIT=y`; on the STM32 power stage also
+  `interrupts` (a spare vector, e.g. `<39 0>` = TIM1_CC on the C542). Cores: `foc_cycle_fast()`,
+  `foc_cycle_slow()`, `foc_fast_init()`, `foc_fast_trip()`, `foc_hfi_eps()`, `foc_cycle_cfg.div`, fault
+  `FOC_FAULT_LATE` (the controller missed 3 windows in a row). Power stage: `power_stage_register_deferred()`,
+  `power_stage_pend_deferred()`, `power_stage_info.control_div`; STM32 timing `def_*` (shown by `ps timing`);
+  sim `power_stage_sim_deferred_delay()`. Example `samples/motor_basic/boards/nucleo_c542rc_split.overlay`
+  (40 kHz / 20 kHz; stopped timing measured, running not yet). N = 1 behaves as before.
 - Fixed-point build (v6): Kconfig choice `CONFIG_PMSM_FOC_FIXED` for Cortex-M without FPU. A second
   core (`include/pmsm/foc_fixed.h`, `lib/foc_fixed/`, per-unit Q3.28 on bases derived from the devicetree);
   `motor.h` keeps its functions with `motor_value` = `int32_t` milli-SI units (torque µNm). `motor_basic` and

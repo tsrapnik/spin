@@ -190,6 +190,20 @@ Check:
   wide margin — check for your top speed and PWM.
 - `hfi_corr()`: table interpolation of the HF angle map; the correction is limited to ±30° el.
 
+Split cycle (v7, the end of cycle.c, built with `CONFIG_PMSM_FOC_SPLIT`; THEORY.md "Split cycle"). It must: keep
+`foc_cycle_step()` bit for bit (N = 1); in `foc_cycle_fast()` switch off in the period of a fault, write A and B in
+turn, take a pair only at a window's end, count it late when it does not answer the previous window, latch faults
+until a pair has seen them; in `foc_cycle_slow()` run the same helpers as `foc_cycle_step()` (`enter()`,
+`measure()`, `track_hfi()`, `track_emf()`) on the window. Check:
+- The tags: each sample carries the pair/set/on of the write that drove its period (`wr[]`, `delay` + 1 back).
+  `window()` looks pairs up in `pm[]` (`FOC_PAIR_HIST` = 4): a tag older than that is treated as outputs off.
+- `window()`: per-period HF difference with the sign of its own pair, demodulated in that pair's axis; sums, not
+  means. The fundamental (last sample, or the mean of the last two while injecting) and the observer voltage
+  (mean duty minus mean injection). R-27.
+- Ack: `trip_win` and `pair.win`. A fault in the last period of a window: is it reported in that window and
+  acknowledged only by its answer? (`tests/lib/foc/src/test_split.c`, `test_fault_latch`.)
+- Fixed core: the same in integers; `duty_mean()` (gain 1/N), negation with `foc_q_sub(0, x)`.
+
 ## Step 6: The sequencer (start, speed, position, feedforwards)
 
 Read: `struct foc_seq_cfg` (all its groups), `enum foc_seq_mode`, `struct foc_seq` and the `foc_seq_*` functions in
@@ -254,6 +268,9 @@ Check:
   dangerous combination rejected at build time? What is not checked: gains vs PWM frequency (current bandwidth ≤
   f_PWM/20), speed bandwidth vs current bandwidth, injection voltage vs bus at run time.
 - Shell: argument ranges, integer-only input (rpm, degrees), the default device.
+- Split cycle (v7, `MOTOR_SPLIT`): `on_sample_fast()` (fast path, publishes the window, pends), `on_deferred()`
+  (slow path: window read with retry, status and pair published, trace). The slow interrupt writes the status
+  and the pair, the fast one the window: one writer each. The excitation stays in the fast path at the PWM rate.
 
 ## Step 9: Power stage: class, STM32 driver, sim driver
 
@@ -279,6 +296,9 @@ Check:
 - ZLI rules: R-07. Code placement: R-12. Channel range: R-08.
 - `power_stage_stm32_read_aux()`: a regular conversion interleaved with the injected sequence (RM0522 behaviour).
 - Sim driver: timer batches (200 cycles per 10 ms tick on native_sim), spinlock, injected offsets, noise model.
+- Deferred callback (v7): `ps_stm32_def_isr()` / `ps_stm32_pend_deferred()` and `DEF_ISR_DEFINE`: the vector from
+  `interrupts`, the priority check against the ADC's, `register_deferred` masking both lines. Sim: run after the
+  per-cycle callback, `def_due` for the delay hook. R-28.
 
 ## Step 10: Plant model and tests — what is actually proven
 
@@ -355,6 +375,9 @@ LL drivers), R-16, and that the relocation list matches the files the interrupt 
 | excitation fields | thread (while off) | interrupt (while on) | `ex_on` atomic handshake |
 | trace buffer | interrupt | thread after completion | `tr_left` atomic |
 | STM32 offsets, callback pointer | thread | interrupt | NVIC mask of the ADC line |
+| `foc_win` (split) | fast interrupt | slow interrupt | double buffer + atomic counter, reader retries |
+| `foc_pair` (split) | slow interrupt | fast interrupt | double buffer + atomic counter |
+| `foc_status`, `foc_cmd` (split) | slow interrupt / thread | thread / slow interrupt | as above, the slow interrupt in place of the per-cycle one |
 
 Budget: the interrupt must end before the next counter peak (`late` = 0) and stay below 80 % of the period
 (DESIGN.md v2). The last logged figure with the HF angle correction is 81 % at 36 kHz (R-03). The motor thread's
@@ -460,3 +483,6 @@ Found while writing this guide and the docs (2026-12-06). Status is for the revi
 | R-24 | footprint, timing | `include/pmsm/foc_fixed.h` (`foc_q_add/sub/mul/gmul`), `lib/foc_fixed/` | Every operation saturates inline: fixed core 25.1 KiB vs 17.8 KiB float, interrupt 35.8 vs 22.0 µs (LOG.md, v6 "F9.1 Sizes"). Plain arithmetic where a bound is proven, or `QADD`/`SSAT` where the target has the DSP extension, would shrink both | |
 | R-25 | design | `lib/foc_fixed/pi.c`, `hfi.c`, `gains.c` | A gain whose mantissa is negative or whose shift falls outside 1..62 becomes 0: the loop or feature silently switches off instead of a build or init error | |
 | R-26 | test | `tests/sim/src/sim.c` and its five suites | Float-only (they test float building blocks directly); the fixed equivalents are covered by the shared bodies in `tests/lib/foc` and by `tests/lib/foc_fixed` (user, 2026-12-16). The fixed drive runs the other eight suites | |
+| R-27 | check | `lib/foc/cycle.c` `window()`, `lib/foc_fixed/cycle.c` | Split cycle: the slow path rebuilds what each period applied from the tags and `pm[]` (last 4 pairs). A sample whose pair has left the history (slow path more than 3 windows late, which faults anyway) counts as outputs off. Agree, or keep more history? | |
+| R-28 | timing, design | `drivers/power_stage/power_stage_stm32.c` `ps_stm32_def_isr()`; `samples/motor_basic/boards/nucleo_c542rc_split.overlay` | The deferred interrupt is a normal Zephyr ISR at priority 0 on TIM1_CC (vector 39); other priority-0 interrupts (UART, timers) delay its start but do not preempt it. Measured stopped only (LOG.md, S4.1 (part)): end after pend ≤ 18 µs of 50, over 0; running numbers open (PLAN.md S4.1); `ps timing` `end` / `over` tell | |
+| R-29 | design | `subsys/motor/motor_float.c` / `motor_fixed.c` `motor_num_init()` | Split cycle: the excitation current loop keeps running every PWM period in the fast interrupt (gains from T_PWM). At 40 kHz in the fixed build its cost per period is not measured | |

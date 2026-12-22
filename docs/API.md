@@ -42,12 +42,14 @@ Most applications use only the motor device. The math core is usable on its own 
 | Context | Rate | What runs | Rules |
 |---|---|---|---|
 | Power-stage interrupt (STM32: ADC end-of-sequence, zero-latency) | every PWM period (36 kHz on the nucleo samples, 20 kHz default) | `on_sample()` → `foc_cycle_step()` (faults, observer, PLL, HF injection, current loop), bridge on/off, trace, excitation | No kernel calls (also no logging); must end before the next counter peak; shares data only through atomics and the cmd/status double buffers |
+| Deferred power-stage interrupt (split cycle only: `control-divider` N > 1; STM32: a spare vector, one priority below the ADC interrupt) | every N PWM periods | `on_deferred()` → `foc_cycle_slow()` (the controller: HF demodulation, observer, PLL, current loop, the next duty pair), status, trace. The per-period interrupt then runs only `foc_cycle_fast()` (sample, fault checks, A/B duty) and the excitation | As the per-period interrupt; may take up to N periods (preempted by the per-period interrupt); the window/pair double buffers |
 | Motor thread (one per motor, `CONFIG_PMSM_MOTOR_THREAD_PRIORITY`) | `CONFIG_PMSM_MOTOR_PERIOD_US` (1 ms) | `foc_seq_step()` (start sequence, speed/position loops, profile, feedforwards), fault logging | Holds the device mutex while stepping |
 | API callers | any thread (not ISRs) | `motor_*()` | Take the device mutex; `motor_align_detent()` and `motor_excite_stop()` sleep |
 
 The interrupt and the thread exchange `struct foc_cmd` (thread → ISR) and `struct foc_status` (ISR → thread), each
-with a single writer, through double buffers switched by an atomic counter (no locks in the interrupt). See
-`subsys/motor/motor.c`, "Single-writer double buffers".
+with a single writer, through double buffers switched by an atomic counter (no locks in the interrupt). With the
+split cycle the two interrupts exchange `struct foc_win` (fast → slow) and `struct foc_pair` (slow → fast) the same
+way. See `subsys/motor/motor.c`, "Single-writer double buffers".
 
 ## Motor device ([motor.h](../include/pmsm/motor.h))
 
@@ -73,10 +75,11 @@ codes are the same in both; the fixed build has no NaN, out-of-range values satu
 | `motor_excite_start(dev, fn, user)` / `motor_excite_stop(dev)` | Drive a d current from a per-cycle callback with the motor stopped (sounds) | `CONFIG_PMSM_MOTOR_EXCITE`; `fn` runs in the interrupt |
 | `motor_excite_start_at(dev, fn, user, offset)` | The same on an axis `offset` rad el from the estimated d axis (π/2: q, louder) | `CONFIG_PMSM_MOTOR_EXCITE` |
 | `motor_cycle_period(dev)` | PWM period, s (fixed build: ns; the excitation's sample period) | |
-| `motor_trace_start(dev, div)` / `motor_trace_read(dev, &s, &n)` | Per-cycle trace buffer | `CONFIG_PMSM_MOTOR_TRACE` |
+| `motor_trace_start(dev, div)` / `motor_trace_read(dev, &s, &n)` | Trace buffer, one sample every `div` controller steps (PWM periods, or `control-divider` periods split) | `CONFIG_PMSM_MOTOR_TRACE` |
 
 States (`enum foc_state`): STOP, ALIGN, IF, RUN, HF_LOCK, POLARITY, FAULT. Fault bits (`FOC_FAULT_*`): OC, OV, UV,
-EXT (hardware break), CFG (HF state without HF injection configured), HFI (polarity test inconclusive).
+EXT (hardware break), CFG (HF state without HF injection configured), HFI (polarity test inconclusive), LATE
+(split cycle: the controller missed `FOC_LATE_MAX` windows in a row).
 
 ### Shell (`CONFIG_PMSM_MOTOR_SHELL`, default y with `CONFIG_SHELL`)
 
@@ -93,7 +96,7 @@ Speeds in mechanical rpm, positions in mechanical degrees; the device name is op
 | `motor observer <hz> <loop-hz> [dev]` | `motor_set_observer()` and `motor_set_observer_loop()` (hfi) |
 | `motor gains <speed-hz> <position-hz> [dev]` | `motor_set_gains()` (0 = 0.8 × speed) |
 | `motor align [deg] [rpm] [dev]` | `motor_align_detent()`, default 90° at 3 rpm (hfi) |
-| `motor trace <n>\|dump [dev]` | Arm the trace every n cycles / print it as CSV (`CONFIG_PMSM_MOTOR_TRACE`) |
+| `motor trace <n>\|dump [dev]` | Arm the trace every n controller steps / print it as CSV (`CONFIG_PMSM_MOTOR_TRACE`) |
 
 The samples add their own commands (`sim`, `sound`, `ps timing`, `demo`, `enc`, `hfi`, `zs`, `drive`): see each
 sample's README.rst.
@@ -123,6 +126,10 @@ Build-time checks (`BUILD_ASSERT` in `motor_float.c` / `motor_fixed.c`; the fixe
 vbus-min, handover ≥ max speed, missing or round inductances for `"hfi"`, injection voltage above vbus-min/4, blend
 speeds out of order, too many harmonic triplets.
 
+Both power stages take `control-divider` (1..8, default 1; [pmsm-power-stage.yaml](../dts/bindings/power-stage/pmsm-power-stage.yaml)):
+PWM periods per controller step. Above 1 the cycle is split (needs `CONFIG_PMSM_FOC_SPLIT=y`; the STM32 stage also
+`interrupts`, the deferred vector and its priority). See [INTEGRATION.md](INTEGRATION.md#9-choosing-the-rates).
+
 The STM32 power stage is a child of the timer node; it describes PWM frequency and maximum duty, the enables,
 standby and break pins, ADC channels and pin remap, the current-sense chain (shunt, gain, offset), the bus divider
 and optional `aux-adc-channels` for slow inputs such as a pot. The sim power stage carries the plant parameters
@@ -135,13 +142,14 @@ and optional `aux-adc-channels` for slow inputs such as a pot. The sim power sta
 | `CONFIG_PMSM_FOC` | selected | Math core |
 | `CONFIG_PMSM_FOC_FLOAT` / `CONFIG_PMSM_FOC_FIXED` | float | Number format (choice). Float selects `FPU` + `FPU_SHARING`; fixed needs no FPU (set `CONFIG_FPU=n` on a part without one) |
 | `CONFIG_PMSM_PLANT` | selected by the sim stage | Plant model (sim only) |
+| `CONFIG_PMSM_FOC_SPLIT` | n | Split cycle: `foc_cycle_fast/slow` and their use in the motor device; required with `control-divider` > 1 (build assertion) |
 | `CONFIG_PMSM_RAM_TEXT` | y with the STM32 stage | Per-cycle code in SRAM (≈ 9 KiB float, ≈ 15 KiB fixed) |
 | `CONFIG_PMSM_MOTOR` | y from the devicetree | Motor devices |
 | `CONFIG_PMSM_MOTOR_PERIOD_US` | 1000 | Sequencer/speed-loop period; whole kernel ticks |
 | `CONFIG_PMSM_MOTOR_THREAD_PRIORITY`, `..._THREAD_STACK_SIZE` | 2, 1024 | Motor thread |
 | `CONFIG_PMSM_MOTOR_INIT_PRIORITY` | 60 | Above the power stage's |
 | `CONFIG_PMSM_MOTOR_SHELL` | y with `SHELL` | `motor` shell commands |
-| `CONFIG_PMSM_MOTOR_TRACE`, `..._TRACE_SAMPLES` | n, 1024 | Per-cycle trace buffer (28 bytes per sample) |
+| `CONFIG_PMSM_MOTOR_TRACE`, `..._TRACE_SAMPLES` | n, 1024 | Per-step trace buffer (28 bytes per sample) |
 | `CONFIG_PMSM_MOTOR_EXCITE`, `..._STILL_RPM`, `..._SETTLE_MS` | n, 5, 3000 | Excitation with the motor stopped |
 | `CONFIG_PMSM_POWER_STAGE` | selected | Driver class |
 | `CONFIG_PMSM_POWER_STAGE_SIM`, `CONFIG_PMSM_POWER_STAGE_STM32` | y from the devicetree | Drivers |
@@ -158,7 +166,9 @@ in [DESIGN.md](DESIGN.md#power-stage-api-includepmsmpower_stageh)):
 - `calibrate_offsets` (thread, outputs off), `enable` / `disable` (ISR-safe; enable re-arms the break),
   `set_duty` (Q16 `uint16_t`, value / 65536; clamped to [65536 − max_duty, max_duty], latched at the next update
   event; `power_stage_clamp_duty()`, `POWER_STAGE_Q16_PERMILLE()` for drivers), `register_cb`, `get_info`
-  (`ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv`, `max_duty` in Q16, `duty_delay`).
+  (`ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv`, `max_duty` in Q16, `duty_delay`, `control_div`).
+- Split cycle: `register_deferred` (a second callback, in interrupt context one priority below the per-cycle one;
+  `-ENOTSUP` without a vector) and `pend_deferred` (from the per-cycle callback; merged while pending).
 - Samples in raw hardware units: currents `int16_t` counts with the offset removed, bus voltage `uint16_t`
   counts; one multiply by the `*_lsb_*` value gives A or V. `include/pmsm/power_stage_scale.h` gives the same
   count values as compile-time constants from the devicetree (`PMSM_PS_CURRENT_LSB_UA(node)`, …), for any driver by
@@ -171,11 +181,14 @@ in [DESIGN.md](DESIGN.md#power-stage-api-includepmsmpower_stageh)):
 To port to another MCU, write one driver for this API (see `power_stage_stm32.c` for a complete example and
 `power_stage_sim.c` for a minimal one) and a binding; nothing above it changes.
 
-STM32 extras: `power_stage_stm32_timing()` (interrupt entry/run/end times and late count),
+STM32 extras: `power_stage_stm32_timing()` (interrupt entry/run/end times and late count; with the split cycle
+also the deferred callback's run times, latest end after its pend and overruns, `def_*`),
 `power_stage_stm32_read_aux()` (software-started regular conversion of an `aux-adc-channels` input, pre-empted by
 the current sampling), `power_stage_stm32_cb_mask()`/`_unmask()` (keep the zero-latency callback out of a critical
 section). Sim extras: `power_stage_sim_run()`, `power_stage_sim_lock()`/`_unlock()` (plant access),
-`power_stage_sim_set_offset()`, `power_stage_sim_brk()`, `power_stage_sim_cycles()`.
+`power_stage_sim_set_offset()`, `power_stage_sim_brk()`, `power_stage_sim_cycles()`,
+`power_stage_sim_deferred_delay()` (runs the deferred callback late: overrun tests). The sim runs the deferred
+callback right after the per-cycle one, in the same context.
 
 ## Math core ([foc.h](../include/pmsm/foc.h))
 
@@ -193,14 +206,16 @@ measurement (header comment, "Non-finite values").
 | Current loop | `struct foc_current`, `foc_current_init/step/step_ab/step_sc/reset` (`step_sc`: with the sin/cos of the angle given, e.g. the PLL's) | `foc.c` |
 | Observer | `struct foc_duty_hist` (duty delay), `struct foc_obs`, `foc_obs_init/step/reset` | `observer.c` |
 | PLL | `struct foc_pll`, `foc_pll_init/reset/step/step_err/step_mix` | `pll.c` |
-| HF injection | `struct foc_hfi`, `foc_hfi_init/reset/split/error/inject/applied/axis/cur` | `foc.h` (per-cycle, inline), `hfi.c` |
+| HF injection | `struct foc_hfi`, `foc_hfi_init/reset/split/error/eps/inject/applied/axis/cur` | `foc.h` (per-cycle, inline), `hfi.c` |
 | Harmonics | `struct foc_harm`, `foc_harm_eval(_n)`, `struct foc_harm_fit` + `foc_harm_fit_init/add/get` | `harm.c` |
 | Per-cycle controller (ISR) | `struct foc_cycle_cfg`, `foc_cycle_init`, `foc_cycle_step`, `foc_cycle_trip` | `cycle.c` |
-| Speed average (thread) | `struct foc_speed`, `foc_speed_init/step`: 60° average of the cycle's angle ring + low-pass, every sequencer step before `foc_seq_step()`; the result goes into `foc_status.omega_f` and the sequencer forwards it in `foc_cmd.omega_f`; `FOC_OMEGA_AVG_MAX` 240 cycles | `speed.c` |
+| Split cycle (`cfg.div` N > 1) | fast path `struct foc_fast`, `foc_fast_init`, `foc_cycle_fast`, `foc_fast_trip`; slow path `foc_cycle_slow`; handoff `struct foc_win` (N + 1 samples with tags), `struct foc_pair` (duty sets A/B); `FOC_DIV_MAX`, `FOC_LATE_MAX`, `FOC_FAULT_LATE` | `cycle.c` |
+| Speed average (thread) | `struct foc_speed`, `foc_speed_init/step`: 60° average of the cycle's angle ring + low-pass, every sequencer step before `foc_seq_step()`; the result goes into `foc_status.omega_f` and the sequencer forwards it in `foc_cmd.omega_f`; `FOC_OMEGA_AVG_MAX` 240 cycles (controller periods when split) | `speed.c` |
 | Sequencer (thread) | `struct foc_seq_cfg`, `foc_seq_init/step/start/stop`, `foc_seq_set_speed/position/current`, `foc_seq_set_gains/speed_filter/observer/observer_feedback`, detent: `foc_seq_set_detent(_mech)`, `foc_seq_fit_start/stop(_mech)`, `foc_seq_mech_align_start/stop` | `seq.c` |
 
 The drive is `foc_cycle_step()` every PWM period plus `foc_speed_step()` and `foc_seq_step()` every millisecond, connected by
-`struct foc_cmd` / `struct foc_status`. The sim harness [tests/sim/src/drive.c](../tests/sim/src/drive.c) shows the
+`struct foc_cmd` / `struct foc_status`. Split: `foc_cycle_fast()` every PWM period and `foc_cycle_slow()` when it
+reports a window's end, with `cfg.ts` the controller period N · T_PWM. The sim harness [tests/sim/src/drive.c](../tests/sim/src/drive.c) shows the
 smallest complete loop (plant, cycle, sequencer) without Zephyr devices.
 
 ## Fixed-point math core ([foc_fixed.h](../include/pmsm/foc_fixed.h))

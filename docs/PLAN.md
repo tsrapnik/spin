@@ -84,6 +84,11 @@ The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row
 | Split (user, 2026-12-16) | Heavy calculation at one interrupt priority below the ADC ISR, pre-emptible by it; not inside the ADC ISR (would need heavy < 25 µs, no gain for low-end MCUs) |
 | HF signal (user, 2026-12-16) | Δi halves from 20 to 40 kHz in the fixed build, but stays at ≈ 0.9 × the float build at 36 kHz, which works: v_h unchanged at first |
 | Divider (user, 2026-12-16) | General N ≥ 1, one controller step every N PWM periods; N = 1 is today's unsplit cycle. DT property on the power stage, `control-divider` (default 1), carried in `power_stage_info`; compile-time constant for the scales (`BUILD_ASSERT`s at T_c = N · T_PWM). Injection stays at f_PWM / 2 for every N. The slow path demodulates all N consecutive-sample differences of its window (the sample before the window is kept), so N need not be even |
+| Slow-path vector (Claude, 2026-12-17) | STM32: `interrupts` on the power-stage node, pended with `NVIC_SetPendingIRQ()`; on the C542 TIM1_CC (39): the power stage owns TIM1 and enables no compare interrupt. Priority from the node, checked below the ADC's without ZLI; with the zero-latency ADC interrupt priority 0 (highest kernel level) |
+| Overrun (Claude, 2026-12-17) | A pair is taken only at a window's end (deterministic: duty sets never mix within a window). A window whose pair does not answer the previous one is late: the old pair goes on (A, B). `FOC_LATE_MAX` = 3 late windows in a row while on → `FOC_FAULT_LATE`, outputs off |
+| Delay and duty history (Claude, 2026-12-17) | No A/B mean in `foc_duty_hist`: each sample carries a tag (pair, set, on) of the write that drove its period, the slow path keeps the last `FOC_PAIR_HIST` = 4 pairs (duties, injection, axis) and rebuilds the window's applied voltage and HF signs from them. Angle advance (1.5 N + delay) T_PWM |
+| Build switch (Claude, 2026-12-17) | `CONFIG_PMSM_FOC_SPLIT` (default n; a `BUILD_ASSERT` asks for it with `control-divider` > 1): with `CONFIG_PMSM_RAM_TEXT` the relocated split code took ≈ 4 KiB SRAM even unused, and the fixed motor_basic on the C542 was at 98 % RAM |
+| Excitation (Claude, 2026-12-17) | `motor_excite_*` keeps its own current loop every PWM period in the fast interrupt (gains from T_PWM) |
 | Where the split lives (user left it to Claude, 2026-12-16) | **Numerics in the cores, trigger in the power stage.** Both cores get `foc_cycle_fast()` (sample capture, fault checks, next duty of the A/B pair) and `foc_cycle_slow()` (the rest); `foc_cycle_step()` stays for N = 1. The power-stage class gets a second, deferred callback at one priority below the per-cycle one, pended by `power_stage_pend_deferred()` from the per-cycle callback; the MCU-specific part (NVIC vector, priority) stays in the driver. `motor_*.c` wires both and pends every N periods. Why: the A/B pair, HFI and fault checks are core logic and testable on the host without Zephyr; only the interrupt mechanism is per MCU, which is the power stage's job |
 
 ## Not chosen (recorded so they are not re-evaluated from scratch)
@@ -97,33 +102,33 @@ The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row
 
 ### S0 Plan and design
 - [x] S0.1 This plan (user, 2026-12-16); LOG.md section v7
-- [~] S0.2 Decided (user, 2026-12-16): general N by DT, numerics in the cores and trigger in the power stage
-  (Decisions). Open: slow-path IRQ vector on the C542, overrun threshold
-- [ ] S0.3 Baseline: fixed build at 20 kHz, the fast and slow parts' cycle counts measured separately in today's
+- [x] S0.2 Decided (user, 2026-12-16): general N by DT, numerics in the cores and trigger in the power stage
+  (Decisions). Vector TIM1_CC, overrun threshold 3 windows (Claude, 2026-12-17)
+- [ ] S0.3 (bench, user) Baseline: fixed build at 20 kHz, the fast and slow parts' cycle counts measured separately in today's
   ISR; float build the same. Record in LOG.md
 
 ### S1 Power stage
-- [ ] S1.1 Slow-path software IRQ in `power_stage_stm32.c` and `power_stage_sim.c` (sim: run the slow path after
+- [x] S1.1 Slow-path software IRQ in `power_stage_stm32.c` and `power_stage_sim.c` (sim: run the slow path after
   the fast path of the odd period, deterministic)
-- [ ] S1.2 `ps timing`: fast ISR, slow path, overruns; `power_stage_info` carries the divider
+- [x] S1.2 `ps timing`: fast ISR, slow path, overruns; `power_stage_info` carries the divider (bench numbers: S4.1)
 
 ### S2 Cores (float and fixed)
-- [ ] S2.1 Fast path: duty-pair output, sample-pair capture, fault checks; shared tests
-- [ ] S2.2 Slow path: HFI over the pair, controller at T_c, duty pair from SVPWM; duty history with the A/B mean;
-  shared tests in both modes
-- [ ] S2.3 Gains and scales from T_c (fixed: `BUILD_ASSERT`s re-checked at the new rates)
+- [x] S2.1 Fast path: duty-pair output, sample-pair capture, fault checks; shared tests
+- [x] S2.2 Slow path: HFI over the pair, controller at T_c, duty pair from SVPWM; duty history with the A/B mean
+  (done as tags + pair history, Decisions); shared tests in both modes
+- [x] S2.3 Gains and scales from T_c (fixed: `BUILD_ASSERT`s re-checked at the new rates)
 
 ### S3 Motor glue and sim
-- [ ] S3.1 `motor_float.c` / `motor_fixed.c` wire both paths; handoff buffers; overrun fault
-- [ ] S3.2 `tests/sim`, `tests/motor`, `tests/lib/foc*` split scenarios on native_sim and native_sim/native/64; HFI
+- [x] S3.1 `motor_float.c` / `motor_fixed.c` wire both paths; handoff buffers; overrun fault
+- [x] S3.2 `tests/sim`, `tests/motor`, `tests/lib/foc*` split scenarios on native_sim and native_sim/native/64; HFI
   start, speed and position in the sim, against unsplit
 
 ### S4 Bench
-- [ ] S4.1 Fixed build at 40 / 20 / 20 kHz on nucleo_c542rc: timing, overruns, HF amplitude, acceptance "Bench"
-- [ ] S4.2 Float build split (e.g. 72 / 36 / 36): timing, FPU stacking cost; noise and bridge temperature for both
-- [ ] S4.3 Housing touch in the fixed build at 40 kHz (the pump output scales with f_PWM, LOG.md "F9.2 Double tap by
+- [ ] S4.1 (bench) Fixed build at 40 / 20 / 20 kHz on nucleo_c542rc: timing, overruns, HF amplitude, acceptance "Bench"
+- [ ] S4.2 (bench, user) Float build split (e.g. 72 / 36 / 36): timing, FPU stacking cost; noise and bridge temperature for both
+- [ ] S4.3 (bench, user) Housing touch in the fixed build at 40 kHz (the pump output scales with f_PWM, LOG.md "F9.2 Double tap by
   hand"): retest, may fix the v6 known issue
 
 ### S5 Docs and close
-- [ ] S5.1 THEORY.md (timing diagram), API.md, INTEGRATION.md (choosing the rates), DESIGN.md (power-stage
+- [~] S5.1 (done but for the bench numbers and the move of the decisions into DESIGN.md at the close) THEORY.md (timing diagram), API.md, INTEGRATION.md (choosing the rates), DESIGN.md (power-stage
   contract, v7 decisions), REVIEW_GUIDE.md, CHANGELOG.md, README.md status; lint clean

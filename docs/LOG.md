@@ -3086,3 +3086,90 @@ Open: bench `ps timing` with the motor running in both builds (24 V off on 2026-
   (`foc_cycle_fast`/`foc_cycle_slow`, host-testable) and the deferred interrupt in the power-stage class (per MCU).
   `control-divider` is a DT property on the power stage. Injection stays at f_PWM / 2 for any N; the slow path
   demodulates all N differences of its window, so odd N works too. The observer uses the fundamental duty.
+
+### S2 Cores: fast and slow path (draft, 2026-12-17)
+
+- Both cores: `foc_cycle_fast()` (sample + tag into the window, OC/OV/UV checks, A/B write, pair taken at the
+  window's end, late count, fault latch until acknowledged) and `foc_cycle_slow()` (the rest). `foc_cycle_step()`
+  was refactored into helpers shared with the slow path (`enter()`, `measure()`, `track_hfi()`, `track_emf()`,
+  `check_flip()`, `clamp_ref()`); `tests/sim` output of the unsplit float and fixed drives is identical to the
+  v6 baseline, byte for byte: N = 1 is bit-identical.
+- Window: N + 1 samples, each with the tag (pair, set, on) of the write `delay` + 1 periods before it. The slow
+  path rebuilds the applied voltage and the HF signs from the last 4 pairs (`pm[]`) instead of an A/B mean in the
+  duty history. HF: per period the sign-weighted difference in that pair's axis, summed (the error and the
+  polarity measurement are ratios); `di_min` from T_PWM = T_c / N.
+- Angle advance (1.5 N + delay) T_PWM (THEORY.md, "Split cycle"). With the unsplit 1.5 T_c the sim lost 0.014 rad
+  of angle (a stale status: the status angle refers to the window's last sample, so `drive.c` takes the plant
+  angle there).
+- Shared tests `tests/lib/foc/src/test_split.c` (alternation, adoption at the window end, tags with the delay,
+  overrun and LATE, fault latch and ack for OC/OV/UV/EXT, slow-path states, A − B = 2 v_h along the axis) pass in
+  both cores; `test_nonfinite.c` (`foc_hfi_eps`, split with every bad input, a window with bad `n`, unknown tags
+  and bad samples) and `test_extreme.c` (random settings, pairs and windows) pass under ASan/UBSan. One finding in
+  the extreme test: a pair with duty 0 and a random sequence number is written as is; pairs only come from
+  `foc_cycle_slow()`, so the fast path does not clamp (one less operation per period).
+
+### S3 Sim and motor glue (draft, 2026-12-17)
+
+- `tests/sim` split scenarios (`CONFIG_TEST_DRIVE_DIV`, plant at T_c / N): N = 2 float and fixed, N = 3 float.
+  Changes, each because the split behaves differently by design, never for the fixed build's sake: cycle counts in
+  PWM periods (`DRIVE_CYCLES`); `drive_until()` runs to the window's end (N = 3 showed an apparent 179° slip
+  from the status before the flip); fault tests allow up to N − 1 periods to the FAULT status (the outputs go off
+  in the period itself); startup allows 2N − 1 periods with the outputs off.
+- HF noise in the split is larger at the same v_h: per window of N = 2 the error comes from 2 i₁ − i₀ − i₂ (√6 σ)
+  for the signal one unsplit difference gives (√2 σ): √3. Measured in tests/motor at standstill: HF error rms
+  0.042 (unsplit) vs 0.071 rad (split), ratio 1.70. Noise-free runs show no bias (slot fit −0.0381 for N = 1 and 2).
+  Noise-limited tolerances in the split get `DRIVE_HF_TOL` (× 1.5) or a √3 factor; two statistics at 1–2 rpm are
+  skipped above N = 2 (`DRIVE_SKIP_NOISY`). N = 3 fixed misses the speed target in `test_reversal_and_blend`: no
+  fixed N = 3 scenario (N = 3 is not a reference configuration).
+- Two motor tests checked one snapshot of a noisy value and passed by luck in the unsplit build too: standstill
+  speed (samples ±0.3 rad/s, unsplit and split, the angle held within 1° el) and the HF error per trace sample
+  (unsplit max 0.113 of 0.15). Now rms/mean over the window; `test_hold_zero_with_load_step` (sim) speed snapshot
+  0.16..0.68 rad/s across cores and splits gets `DRIVE_HF_TOL`.
+- Motor glue: `on_sample()` runs `foc_cycle_fast()` and, at a window's end, publishes the window and pends the
+  deferred callback; `on_deferred()` runs `foc_cycle_slow()` and publishes pair, status and trace. Excitation stays
+  in the fast path at T_PWM: its 2 kHz response at 40 kHz is 0.35 A of 0.5 (less peaking from the shorter delay;
+  0.55 at 20 kHz). `tests/motor` split scenarios (40 kHz, N = 2) pass in both cores, with and without HFI;
+  `test_late_fault` delays the deferred callback (`power_stage_sim_deferred_delay()`) and sees `FOC_FAULT_LATE`.
+- SRAM: with `CONFIG_PMSM_RAM_TEXT` the relocated split code is kept even unreferenced (Zephyr's relocation names
+  each section): motor_basic fixed on the C542 went from 64 432 B (98.3 %) to 3.8 KiB over. Now
+  `CONFIG_PMSM_FOC_SPLIT` (default n): unsplit 64 752 B (98.8 %, +320 B: the pair history in `foc_cycle` and the
+  refactor). Split (fixed, `nucleo_c542rc_split.overlay`) needs `CONFIG_PMSM_MOTOR_TRACE_SAMPLES=768`: 62 232 B
+  (95.0 %), flash 116 184 B; no soft-float symbol in `nm`. motor_demo split: float RAM 44 440 B, fixed 51 312 B.
+- STM32 deferred vector: TIM1_CC (39), `interrupts = <39 0>` with the zero-latency ADC interrupt. `ps timing`
+  prints the deferred run time (wall clock, preemptions included) and overruns. Built, not yet on the bench (S4).
+
+### Rework on main after v8 (2026-12-22)
+
+The first v7 draft (2026-12-17, on v6) was redone commit by commit on top of v8 instead of being applied as is. Its
+findings below were checked against the new code; numbers marked "draft" were measured there and not repeated.
+
+- v8 changes the split had to follow: the speed average is in the thread (`push_angle()` in `track_emf()`/
+  `track_hfi()`, `foc_speed_init()` next to `foc_fast_init()` in the motor glue and the sim drives, the slow path
+  takes `omega_f` from the command like the unsplit cycle); `emf_mag()`; `sincos_of()` + `foc_current_step_sc()` in
+  the slow path; `foc_hfi_cur()` (float) and `h[0]` (fixed); `hot_get()`/`hot_set()` in `motor.c`; the v8
+  `MOTOR_HOT` `sample_current()` (fixed) is kept out of line, now with three callers. The v8 main-stack fix
+  (`init_cycle()`/`init_seq()` `__noinline`) already covers the draft's boot fault.
+- Carried in from the draft's first bench read (stopped, fixed split: deferred run 22 µs, 1.7 % overruns): the
+  struct copy of `foc_win` and the compound-literal pair compiled to picolibc's byte-wise `memcpy()`/`memset()` in
+  flash, ~12 µs per window. Here from the start: `win_copy()` copies the n + 1 used entries, the pair is set field
+  by field.
+- N = 1 bit-identical: `tests/sim` output (durations filtered) of both cores, refactored unsplit build against the
+  v8 build before the refactor: 0 differing lines.
+- Two test changes beyond the draft, both noise, not bias:
+  - `tests/sim` `test_reversal_and_blend`: the 0 rad/s snapshot jitters with HF noise (unsplit +0.07..+0.14 rad/s,
+    split −0.19..−0.31 against a bound of 0.3); fixed split failed at −0.307. Bound now 0.05 |target| +
+    `DRIVE_HF_TOL` · 0.3.
+  - `tests/motor` `test_reversal_and_blend` (HFI): one snapshot of status speed against the plant (split 4.02 vs
+    5.20 rad/s, bound 1.0). Now 20 samples 10 ms apart: mean error within 0.3, rms < 1.0. Unsplit rms 0.42..0.49,
+    split 0.56..0.65, |mean| ≤ 0.08 across runs.
+- `power_stage_stm32_timing()` copied and reset the counters while the deferred interrupt could update them: now
+  masks `def_irq` too (it masked only the ADC interrupt).
+- Sizes on nucleo_c542rc (FLASH / RAM, B):
+
+  | Build | unsplit float | unsplit fixed | split float | split fixed |
+  |---|---|---|---|---|
+  | motor_basic | 108 444 / 58 904 | 112 132 / 63 728 | 111 892 / 55 808 | 116 292 / 61 368 |
+  | motor_demo | 122 008 / 40 824 | 125 380 / 45 640 | 125 464 / 44 896 | 129 548 / 50 448 |
+
+  Unsplit RAM +376 / +360 B against v8 (the pair history in `foc_cycle`); split motor_basic uses
+  `CONFIG_PMSM_MOTOR_TRACE_SAMPLES=768`.

@@ -166,6 +166,35 @@ DESIGN.md. The ADC interrupt is zero-latency, so it starts ≈ 2 µs after the p
 2 % higher, but a cycle after thread code evicted the instruction cache took up to 4 µs longer ([LOG.md](LOG.md),
 Z5.3).
 
+### Split cycle (`control-divider` N > 1)
+
+![Split cycle, N = 2](img/timing-split.svg)
+
+When the controller does not fit one PWM period, it runs once every N periods in a second interrupt one priority
+below the ADC interrupt, while sampling, the fault checks and the HF injection keep the PWM rate:
+
+- **Fast path** (`foc_cycle_fast()`, ADC interrupt, every period): store the sample with a tag of what drove its
+  period (pair, set A or B, outputs on), check over-current and the bus voltage, write the next set of the
+  current pair. A = v + v_h·d̂, B = v − v_h·d̂: the square wave stays at f_PWM / 2. At the end of a window
+  of N periods it takes the newest pair from the slow path and pends it.
+- **Slow path** (`foc_cycle_slow()`, deferred interrupt): the controller of the unsplit cycle over the window's
+  N + 1 samples (the last of the previous window kept). Per period m the HF response is the sign-weighted
+  difference s·(i_m − i_{m−1}), demodulated in the axis of the pair that drove that period; the sums go to the
+  angle error and the polarity measurement (both ratios). The fundamental is the last sample, or the mean of the
+  last two while injecting (the triangle cancels). The observer gets the mean applied voltage of the window
+  minus the mean injection. The current loop, observer and PLL run at T_c = N·T_PWM; HF thresholds use T_PWM.
+- **Delay**: a pair computed from window w is taken at the end of window w + 1 and acts `delay` periods later
+  over N periods, so the inverse Park advances by (1.5 N + delay)·T_PWM: one PWM period more than the unsplit
+  cycle at the same controller rate.
+- **Faults**: detected in the fast path in the period they occur: the outputs go off at once and the fault is
+  reported in the window until a pair answering that window acknowledges it; the slow path enters FAULT.
+  Without a fresh pair the fast path keeps alternating the old one and counts it late; `FOC_LATE_MAX` (3) late
+  windows in a row are a fault (`FOC_FAULT_LATE`).
+- **HF noise**: at the same v_h the per-period Δi is 1/N of the unsplit one at T_c. Per window of N = 2 the error
+  comes from 2i₁ − i₀ − i₂ (noise √6 σ) for the signal one unsplit difference i₁ − i₀ (√2 σ) gives: √3 the
+  angle noise (sim: 0.071 against 0.042 rad rms at standstill). The mean is unbiased.
+- N = 1 is the unsplit cycle: `foc_cycle_step()` unchanged, bit for bit (tests/sim output identical).
+
 ## Gains
 
 Derived from motor parameters at init (ω_c = 2π · bandwidth from devicetree):

@@ -250,6 +250,16 @@ with it is guarded by masking the ADC line (`power_stage_stm32_cb_mask()`). `ps 
 **Found here:** the run time read 0 at first: pyOCD switches the cycle counter off again when it detaches after
 flashing. The readout now re-enables it and warns that that window is invalid.
 
+**Split cycle** (`control-divider` > 1): `ps timing` adds the deferred callback (the controller): run time (wall
+clock, ADC preemptions included), latest **end after its pend**, and **over** (pended again while still pending or
+running; must be 0). The end must stay below N periods. Stopped, fixed build, 40 kHz, N = 2: ADC run 7.6 µs,
+deferred run 4.3 µs, end ≤ 17.8 µs of 50 µs, over 0.
+
+**Found here:** the first split build read ADC run 12 µs, deferred 22 µs and ~2 % overruns, at standstill. A struct
+assignment of the window (sized for divider 8, ~200 B) compiles to picolibc's byte-wise `memcpy()`, which runs from
+flash: about 12 µs per copy, once in each path. Check hot RAM code for calls into flash (`__*_veneer` in the
+disassembly).
+
 ## Stage 10: signal quality — trace, spectrum, cause, fix
 
 **Symptom:** `motor status` at 400 rpm showed the speed anywhere from 355 to 462 rpm, while the EMF magnitude

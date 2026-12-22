@@ -201,6 +201,18 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   qemu): 64-bit variable shifts in `foc_q_gmul` dominate; a fixed shift per gain (chosen at init) would remove
   them.
 
+## Split cycle: beyond v7
+
+- Excitation (`motor_excite_*`) in the slow path at T_c: today its current loop runs every PWM period in the fast
+  interrupt, which may cost too much at 40 kHz in the fixed build (REVIEW_GUIDE R-29)
+- Fixed core at odd N: N = 3 misses the speed target in `test_reversal_and_blend` (tests/sim); not a reference
+  configuration, no scenario (LOG.md, v7 "S3 Sim and motor glue")
+- Lower the HF noise of the split: v_h scaled with N, or a demodulation that weighs the window's differences by
+  their noise (√3 at N = 2 today)
+- Slow path in the ADC interrupt's place on MCUs where a spare vector is scarce (e.g. a PendSV-like scheme or the
+  timer's own interrupt), and a deferred callback for the sim's timer mode at a lower priority than the cycles
+- Make the split the default of the fixed nucleo overlays once the bench (PLAN.md S4) confirms it
+
 ## Hardware
 - **Housing touch, real implementation** (PLAN.md v4, user 2026-12-08): the demo prototype has R_m 22 kΩ since
   2026-12-08 (it removed the dependence of the pump output on the motor current and the rotor angle, LOG.md v4,
