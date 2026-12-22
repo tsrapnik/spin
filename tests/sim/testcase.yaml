@@ -39,3 +39,48 @@ tests:
       - CONFIG_ASAN=y
       - CONFIG_ASAN_RECOVER=n
       - CONFIG_UBSAN=y
+  # Split cycle (foc_cycle_fast/_slow, CONFIG_TEST_DRIVE_DIV): PWM at 40 kHz, controller at 20 kHz
+  # (the tests' settings), both cores, plus an odd divider (60 / 20 kHz).
+  pmsm.sim.split:
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_TEST_DRIVE_DIV=2
+  pmsm.sim.split.sanitize:
+    platform_allow:
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim/native/64
+    extra_configs:
+      - CONFIG_TEST_DRIVE_DIV=2
+      - CONFIG_ASAN=y
+      - CONFIG_ASAN_RECOVER=n
+      - CONFIG_UBSAN=y
+  pmsm.sim.split3:
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_TEST_DRIVE_DIV=3
+  pmsm.sim.fixed.split:
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_TEST_DRIVE_DIV=2
+  pmsm.sim.fixed.split.sanitize:
+    platform_allow:
+      - native_sim/native/64
+    integration_platforms:
+      - native_sim/native/64
+    extra_configs:
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_TEST_DRIVE_DIV=2
+      - CONFIG_ASAN=y
+      - CONFIG_ASAN_RECOVER=n
+      - CONFIG_UBSAN=y

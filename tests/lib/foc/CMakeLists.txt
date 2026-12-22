@@ -15,6 +15,7 @@ if(CONFIG_PMSM_FOC_FIXED)
     src/test_current.c
     src/test_observer.c
     src/test_pll.c
+    src/test_split.c
   )
 else()
   FILE(GLOB app_sources src/*.c)

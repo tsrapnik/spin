@@ -146,4 +146,43 @@ static inline void ft_pll_init(struct foc_pll *p, float bw_hz, double ts, float 
 	foc_pll_init(p, foc_gains_pll(bw_hz), (float)ts, w_max, e_min);
 }
 
+/**
+ * \brief Controller settings for a 3.6 ohm, 1.5 mH motor at PWM period
+ *        \p ts_pwm, one step every \p div periods (split cycle above 1), duty
+ *        delay 1; with HF injection (1.5 V, k_s 0.2) if \p hfi.
+ */
+static inline struct foc_cycle_cfg ft_cycle_cfg(double ts_pwm, unsigned int div, bool hfi)
+{
+	float tp = (float)ts_pwm;
+	struct foc_cycle_cfg c = {
+		.ts = tp * (float)div,
+		.rs = 3.6f,
+		.ls = 1.5e-3f,
+		.max_duty = 0.95f,
+		.t_adv = (div > 1U) ? (1.5f * (float)div + 1.0f) * tp : 1.5f * tp,
+		.delay = 1U,
+		.div = div,
+		.bw_current_hz = 500.0f,
+		.bw_obs_hz = 2000.0f,
+		.bw_pll_hz = 150.0f,
+		.bw_omega_hz = 300.0f,
+		.omega_avg_angle = FOC_PI_F / 3.0f,
+		.w_max = 3000.0f,
+		.e_min = 0.1f,
+		.i_trip = 3.0f,
+		.vbus_min = 10.0f,
+		.vbus_max = 30.0f,
+	};
+
+	if (hfi) {
+		c.hfi_vh = 1.5f;
+		c.hfi_ks = 0.2f;
+		c.hfi_w_lo = 100.0f;
+		c.hfi_w_hi = 200.0f;
+		c.hfi_w_off = 300.0f;
+		c.hfi_t_fade = 0.01f;
+	}
+	return c;
+}
+
 #endif /* PMSM_TEST_FOC_TEST_FLOAT_H_ */

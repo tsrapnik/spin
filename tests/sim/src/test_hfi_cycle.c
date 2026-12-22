@@ -152,7 +152,8 @@ ZTEST(sim_hfi, test_angle_map_shifts_lock)
 
 		printf("map, th0 %+.2f: angle err %+.2f deg, want %+.2f deg\n", th0[k], e / DEG,
 		       want / DEG);
-		zassert_within(e, want, 0.7 * DEG, "th0 %f: err %f deg", th0[k], e / DEG);
+		zassert_within(e, want, DRIVE_HF_TOL(0.7 * DEG), "th0 %f: err %f deg", th0[k],
+			       e / DEG);
 	}
 }
 
@@ -175,7 +176,7 @@ ZTEST(sim_hfi, test_torque_through_blend_and_zero)
 	d.p.t_fric = 0.001;
 	drive_run(&d, 0.05f);
 	d.cmd.i_ref.q = iq;
-	for (int k = 0; k < 40000 && phase < 3; k++) {
+	for (int k = 0; k < DRIVE_CYCLES(40000) && phase < 3; k++) {
 		drive_cycle(&d);
 
 		double w = d.p.wm * (double)prm.pole_pairs;

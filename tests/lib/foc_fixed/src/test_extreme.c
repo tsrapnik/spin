@@ -351,12 +351,59 @@ ZTEST(foc_fixed_extreme, test_hfi)
 			zassert_true(eps >= -FOC_Q_ONE && eps <= FOC_Q_ONE);
 			eps = foc_hfi_error(&h, (struct foc_ab){pick(&s), pick(&s)});
 			zassert_true(eps >= -FOC_Q_ONE && eps <= FOC_Q_ONE);
+			eps = foc_hfi_eps(&h, (struct foc_dq){pick(&s), pick(&s)}, pick(&s));
+			zassert_true(eps >= -FOC_Q_ONE && eps <= FOC_Q_ONE);
 			(void)foc_hfi_applied(&h);
 			(void)foc_hfi_axis(&h);
 			(void)foc_hfi_inject(&h, th, foc_q_sincos(th), pick(&s));
 		}
 		foc_hfi_reset(&h);
 	}
+}
+
+/* Random extreme settings. */
+static struct foc_cycle_cfg rand_cfg(uint32_t *s, int t)
+{
+	struct foc_cycle_cfg cfg = {
+		.ts = pick(s),
+		.rs = pick(s),
+		.ls = pick(s),
+		.max_duty = (uint16_t)pick(s),
+		.t_adv = pick(s),
+		.delay = (unsigned int)pick(s),
+		.bw_current = pick(s),
+		.bw_obs = pick(s),
+		.bw_pll = pick(s),
+		.bw_omega = pick(s),
+		.omega_avg_angle = (foc_ang)pick(s),
+		.omega_avg_n_max = (unsigned int)pick(s),
+		.w_max = pick(s),
+		.e_min = pick(s),
+		.i_trip = pick(s),
+		.vbus_min = pick(s),
+		.vbus_max = pick(s),
+		.hfi_vh = pick(s),
+		.hfi_ks = (t % 2 == 0) ? ft_pu(0.2f) : pick(s),
+		.hfi_w_lo = pick(s),
+		.hfi_w_hi = pick(s),
+		.hfi_w_off = pick(s),
+		.hfi_fade_cycles = (uint32_t)pick(s),
+		.hfi_psi = pick(s),
+		.hfi_k_cross = pick(s),
+		.hfi_offset = (foc_ang)pick(s),
+	};
+
+	for (unsigned int k = 0; k < FOC_HFI_MAP_MAX; k++) {
+		cfg.hfi_map[k] = (struct foc_harm){(unsigned int)pick(s) % 80U, pick(s), pick(s)};
+	}
+	/* Trip levels wide open now and then, so that the active paths run. */
+	if (t % 3 == 0) {
+		cfg.i_trip = INT32_MAX;
+		cfg.vbus_min = INT32_MIN;
+		cfg.vbus_max = INT32_MAX;
+	}
+	cfg.div = (unsigned int)pick(s);
+	return cfg;
 }
 
 /* Random extreme settings and inputs: duties in range, speeds within w_max. */
@@ -366,45 +413,8 @@ ZTEST(foc_fixed_extreme, test_cycle)
 	uint32_t s = 5U;
 
 	for (int t = 0; t < 300; t++) {
-		struct foc_cycle_cfg cfg = {
-			.ts = pick(&s),
-			.rs = pick(&s),
-			.ls = pick(&s),
-			.max_duty = (uint16_t)pick(&s),
-			.t_adv = pick(&s),
-			.delay = (unsigned int)pick(&s),
-			.bw_current = pick(&s),
-			.bw_obs = pick(&s),
-			.bw_pll = pick(&s),
-			.bw_omega = pick(&s),
-			.omega_avg_angle = (foc_ang)pick(&s),
-			.omega_avg_n_max = (unsigned int)pick(&s),
-			.w_max = pick(&s),
-			.e_min = pick(&s),
-			.i_trip = pick(&s),
-			.vbus_min = pick(&s),
-			.vbus_max = pick(&s),
-			.hfi_vh = pick(&s),
-			.hfi_ks = (t % 2 == 0) ? ft_pu(0.2f) : pick(&s),
-			.hfi_w_lo = pick(&s),
-			.hfi_w_hi = pick(&s),
-			.hfi_w_off = pick(&s),
-			.hfi_fade_cycles = (uint32_t)pick(&s),
-			.hfi_psi = pick(&s),
-			.hfi_k_cross = pick(&s),
-			.hfi_offset = (foc_ang)pick(&s),
-		};
+		struct foc_cycle_cfg cfg = rand_cfg(&s, t);
 
-		for (unsigned int k = 0; k < FOC_HFI_MAP_MAX; k++) {
-			cfg.hfi_map[k] =
-				(struct foc_harm){(unsigned int)pick(&s) % 80U, pick(&s), pick(&s)};
-		}
-		/* Trip levels wide open now and then, so that the active paths run. */
-		if (t % 3 == 0) {
-			cfg.i_trip = INT32_MAX;
-			cfg.vbus_min = INT32_MIN;
-			cfg.vbus_max = INT32_MAX;
-		}
 		foc_cycle_init(&c, &cfg);
 
 		struct foc_speed sp;
@@ -440,6 +450,88 @@ ZTEST(foc_fixed_extreme, test_cycle)
 			zassert_true(foc_q_abs(st.omega_f) <= c.w_max);
 			zassert_true(st.hf_level >= 0 && st.hf_level <= FOC_Q_ONE);
 			zassert_true(st.hf_w >= 0 && st.hf_w <= FOC_Q_ONE);
+			zassert_true(st.hf_eps >= -FOC_Q_ONE && st.hf_eps <= FOC_Q_ONE);
+			zassert_true(st.state <= FOC_STATE_FAULT);
+		}
+	}
+}
+
+/* Split cycle: random settings, inputs, pairs and windows; outputs in range. */
+ZTEST(foc_fixed_extreme, test_cycle_split)
+{
+	static struct foc_cycle c;
+	static struct foc_fast f;
+	uint32_t s = 6U;
+
+	for (int t = 0; t < 300; t++) {
+		struct foc_cycle_cfg cfg = rand_cfg(&s, t);
+
+		if (t % 2 == 0) {
+			cfg.div = 2U + (unsigned int)t % 3U;
+		}
+		foc_cycle_init(&c, &cfg);
+		zassert_true(c.div >= 1U && c.div <= FOC_DIV_MAX);
+		foc_fast_init(&f, &c);
+
+		struct foc_cmd cmd = {0};
+		struct foc_status st;
+		/* Duties only ever come from foc_cycle_slow(): in range from the start. */
+		struct foc_pair p = {.d = {{32768U, 32768U, 32768U}, {32768U, 32768U, 32768U}}};
+
+		for (int n = 0; n < 80; n++) {
+			if (n % 10 == 0) {
+				cmd.state = (enum foc_state)((uint32_t)pick(&s) % 8U);
+				cmd.pll_hold = (unsigned char)(pick(&s) & 1);
+				cmd.hf_meas = (unsigned char)(pick(&s) & 3);
+				cmd.flip = (unsigned char)pick(&s);
+				if ((n / 10) % 2 == 0) {
+					cmd.state = FOC_STATE_RUN;
+				}
+			}
+			cmd.i_ref = (struct foc_dq){pick(&s), pick(&s)};
+			cmd.w_forced = pick(&s);
+			if (n % 17 == 0) {
+				foc_fast_trip(&f, (unsigned int)pick(&s));
+			}
+
+			struct foc_pair q = p;
+
+			if (n % 13 == 0) {
+				/* Sequence numbers and switch from nowhere. */
+				q.seq = (uint32_t)pick(&s);
+				q.win = (uint32_t)pick(&s);
+				q.on = (unsigned char)pick(&s);
+			}
+
+			struct foc_fast_out o = foc_cycle_fast(
+				&f, &q, (struct foc_abc){pick(&s), pick(&s), pick(&s)}, pick(&s));
+
+			zassert_true(o.on <= 1U && o.done <= 1U);
+			if (o.on != 0U) {
+				duty_in_range(o.duty, c.cur.max_duty);
+			}
+			if (o.done == 0U) {
+				continue;
+			}
+
+			struct foc_win w = f.win;
+
+			if (n % 7 == 0) {
+				/* A window from nowhere. */
+				w.n = (unsigned int)pick(&s);
+				for (unsigned int k = 0; k <= FOC_DIV_MAX; k++) {
+					w.tag[k] = (struct foc_tag){(uint32_t)pick(&s),
+								    (unsigned char)pick(&s),
+								    (unsigned char)pick(&s)};
+				}
+			}
+			foc_cycle_slow(&c, &cmd, &w, &st, &p);
+			if (p.on != 0U) {
+				duty_in_range(p.d[0], c.cur.max_duty);
+				duty_in_range(p.d[1], c.cur.max_duty);
+			}
+			zassert_true(foc_q_abs(st.omega) <= c.w_max);
+			zassert_true(st.hf_level >= 0 && st.hf_level <= FOC_Q_ONE);
 			zassert_true(st.hf_eps >= -FOC_Q_ONE && st.hf_eps <= FOC_Q_ONE);
 			zassert_true(st.state <= FOC_STATE_FAULT);
 		}

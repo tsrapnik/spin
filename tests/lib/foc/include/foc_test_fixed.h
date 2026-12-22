@@ -11,6 +11,7 @@
 #define PMSM_TEST_FOC_TEST_FIXED_H_
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <pmsm/foc_fixed.h>
 
@@ -224,6 +225,42 @@ static inline void ft_pll_init(struct foc_pll *p, float bw_hz, double ts, float 
 {
 	foc_pll_init(p, foc_gains_pll(ft_bw((double)bw_hz), ft_t(ts)), ft_t(ts), ft_w(w_max),
 		     ft_v(e_min));
+}
+
+/** \brief Controller settings as the float adapter's ft_cycle_cfg(), per unit. */
+static inline struct foc_cycle_cfg ft_cycle_cfg(double ts_pwm, unsigned int div, bool hfi)
+{
+	double ts = ts_pwm * (double)div;
+	struct foc_cycle_cfg c = {
+		.ts = ft_t(ts),
+		.rs = ft_r(3.6),
+		.ls = ft_l(1.5e-3),
+		.max_duty = ft_max_duty(0.95f),
+		.t_adv = ft_t((div > 1U) ? (1.5 * (double)div + 1.0) * ts_pwm : 1.5 * ts_pwm),
+		.delay = 1U,
+		.div = div,
+		.bw_current = ft_bw(500.0),
+		.bw_obs = ft_bw(2000.0),
+		.bw_pll = ft_bw(150.0),
+		.bw_omega = ft_bw(300.0),
+		.omega_avg_angle = FOC_ANG_TURNS(1.0 / 6.0),
+		.omega_avg_n_max = 128U,
+		.w_max = ft_w(3000.0f),
+		.e_min = ft_v(0.1f),
+		.i_trip = ft_i(3.0f),
+		.vbus_min = ft_v(10.0f),
+		.vbus_max = ft_v(30.0f),
+	};
+
+	if (hfi) {
+		c.hfi_vh = ft_v(1.5f);
+		c.hfi_ks = ft_pu(0.2f);
+		c.hfi_w_lo = ft_w(100.0f);
+		c.hfi_w_hi = ft_w(200.0f);
+		c.hfi_w_off = ft_w(300.0f);
+		c.hfi_fade_cycles = (uint32_t)(0.01 / ts + 0.5);
+	}
+	return c;
 }
 
 #endif /* PMSM_TEST_FOC_TEST_FIXED_H_ */

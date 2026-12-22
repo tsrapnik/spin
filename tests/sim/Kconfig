@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+
+config TEST_DRIVE_DIV
+	int "PWM periods per controller step of the drive"
+	default 1
+	range 1 8
+	help
+	  1: foc_cycle_step() every PWM period (the controller period). Above 1:
+	  the split cycle, foc_cycle_fast() every PWM period and foc_cycle_slow()
+	  every TEST_DRIVE_DIV periods; the PWM period is the controller period
+	  (drive_cc_t.ts, unchanged) divided by it, so the tests' controller
+	  settings stay as they are.
+
+source "Kconfig.zephyr"

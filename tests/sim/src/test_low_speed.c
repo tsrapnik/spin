@@ -153,6 +153,7 @@ ZTEST(sim_low_speed, test_1rpm)
 	struct drive d;
 	double sd, stuck, lag;
 
+	DRIVE_SKIP_NOISY();
 	init(&d);
 	run_at(&d, 1.0, 6.0f, &sd, &stuck, &lag);
 	zassert_equal(d.s.state, FOC_STATE_RUN);

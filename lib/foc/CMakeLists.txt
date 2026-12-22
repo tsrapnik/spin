@@ -17,6 +17,11 @@ zephyr_library_sources(
 )
 
 # Per-PWM-cycle parts into SRAM; seq.c (1 kHz), gains.c and hfi.c (init) stay in flash.
+# The split cycle's functions only with CONFIG_PMSM_FOC_SPLIT (relocated code is kept even unused).
+if(NOT CONFIG_PMSM_FOC_SPLIT)
+  zephyr_library_compile_definitions(FOC_NO_SPLIT)
+endif()
+
 if(CONFIG_PMSM_RAM_TEXT)
   zephyr_code_relocate(
     FILES transforms.c svpwm.c pi.c foc.c observer.c pll.c cycle.c

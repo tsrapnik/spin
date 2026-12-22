@@ -1007,6 +1007,7 @@ ZTEST(foc_nonfinite, test_cycle_init)
 				}
 			}
 			cfg.delay = (k == ARRAY_SIZE(cyc_fields)) ? UINT_MAX : cfg.delay;
+			cfg.div = (k == ARRAY_SIZE(cyc_fields)) ? UINT_MAX : cfg.div;
 			foc_cycle_init(&c, &cfg);
 			zassert_true(in_range(c.i_trip, 0.0f, FLT_MAX) &&
 					     in_range(c.vbus_min, 0.0f, FLT_MAX) &&
@@ -1456,6 +1457,150 @@ ZTEST(foc_nonfinite, test_harm)
 				     "align x %e k %d: %d", (double)x, k, best);
 			zassert_true(isfinite(corr) && isfinite(s.mech_off) && isfinite(s.i_det),
 				     "align x %e k %d", (double)x, k);
+		}
+	}
+}
+
+/* foc_hfi_eps(): each argument bad, then both. */
+ZTEST(foc_nonfinite, test_hfi_eps)
+{
+	struct foc_hfi h;
+
+	foc_hfi_init(&h, 0.26f, 1U, 0.01f);
+	for (size_t i = 0; i < N_BAD; i++) {
+		float x = bad[i];
+
+		zassert_true(
+			in_range(foc_hfi_eps(&h, (struct foc_dq){x, 0.1f}, 2.0f), -1.0f, 1.0f));
+		zassert_true(
+			in_range(foc_hfi_eps(&h, (struct foc_dq){0.1f, x}, 2.0f), -1.0f, 1.0f));
+		zassert_true(
+			in_range(foc_hfi_eps(&h, (struct foc_dq){0.1f, 0.1f}, x), -1.0f, 1.0f));
+		zassert_true(in_range(foc_hfi_eps(&h, (struct foc_dq){x, x}, x), -1.0f, 1.0f));
+	}
+}
+
+static bool fast_out_ok(struct foc_fast_out o)
+{
+	return o.on <= 1U && o.done <= 1U && o.duty.a <= 65535U;
+}
+
+static bool pair_ok(const struct foc_pair *p, const struct foc_cycle *c)
+{
+	const struct foc_duty_q16 *d = p->d;
+	uint16_t m = foc_q16_from_duty(c->cur.max_duty);
+
+	for (int k = 0; k < 2; k++) {
+		if (p->on != 0U && (d[k].a > m || d[k].b > m || d[k].c > m)) {
+			return false;
+		}
+	}
+	return p->on <= 1U;
+}
+
+/* Split cycle: each input bad in turn (currents, vbus, command), then all at once. */
+ZTEST(foc_nonfinite, test_cycle_split)
+{
+	const enum foc_state states[] = {FOC_STATE_ALIGN, FOC_STATE_IF, FOC_STATE_RUN,
+					 FOC_STATE_HF_LOCK, FOC_STATE_POLARITY};
+	const struct foc_cycle_cfg base[] = {cyc_cfg, cyc_cfg_hfi()};
+
+	for (size_t m = 0; m < N_BAD * ARRAY_SIZE(base); m++) {
+		float x = bad[m % N_BAD];
+
+		for (size_t s = 0; s < ARRAY_SIZE(states); s++) {
+			for (int k = 0; k <= 7; k++) {
+				struct foc_cycle_cfg cfg = base[m / N_BAD];
+				struct foc_cmd cmd = {.state = states[s],
+						      .i_ref = {.d = 1.0f, .q = 0.5f},
+						      .w_forced = 300.0f,
+						      .hf_meas = 1U};
+				struct foc_abc i = {0.5f, -0.2f, -0.3f};
+				float vbus = 24.0f;
+				struct foc_cycle c;
+				struct foc_fast f;
+				struct foc_pair p = {0};
+				struct foc_status st = {0};
+
+				cfg.div = 2U;
+				foc_cycle_init(&c, &cfg);
+				foc_fast_init(&f, &c);
+				for (int n = 0; n < 4; n++) {
+					if (foc_cycle_fast(&f, &p, i, vbus).done != 0U) {
+						foc_cycle_slow(&c, &cmd, &f.win, &st, &p);
+					}
+				}
+				i.a = (k == 0 || k == 7) ? x : i.a;
+				i.b = (k == 1 || k == 7) ? x : i.b;
+				i.c = (k == 2 || k == 7) ? x : i.c;
+				vbus = (k == 3 || k == 7) ? x : vbus;
+				cmd.i_ref.d = (k == 4 || k == 7) ? x : cmd.i_ref.d;
+				cmd.i_ref.q = (k == 5 || k == 7) ? x : cmd.i_ref.q;
+				cmd.w_forced = (k == 6 || k == 7) ? x : cmd.w_forced;
+				for (int n = 0; n < 10; n++) {
+					struct foc_fast_out o = foc_cycle_fast(&f, &p, i, vbus);
+
+					zassert_true(fast_out_ok(o), "x %e input %d", (double)x, k);
+					/* A non-finite measurement switches off at once. */
+					if (k <= 3 && !isfinite(x)) {
+						zassert_equal(o.on, 0U, "x %e input %d", (double)x,
+							      k);
+					}
+					if (o.done != 0U) {
+						foc_cycle_slow(&c, &cmd, &f.win, &st, &p);
+						zassert_true(pair_ok(&p, &c) && status_ok(&st) &&
+								     cycle_hfi_ok(&c),
+							     "x %e state %d input %d", (double)x,
+							     states[s], k);
+					}
+				}
+				if (k <= 3 && !isfinite(x)) {
+					zassert_equal(st.state, FOC_STATE_FAULT, "x %e input %d",
+						      (double)x, k);
+				}
+			}
+		}
+	}
+}
+
+/* A window the slow step cannot trust (bad n, unknown tags, bad samples) gives a sane pair. */
+ZTEST(foc_nonfinite, test_cycle_slow_window)
+{
+	const unsigned int ns[] = {0U, 1U, 2U, FOC_DIV_MAX, FOC_DIV_MAX + 1U, UINT_MAX};
+	struct foc_cycle_cfg cfg = cyc_cfg_hfi();
+
+	cfg.div = 2U;
+	for (size_t m = 0; m < N_BAD; m++) {
+		for (size_t j = 0; j < ARRAY_SIZE(ns); j++) {
+			struct foc_cycle c;
+			struct foc_pair p = {0};
+			struct foc_status st = {0};
+			struct foc_cmd cmd = {.state = FOC_STATE_HF_LOCK, .hf_meas = 1U};
+			struct foc_win w = {.vbus = bad[m], .n = ns[j], .seq = 1U};
+
+			foc_cycle_init(&c, &cfg);
+			for (unsigned int k = 0; k <= FOC_DIV_MAX; k++) {
+				w.i[k] = (struct foc_abc){bad[m], -bad[m], 0.0f};
+				w.tag[k] = (struct foc_tag){
+					.pair = 0xdead0000U + k, .set = 7U, .on = 1U};
+			}
+			for (int n = 0; n < 4; n++) {
+				foc_cycle_slow(&c, &cmd, &w, &st, &p);
+				zassert_true(pair_ok(&p, &c) && status_ok(&st) && cycle_hfi_ok(&c),
+					     "x %e n %u", (double)bad[m], ns[j]);
+				w.seq++;
+			}
+			/* Same with plausible samples: tags only. */
+			foc_cycle_init(&c, &cfg);
+			w.vbus = 24.0f;
+			for (unsigned int k = 0; k <= FOC_DIV_MAX; k++) {
+				w.i[k] = (struct foc_abc){0.1f, -0.1f, 0.0f};
+			}
+			for (int n = 0; n < 4; n++) {
+				foc_cycle_slow(&c, &cmd, &w, &st, &p);
+				zassert_true(pair_ok(&p, &c) && status_ok(&st) && cycle_hfi_ok(&c));
+				zassert_equal(st.state, FOC_STATE_HF_LOCK);
+			}
 		}
 	}
 }

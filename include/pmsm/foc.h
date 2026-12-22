@@ -1001,6 +1001,25 @@ FOC_INLINE struct foc_hfi_split foc_hfi_split(struct foc_hfi *h, struct foc_ab i
 }
 
 /**
+ * \brief Normalised angle error from an HF response already in the frame of
+ *        its injection axis (d along, q across), for one amplitude \p u.
+ *
+ * The core of foc_hfi_error(); the split cycle (foc_cycle_slow()) sums the
+ * responses of a window, each in its own frame, and calls this.
+ *
+ * \return eps in [-1, 1]; 0 if d.d <= di_min |u| (or not finite), or the
+ *         saliency was rejected.
+ */
+FOC_INLINE float foc_hfi_eps(const struct foc_hfi *h, struct foc_dq d, float u)
+{
+	/* NaN-aware: a NaN par fails the comparison. */
+	if (!(d.d > h->di_min * fabsf(u) && d.d <= FLT_MAX)) {
+		return 0.0f;
+	}
+	return foc_sanitizef(h->k_eps * d.q / d.d, 1.0f);
+}
+
+/**
  * \brief Normalised angle error from the HF response of foc_hfi_split().
  *
  * Demodulates \p hf in the axis that was injected during the period it
@@ -1013,13 +1032,8 @@ FOC_INLINE struct foc_hfi_split foc_hfi_split(struct foc_hfi *h, struct foc_ab i
 FOC_INLINE float foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
 {
 	const struct foc_hfi_entry *e = foc_hfi_cur(h);
-	struct foc_dq d = foc_park(hf, e->sc);
 
-	/* NaN-aware: a NaN par fails the comparison. */
-	if (!(d.d > h->di_min * fabsf(e->u) && d.d <= FLT_MAX)) {
-		return 0.0f;
-	}
-	return foc_sanitizef(h->k_eps * d.q / d.d, 1.0f);
+	return foc_hfi_eps(h, foc_park(hf, e->sc), e->u);
 }
 
 /**
@@ -1100,14 +1114,16 @@ enum foc_state {
  * \name Fault bits of foc_status.faults
  * \{
  */
-#define FOC_FAULT_OC  0x1U /**< A phase current beyond the trip level (or NaN). */
-#define FOC_FAULT_OV  0x2U /**< Bus voltage above the maximum (or NaN). */
-#define FOC_FAULT_UV  0x4U /**< Bus voltage below the minimum (or NaN). */
-#define FOC_FAULT_EXT 0x8U /**< Raised by the caller, e.g. the hardware break input. */
+#define FOC_FAULT_OC   0x1U /**< A phase current beyond the trip level (or NaN). */
+#define FOC_FAULT_OV   0x2U /**< Bus voltage above the maximum (or NaN). */
+#define FOC_FAULT_UV   0x4U /**< Bus voltage below the minimum (or NaN). */
+#define FOC_FAULT_EXT  0x8U /**< Raised by the caller, e.g. the hardware break input. */
 /** HF_LOCK or POLARITY requested without HF injection configured. */
-#define FOC_FAULT_CFG 0x10U
+#define FOC_FAULT_CFG  0x10U
 /** Polarity test without a usable result (no HF response, or contrast too small). */
-#define FOC_FAULT_HFI 0x20U
+#define FOC_FAULT_HFI  0x20U
+/** Split cycle: the controller missed #FOC_LATE_MAX windows in a row. */
+#define FOC_FAULT_LATE 0x40U
 /** \} */
 
 /**
@@ -1183,12 +1199,19 @@ struct foc_status {
  *        radians.
  */
 struct foc_cycle_cfg {
-	float ts;            /**< PWM period, s. */
-	float rs;            /**< Phase resistance, ohm. */
-	float ls;            /**< Phase inductance, H. */
-	float max_duty;      /**< See foc_svpwm(). */
-	float t_adv;         /**< Angle advance, s (#FOC_ADVANCE_PERIODS * ts). */
-	unsigned int delay;  /**< Duty-to-sample delay, periods, see foc_duty_hist. */
+	/** Controller period, s: the PWM period, or div PWM periods with the split cycle. */
+	float ts;
+	float rs;           /**< Phase resistance, ohm. */
+	float ls;           /**< Phase inductance, H. */
+	float max_duty;     /**< See foc_svpwm(). */
+	float t_adv;        /**< Angle advance, s (#FOC_ADVANCE_PERIODS * ts; split cycle below). */
+	unsigned int delay; /**< Duty-to-sample delay, PWM periods, see foc_duty_hist. */
+	/**
+	 * PWM periods per controller step: 0 or 1 runs foc_cycle_step() every
+	 * period; 2..#FOC_DIV_MAX the split cycle (foc_cycle_fast() every period,
+	 * foc_cycle_slow() every div periods). Larger values are clamped.
+	 */
+	unsigned int div;
 	float bw_current_hz; /**< Current-loop bandwidth. */
 	float bw_obs_hz;     /**< Observer bandwidth. */
 	float bw_pll_hz;     /**< PLL natural frequency. */
@@ -1273,6 +1296,86 @@ struct foc_cycle_cfg {
 #define FOC_OMEGA_AVG_T_MAX     6.4e-3f
 /** \brief Largest foc_cycle_cfg.omega_avg_angle, rad (the angle difference must stay below pi). */
 #define FOC_OMEGA_AVG_ANGLE_MAX 3.0f
+
+/**
+ * \name Split cycle (foc_cycle_cfg.div > 1)
+ *
+ * The PWM, the current sampling and the HF injection run every PWM period
+ * in foc_cycle_fast() (the ADC interrupt); the controller runs every div
+ * periods in foc_cycle_slow() (a deferred interrupt at a lower priority,
+ * which the fast path pre-empts). They exchange:
+ *
+ * - struct foc_win, fast -> slow: the div samples of a window, the sample
+ *   before it, and what drove each period (struct foc_tag);
+ * - struct foc_pair, slow -> fast: the duty pair A = v + v_h, B = v - v_h
+ *   (v the controller's voltage, v_h the injection along its d axis). The
+ *   fast path writes A and B in turn, every period, so the injection runs
+ *   at f_PWM / 2 whatever the divider.
+ *
+ * Timing, window w ending with the sample of period k: the fast path
+ * publishes the window and pends the slow step; the slow step publishes its
+ * pair; the fast path takes the newest pair at the end of the next window
+ * (period k + div) and writes it from there on. The slow step has div PWM
+ * periods (minus the fast interrupts) to finish; a pair that is not there
+ * by then is an overrun: the fast path goes on with the old pair (sampling
+ * and injection continue) and counts it, and #FOC_LATE_MAX in a row trip
+ * with #FOC_FAULT_LATE. Set foc_cycle_cfg.t_adv to
+ * (1.5 div + delay) PWM periods (the middle of the periods the pair drives).
+ *
+ * The fault checks run in the fast path every period (same latency as
+ * foc_cycle_step()); a fault switches the outputs off at once and is
+ * reported in every window until a pair shows that the slow step has seen
+ * it (foc_pair.win).
+ *
+ * The speed-average ring (foc_speed_step()) gets one angle per controller
+ * step, so foc_speed_init() takes the controller period ts as it is.
+ * \{
+ */
+
+/** \brief Largest foc_cycle_cfg.div. */
+#define FOC_DIV_MAX   8U
+/** \brief Overruns in a row that trip with #FOC_FAULT_LATE. */
+#define FOC_LATE_MAX  3U
+/** \brief Duty pairs the slow step remembers (to find what drove a period). */
+#define FOC_PAIR_HIST 4U
+
+/** \brief One write of the fast path: what drove one PWM period. */
+struct foc_tag {
+	uint32_t pair;     /**< foc_pair.seq of the pair written. */
+	unsigned char set; /**< 0: set A (+v_h), 1: set B (-v_h). */
+	unsigned char on;  /**< The outputs were on. */
+};
+
+/** \brief Samples of one window, fast -> slow. */
+struct foc_win {
+	/** i[0]: the last sample of the window before; i[1..n] this window's, A. */
+	struct foc_abc i[FOC_DIV_MAX + 1U];
+	/** tag[k]: what drove the period that ended at sample i[k]. */
+	struct foc_tag tag[FOC_DIV_MAX + 1U];
+	float vbus;          /**< Bus voltage at the last sample, V. */
+	uint32_t seq;        /**< Window number, from 1. */
+	unsigned int n;      /**< Samples in the window (the divider). */
+	unsigned int faults; /**< Fault bits of the fast path not yet acknowledged. */
+};
+
+/** \brief Duty pair, slow -> fast. */
+struct foc_pair {
+	struct foc_duty_q16 d[2]; /**< Set A, set B. */
+	uint32_t seq;             /**< Slow step that made it (foc_status.seq); 0: none yet. */
+	uint32_t win;             /**< foc_win.seq of the window it answers. */
+	unsigned char on;         /**< The controller wants the outputs on. */
+};
+
+/** \brief What the slow step remembers of a pair it published. */
+struct foc_pair_meta {
+	uint32_t seq;         /**< foc_pair.seq; matched against foc_tag.pair. */
+	struct foc_abc d[2];  /**< Duties of sets A and B, 0..1. */
+	float u;              /**< Injection amplitude of set A, V (B: -u). */
+	float axis;           /**< Injection axis, rad. */
+	struct foc_sincos sc; /**< sin/cos of axis. */
+};
+
+/** \} */
 
 /**
  * \brief Per-PWM-cycle controller, run in the ADC interrupt.
@@ -1375,6 +1478,9 @@ struct foc_cycle {
 	unsigned char flip_seen;           /**< Last foc_cmd.flip acted on. */
 	uint32_t turns;                    /**< Wraps of the PLL angle, see foc_status.turns. */
 	float th_prev;                     /**< PLL angle the wraps were last counted at. */
+	unsigned int div;                  /**< foc_cycle_cfg.div, 1..#FOC_DIV_MAX. */
+	/** Split cycle: the last pairs published, indexed by seq % #FOC_PAIR_HIST. */
+	struct foc_pair_meta pm[FOC_PAIR_HIST];
 };
 
 /**
@@ -1413,6 +1519,81 @@ FOC_INLINE void foc_cycle_trip(struct foc_cycle *c, unsigned int bits)
 {
 	c->ext |= bits;
 }
+
+/**
+ * \brief Fast path of the split cycle (foc_cycle_cfg.div > 1), run every
+ *        PWM period in the ADC interrupt; see "Split cycle" above.
+ */
+struct foc_fast {
+	float i_trip, vbus_min, vbus_max; /**< From the foc_cycle (sanitised). */
+	unsigned int cfg_faults;          /**< Bits raised on every active period. */
+	unsigned int n;                   /**< Divider, 1..#FOC_DIV_MAX. */
+	unsigned int delay;               /**< Duty-to-sample delay, periods. */
+	unsigned int k;                   /**< Samples in the window being filled. */
+	unsigned char set;                /**< Set written next: 0 A, 1 B. */
+	/** The last delay + 1 writes, [0] the oldest: [0] drove the period ending now. */
+	struct foc_tag wr[FOC_DUTY_DELAY_MAX + 1U];
+	struct foc_pair pair;  /**< Pair in use. */
+	struct foc_win win;    /**< Window being filled; complete when foc_fast_out.done. */
+	unsigned int faults;   /**< Latched fault bits, reported until acknowledged. */
+	uint32_t trip_win;     /**< First window that reports them. */
+	unsigned int ext;      /**< Pending bits from foc_fast_trip(). */
+	uint32_t late;         /**< Windows without a new pair in time, since init. */
+	unsigned int late_run; /**< Of them in a row. */
+};
+
+/** \brief Result of foc_cycle_fast(). */
+struct foc_fast_out {
+	struct foc_duty_q16 duty; /**< Duties for the next period (32768 when off). */
+	unsigned char on;         /**< The outputs are to be on. */
+	/** A window is complete: publish foc_fast.win and pend foc_cycle_slow(). */
+	unsigned char done;
+};
+
+/**
+ * \brief Set up the fast path for the controller \p c (after
+ *        foc_cycle_init()): divider, delay and fault limits; outputs off.
+ */
+void foc_fast_init(struct foc_fast *f, const struct foc_cycle *c);
+
+/**
+ * \brief Run the fast path for one PWM period.
+ *
+ * Stores the sample, runs the fault checks while the pair in use is on, and
+ * returns the next duty of the pair (A and B in turn). At the end of a
+ * window it takes \p p if it is newer than the pair in use and sets
+ * foc_fast_out.done.
+ *
+ * \param p The newest pair foc_cycle_slow() published; NULL: none.
+ * \param i Measured phase currents, A.
+ * \param vbus Measured bus voltage, V.
+ */
+struct foc_fast_out foc_cycle_fast(struct foc_fast *f, const struct foc_pair *p, struct foc_abc i,
+				   float vbus);
+
+/** \brief Raise fault bits from outside (hardware break); act in the next foc_cycle_fast(). */
+FOC_INLINE void foc_fast_trip(struct foc_fast *f, unsigned int bits)
+{
+	f->ext |= bits;
+}
+
+/**
+ * \brief Slow path of the split cycle: one controller step on a window.
+ *
+ * As foc_cycle_step() (same states, rules and status), on the window \p w
+ * instead of one sample: the HF response is the sum over the window's
+ * consecutive-sample differences, each demodulated in the axis of the pair
+ * that drove its period (the error and the polarity measurement are
+ * ratios, so the sum over n periods weighs like the mean); the fundamental
+ * is the mean of the last two samples while injecting, else the last; the
+ * observer gets the mean fundamental voltage of the window's periods. The
+ * fault bits of \p w count while the controller was active in the step
+ * before.
+ *
+ * \param p Set to the pair for the fast path.
+ */
+void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_win *w,
+		    struct foc_status *st, struct foc_pair *p);
 
 /**
  * \brief Speed average, run in the thread (speed.c).

@@ -119,6 +119,7 @@ static void cycle_cfg_of(struct foc_cycle_cfg *c, const drive_cc_t *s)
 		.max_duty = (uint16_t)lround((double)s->max_duty * 65536.0),
 		.t_adv = q_of((double)s->t_adv * DRIVE_W_BASE),
 		.delay = s->delay,
+		.div = s->div,
 		.bw_current = bw_of(s->bw_current_hz),
 		.bw_obs = bw_of(s->bw_obs_hz),
 		.bw_pll = bw_of(s->bw_pll_hz),
@@ -272,15 +273,23 @@ void drive_init(struct drive *d, const struct plant_params *prm, const drive_cc_
 {
 	struct foc_cycle_cfg c;
 	struct foc_seq_cfg s;
+	struct plant_params pp = *prm;
+	drive_cc_t cs = *cc;
 
+	if (DRIVE_SPLIT > 1) {
+		pp.ts = prm->ts / (float)DRIVE_SPLIT;
+		cs.div = DRIVE_SPLIT;
+		cs.t_adv = (1.5f * (float)DRIVE_SPLIT + (float)cs.delay) * pp.ts;
+	}
 	*d = (struct drive){.rng = 0x12345678U};
-	zassert_equal(plant_init(&d->p, prm), 0);
-	cycle_cfg_of(&c, cc);
+	zassert_equal(plant_init(&d->p, &pp), 0);
+	cycle_cfg_of(&c, &cs);
 	seq_cfg_of(&s, sc);
 	foc_cycle_init(&d->fc, &c);
+	foc_fast_init(&d->ff, &d->fc);
 	foc_speed_init(&d->fsp, &c);
 	foc_seq_init(&d->fs, &s);
-	d->div = (unsigned int)(sc->ts / cc->ts + 0.5f);
+	d->div = (unsigned int)(sc->ts / pp.ts + 0.5f);
 	d->fcmd = d->fs.cmd;
 	d->fst.state = FOC_STATE_STOP;
 	views(d);
@@ -332,14 +341,31 @@ void drive_cycle(struct drive *d)
 		ic += d->i_noise * drive_gauss(&d->rng);
 	}
 
-	d->theta_smp = d->p.theta_e;
+	/* The angle the status refers to: with the split cycle the window's last sample. */
+	double theta = d->p.theta_e;
+
+	if (DRIVE_SPLIT == 1) {
+		d->theta_smp = theta;
+	}
 
 	static const foc_q v_lsb = (foc_q)(DRIVE_V_LSB / DRIVE_V_BASE * Q_ONE + 0.5);
 	struct foc_abc i = {.a = i_counts(ia), .b = i_counts(ib), .c = i_counts(ic)};
 	foc_q vbus = foc_q_sat((int64_t)counts(smp.vbus, DRIVE_V_LSB, 0, UINT16_MAX) * v_lsb);
-	struct foc_duty_q16 q = foc_cycle_step(&d->fc, &d->fcmd, i, vbus, &d->fst);
+	struct foc_duty_q16 q;
 
-	d->pwm = d->fst.state != FOC_STATE_STOP && d->fst.state != FOC_STATE_FAULT;
+	if (DRIVE_SPLIT > 1) {
+		struct foc_fast_out o = foc_cycle_fast(&d->ff, &d->fpair, i, vbus);
+
+		if (o.done != 0U) {
+			foc_cycle_slow(&d->fc, &d->fcmd, &d->ff.win, &d->fst, &d->fpair);
+			d->theta_smp = theta;
+		}
+		d->pwm = o.on != 0U;
+		q = o.duty;
+	} else {
+		q = foc_cycle_step(&d->fc, &d->fcmd, i, vbus, &d->fst);
+		d->pwm = d->fst.state != FOC_STATE_STOP && d->fst.state != FOC_STATE_FAULT;
+	}
 	if (d->pwm) {
 		plant_step(&d->p, (struct plant_abc){.a = (float)q.a * (1.0f / 65536.0f),
 						     .b = (float)q.b * (1.0f / 65536.0f),
@@ -360,7 +386,11 @@ double drive_angle_err(const struct drive *d)
 
 void drive_trip(struct drive *d, unsigned int bits)
 {
-	foc_cycle_trip(&d->fc, bits);
+	if (DRIVE_SPLIT > 1) {
+		foc_fast_trip(&d->ff, bits);
+	} else {
+		foc_cycle_trip(&d->fc, bits);
+	}
 }
 
 void drive_start(struct drive *d, float w)

@@ -37,7 +37,9 @@ static struct span watch(struct drive *d, float t)
 
 	for (unsigned int k = 0; k < n; k++) {
 		drive_cycle(d);
-		zassert_true(d->pwm, "PWM off at t %f, faults %x", d->p.t, d->st.faults);
+		/* Split cycle: the first pair takes two windows (none written before). */
+		zassert_true(d->pwm || d->k <= 2U * DRIVE_SPLIT - 1U, "PWM off at t %f, faults %x",
+			     d->p.t, d->st.faults);
 		r.ang = fmax(r.ang, fabs(drive_angle_err(d)));
 		r.lo = fmin(r.lo, d->p.wm);
 		r.hi = fmax(r.hi, d->p.wm);
@@ -78,8 +80,14 @@ ZTEST(sim_startup, test_start_any_angle)
 			 * The align/I-f swing carries into RUN: with the measured inertia
 			 * the current is an undamped ~43 Hz spring, up to 19 % overshoot
 			 * from the dead point. Known v1 limit: active damping (FEATURES).
+			 * The split cycle applies the voltage one PWM period later: up to
+			 * 26 % (fixed core, th0 = pi).
 			 */
-			zassert_true(fabs(r.hi) < 1.25 * 50.0 && fabs(r.lo) < 1.25 * 50.0,
+			double over = (DRIVE_SPLIT > 1) ? 1.3 : 1.25;
+
+			printf("start th0 %+.2f w %+.0f: speed %.2f..%.2f\n", th0[n], (double)ws[w],
+			       r.lo, r.hi);
+			zassert_true(fabs(r.hi) < over * 50.0 && fabs(r.lo) < over * 50.0,
 				     "th0 %f: overshoot %f %f", th0[n], r.lo, r.hi);
 			r = watch(&d, 0.1f);
 			zassert_within(d.p.wm, (double)ws[w], DRIVE_WM_TOL, "th0 %f: wm %f", th0[n],

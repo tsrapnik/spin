@@ -544,12 +544,14 @@ enum foc_state {
  * \name Fault bits of foc_status.faults (as in pmsm/foc.h)
  * \{
  */
-#define FOC_FAULT_OC  0x1U  /**< A phase current beyond the trip level. */
-#define FOC_FAULT_OV  0x2U  /**< Bus voltage above the maximum. */
-#define FOC_FAULT_UV  0x4U  /**< Bus voltage below the minimum. */
-#define FOC_FAULT_EXT 0x8U  /**< Raised by the caller (hardware break). */
-#define FOC_FAULT_CFG 0x10U /**< HF_LOCK or POLARITY without HF injection. */
-#define FOC_FAULT_HFI 0x20U /**< Polarity test without a usable result. */
+#define FOC_FAULT_OC   0x1U  /**< A phase current beyond the trip level. */
+#define FOC_FAULT_OV   0x2U  /**< Bus voltage above the maximum. */
+#define FOC_FAULT_UV   0x4U  /**< Bus voltage below the minimum. */
+#define FOC_FAULT_EXT  0x8U  /**< Raised by the caller (hardware break). */
+#define FOC_FAULT_CFG  0x10U /**< HF_LOCK or POLARITY without HF injection. */
+#define FOC_FAULT_HFI  0x20U /**< Polarity test without a usable result. */
+/** Split cycle: the controller missed #FOC_LATE_MAX windows in a row. */
+#define FOC_FAULT_LATE 0x40U
 /** \} */
 
 /** \brief Command from the sequencer to the per-cycle controller. */
@@ -610,12 +612,14 @@ struct foc_status {
  *        speed base (2 pi f / speed base).
  */
 struct foc_cycle_cfg {
-	foc_q ts;                     /**< PWM period, per unit time (ts * speed base). */
+	/** Controller period, per unit time: the PWM period, or div of them (split cycle). */
+	foc_q ts;
 	foc_q rs;                     /**< Phase resistance, per unit. */
 	foc_q ls;                     /**< Phase inductance, per unit. */
 	uint16_t max_duty;            /**< Highest duty, Q16 (power_stage_info.max_duty). */
 	foc_q t_adv;                  /**< Angle advance, per unit time (1.5 ts). */
-	unsigned int delay;           /**< Duty-to-sample delay, periods. */
+	unsigned int delay;           /**< Duty-to-sample delay, PWM periods. */
+	unsigned int div;             /**< PWM periods per controller step (as pmsm/foc.h). */
 	foc_q bw_current;             /**< Current-loop bandwidth. */
 	foc_q bw_obs;                 /**< Observer bandwidth. */
 	foc_q bw_pll;                 /**< PLL natural frequency. */
@@ -633,7 +637,7 @@ struct foc_cycle_cfg {
 	foc_q hfi_w_lo;           /**< Below: PLL on the HF error only, per unit speed. */
 	foc_q hfi_w_hi;           /**< Above: PLL on the EMF only. */
 	foc_q hfi_w_off;          /**< Above: injection fades out. */
-	uint32_t hfi_fade_cycles; /**< Fade time towards the EMF, PWM cycles; 0: immediate. */
+	uint32_t hfi_fade_cycles; /**< Fade time towards the EMF, controller steps; 0: immediate. */
 	foc_q hfi_psi;     /**< Flux linkage for the schedule speed, per unit; 0: |omega_f| only. */
 	foc_q hfi_k_cross; /**< Axis turn per unit of i_q, rad (Q3.28). */
 	foc_ang hfi_offset; /**< Constant part of the HF axis offset. */
@@ -1060,11 +1064,13 @@ FOC_INLINE struct foc_hfi_split foc_hfi_split(struct foc_hfi *h, struct foc_ab i
 	return r;
 }
 
-/** \brief HF angle error in [-1, 1] (~rad); 0 if the response is too small. */
-FOC_INLINE foc_q foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
+/**
+ * \brief HF angle error from a response in the frame of its injection axis
+ *        (d along, q across) for the amplitude \p u (as pmsm/foc.h).
+ */
+FOC_INLINE foc_q foc_hfi_eps(const struct foc_hfi *h, struct foc_dq d, foc_q u)
 {
-	struct foc_dq d = foc_park(hf, h->h[0].sc);
-	foc_q thr = foc_q_gmul(h->di_min, foc_q_abs(h->h[0].u));
+	foc_q thr = foc_q_gmul(h->di_min, foc_q_abs(u));
 
 	if (!(d.d > thr) || h->k_eps.m == 0) {
 		return 0;
@@ -1073,6 +1079,12 @@ FOC_INLINE foc_q foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
 	foc_q r = foc_q_gmul_big(foc_q_recip(d.d), d.q);
 
 	return foc_q_clamp(foc_q_gmul_big(h->k_eps, r), -FOC_Q_ONE, FOC_Q_ONE);
+}
+
+/** \brief HF angle error in [-1, 1] (~rad); 0 if the response is too small. */
+FOC_INLINE foc_q foc_hfi_error(const struct foc_hfi *h, struct foc_ab hf)
+{
+	return foc_hfi_eps(h, foc_park(hf, h->h[0].sc), h->h[0].u);
 }
 
 /** \brief Injection voltage applied in the period the latest sample ends. */
@@ -1112,6 +1124,54 @@ FOC_INLINE struct foc_ab foc_hfi_inject(struct foc_hfi *h, foc_ang theta, struct
  * \name Per-cycle controller (cycle.c)
  * \{
  */
+
+/**
+ * \name Split cycle (foc_cycle_cfg.div > 1), as pmsm/foc.h
+ * \{
+ */
+
+/** \brief Largest foc_cycle_cfg.div. */
+#define FOC_DIV_MAX   8U
+/** \brief Overruns in a row that trip with #FOC_FAULT_LATE. */
+#define FOC_LATE_MAX  3U
+/** \brief Duty pairs the slow step remembers. */
+#define FOC_PAIR_HIST 4U
+
+/** \brief One write of the fast path: what drove one PWM period. */
+struct foc_tag {
+	uint32_t pair;     /**< foc_pair.seq of the pair written. */
+	unsigned char set; /**< 0: set A (+v_h), 1: set B (-v_h). */
+	unsigned char on;  /**< The outputs were on. */
+};
+
+/** \brief Samples of one window, fast -> slow. */
+struct foc_win {
+	struct foc_abc i[FOC_DIV_MAX + 1U];   /**< i[0]: last sample of the window before. */
+	struct foc_tag tag[FOC_DIV_MAX + 1U]; /**< What drove the period ending at i[k]. */
+	foc_q vbus;                           /**< Bus voltage at the last sample. */
+	uint32_t seq;                         /**< Window number, from 1. */
+	unsigned int n;                       /**< Samples in the window. */
+	unsigned int faults;                  /**< Unacknowledged fault bits of the fast path. */
+};
+
+/** \brief Duty pair, slow -> fast. */
+struct foc_pair {
+	struct foc_duty_q16 d[2]; /**< Set A, set B. */
+	uint32_t seq;             /**< Slow step that made it; 0: none yet. */
+	uint32_t win;             /**< Window it answers. */
+	unsigned char on;         /**< The controller wants the outputs on. */
+};
+
+/** \brief What the slow step remembers of a pair it published. */
+struct foc_pair_meta {
+	uint32_t seq;             /**< foc_pair.seq; matched against foc_tag.pair. */
+	struct foc_duty_q16 d[2]; /**< Duties of sets A and B. */
+	foc_q u;                  /**< Injection amplitude of set A (B: -u). */
+	foc_ang axis;             /**< Injection axis. */
+	struct foc_q_sincos sc;   /**< sin/cos of axis. */
+};
+
+/** \} */
 
 /** \brief Per-PWM-cycle controller (as pmsm/foc.h, struct foc_cycle). */
 struct foc_cycle {
@@ -1162,6 +1222,9 @@ struct foc_cycle {
 	unsigned char flip_seen;
 	uint32_t turns;
 	foc_ang th_prev;
+	unsigned int div;                       /**< foc_cycle_cfg.div, 1..#FOC_DIV_MAX. */
+	struct foc_q_gain k_div;                /**< 1 / div. */
+	struct foc_pair_meta pm[FOC_PAIR_HIST]; /**< Split cycle: the last pairs published. */
 };
 
 /** \brief Compute gains and limits; start in STOP (as pmsm/foc.h). */
@@ -1180,6 +1243,48 @@ FOC_INLINE void foc_cycle_trip(struct foc_cycle *c, unsigned int bits)
 {
 	c->ext |= bits;
 }
+
+/** \brief Fast path of the split cycle (as pmsm/foc.h). */
+struct foc_fast {
+	foc_q i_trip, vbus_min, vbus_max;
+	unsigned int cfg_faults;
+	unsigned int n;
+	unsigned int delay;
+	unsigned int k;
+	unsigned char set;
+	struct foc_tag wr[FOC_DUTY_DELAY_MAX + 1U];
+	struct foc_pair pair;
+	struct foc_win win;
+	unsigned int faults;
+	uint32_t trip_win;
+	unsigned int ext;
+	uint32_t late;
+	unsigned int late_run;
+};
+
+/** \brief Result of foc_cycle_fast(). */
+struct foc_fast_out {
+	struct foc_duty_q16 duty;
+	unsigned char on;
+	unsigned char done;
+};
+
+/** \brief Set up the fast path for \p c (as pmsm/foc.h). */
+void foc_fast_init(struct foc_fast *f, const struct foc_cycle *c);
+
+/** \brief One PWM period of the fast path (as pmsm/foc.h). */
+struct foc_fast_out foc_cycle_fast(struct foc_fast *f, const struct foc_pair *p, struct foc_abc i,
+				   foc_q vbus);
+
+/** \brief Raise fault bits from outside; act in the next foc_cycle_fast(). */
+FOC_INLINE void foc_fast_trip(struct foc_fast *f, unsigned int bits)
+{
+	f->ext |= bits;
+}
+
+/** \brief One controller step on a window (as pmsm/foc.h). */
+void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_win *w,
+		    struct foc_status *st, struct foc_pair *p);
 
 /**
  * \brief Speed average of the thread (as pmsm/foc.h, struct foc_speed).

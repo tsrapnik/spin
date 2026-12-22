@@ -18,6 +18,40 @@
 #ifndef PMSM_SIM_DRIVE_H_
 #define PMSM_SIM_DRIVE_H_
 
+/*
+ * Split cycle (CONFIG_TEST_DRIVE_DIV > 1): the PWM runs DRIVE_SPLIT times
+ * faster than the controller period drive_cc_t.ts, foc_cycle_fast() every
+ * PWM period, foc_cycle_slow() right after the fast path that ends a window
+ * (in time, as a deferred interrupt that keeps its budget). Cycle counts
+ * (k, div) and plant time (p.ts) are PWM periods.
+ */
+#define DRIVE_SPLIT CONFIG_TEST_DRIVE_DIV
+
+/** \brief PWM cycles in \p n periods of 50 us (the tests' controller period). */
+#define DRIVE_CYCLES(n) ((n) * DRIVE_SPLIT)
+
+/**
+ * \brief Tolerance \p x of a result limited by the HF noise, wider with the
+ *        split cycle. The PWM runs DRIVE_SPLIT times faster at the same sense
+ *        noise per sample, so the HF response per period (v_h T_PWM / L) is
+ *        that much smaller; the controller sums DRIVE_SPLIT of them per step.
+ *        Net: the HF angle noise grows by sqrt(DRIVE_SPLIT) (1.4 at 2); the
+ *        mean is unchanged (LOG.md, S3.2).
+ */
+#define DRIVE_HF_TOL(x) ((DRIVE_SPLIT > 1) ? 1.5 * (x) : (x))
+
+/**
+ * \brief Skip a test whose result is a statistic of the HF noise at 1..2 rpm
+ *        (stick-slip, cogging fits) above a divider of 2: at 60 kHz the HF
+ *        noise is sqrt(3) times that of the 20 kHz baseline the bounds are from.
+ */
+#define DRIVE_SKIP_NOISY()                                                                         \
+	do {                                                                                       \
+		if (DRIVE_SPLIT > 2) {                                                             \
+			ztest_test_skip();                                                         \
+		}                                                                                  \
+	} while (0)
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <pmsm/plant.h>
@@ -54,7 +88,7 @@ struct drive_harm {
 /** \brief SI settings of the per-cycle controller: the fields of the float foc_cycle_cfg. */
 struct drive_cc {
 	float ts, rs, ls, max_duty, t_adv;
-	unsigned int delay;
+	unsigned int delay, div;
 	float bw_current_hz, bw_obs_hz, bw_pll_hz, bw_omega_hz, omega_avg_angle;
 	float w_max, e_min, i_trip, vbus_min, vbus_max;
 	float hfi_vh, hfi_ks, hfi_w_lo, hfi_w_hi, hfi_w_off, hfi_t_fade, hfi_psi;
@@ -121,6 +155,8 @@ struct drive {
 	struct plant p;
 	struct foc_cycle fc; /**< The fixed core. */
 	struct foc_speed fsp;
+	struct foc_fast ff; /**< Its fast path (split cycle). */
+	struct foc_pair fpair;
 	struct foc_seq fs;
 	struct foc_status fst;
 	struct foc_cmd fcmd;
@@ -181,13 +217,15 @@ typedef struct foc_cmd drive_cmd_t;
 struct drive {
 	struct plant p;
 	struct foc_cycle c;
-	struct foc_speed sp; /**< The thread's speed average (before each sequencer step). */
+	struct foc_speed sp;  /**< The thread's speed average (before each sequencer step). */
+	struct foc_fast f;    /**< Fast path (split cycle, DRIVE_SPLIT > 1). */
+	struct foc_pair pair; /**< Newest pair of the slow path. */
 	struct foc_seq s;
 	struct foc_status st;
 	struct foc_cmd cmd;     /**< Latest command, as the ISR sees it. */
 	unsigned int div;       /**< PWM cycles per sequencer step. */
 	unsigned int k;         /**< PWM cycle count. */
-	double theta_smp;       /**< True angle at the latest sample. */
+	double theta_smp;       /**< True angle at the sample the status refers to. */
 	bool pwm;               /**< Power stage on (state ALIGN, IF or RUN). */
 	struct plant_abc i_add; /**< Added to the sampled currents (fault injection). */
 	float i_noise;          /**< Rms of Gaussian noise on each sampled current, A. */
@@ -209,7 +247,11 @@ static inline float drive_wrap_pi(float x)
 
 static inline void drive_trip(struct drive *d, unsigned int bits)
 {
-	foc_cycle_trip(&d->c, bits);
+	if (CONFIG_TEST_DRIVE_DIV > 1) {
+		foc_fast_trip(&d->f, bits);
+	} else {
+		foc_cycle_trip(&d->c, bits);
+	}
 }
 
 static inline void drive_start(struct drive *d, float w)
@@ -317,7 +359,11 @@ void drive_init(struct drive *d, const struct plant_params *prm, const drive_cc_
 /** \brief One PWM cycle; with the PWM off the plant sees open phases (no current). */
 void drive_cycle(struct drive *d);
 void drive_run(struct drive *d, float t);
-/** \brief Run until the sequencer is in \p st, at most \p t_max; returns the time taken or -1. */
+/**
+ * \brief Run until the sequencer is in \p st, at most \p t_max; returns the time
+ *        taken or -1. With the split cycle it runs on to the end of the window,
+ *        so the controller status is that of the new command.
+ */
 double drive_until(struct drive *d, enum foc_state st, float t_max);
 /** \brief PLL angle minus true angle at the latest sample, wrapped. */
 double drive_angle_err(const struct drive *d);

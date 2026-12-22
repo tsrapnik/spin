@@ -85,7 +85,14 @@ double drive_until(struct drive *d, enum foc_state st, float t_max)
 	while (d->p.t - t0 < (double)t_max) {
 		drive_cycle(d);
 		if (d->s.state == st) {
-			return d->p.t - t0;
+			double t = d->p.t - t0;
+
+			/* Split cycle: on to the window's end, so the status has seen the command.
+			 */
+			while (d->k % DRIVE_SPLIT != 0U) {
+				drive_cycle(d);
+			}
+			return t;
 		}
 	}
 	return -1.0;
@@ -96,12 +103,21 @@ double drive_until(struct drive *d, enum foc_state st, float t_max)
 void drive_init(struct drive *d, const struct plant_params *prm, const struct foc_cycle_cfg *cc,
 		const struct foc_seq_cfg *sc)
 {
+	struct plant_params pp = *prm;
+	struct foc_cycle_cfg c = *cc;
+
+	if (DRIVE_SPLIT > 1) {
+		pp.ts = prm->ts / (float)DRIVE_SPLIT;
+		c.div = DRIVE_SPLIT;
+		c.t_adv = (1.5f * (float)DRIVE_SPLIT + (float)c.delay) * pp.ts;
+	}
 	*d = (struct drive){.rng = 0x12345678U};
-	zassert_equal(plant_init(&d->p, prm), 0);
-	foc_cycle_init(&d->c, cc);
-	foc_speed_init(&d->sp, cc);
+	zassert_equal(plant_init(&d->p, &pp), 0);
+	foc_cycle_init(&d->c, &c);
+	foc_fast_init(&d->f, &d->c);
+	foc_speed_init(&d->sp, &c);
 	foc_seq_init(&d->s, sc);
-	d->div = (unsigned int)(sc->ts / cc->ts + 0.5f);
+	d->div = (unsigned int)(sc->ts / pp.ts + 0.5f);
 	d->cmd = d->s.cmd;
 	d->st.state = FOC_STATE_STOP;
 }
@@ -138,11 +154,30 @@ void drive_cycle(struct drive *d)
 		i.c += d->i_noise * drive_gauss(&d->rng);
 	}
 
-	d->theta_smp = d->p.theta_e;
+	/* The angle the status refers to: with the split cycle the window's last sample. */
+	double theta = d->p.theta_e;
 
-	struct foc_abc duty = foc_cycle_step(&d->c, &d->cmd, i, smp.vbus, &d->st);
+	if (DRIVE_SPLIT == 1) {
+		d->theta_smp = theta;
+	}
 
-	d->pwm = d->st.state != FOC_STATE_STOP && d->st.state != FOC_STATE_FAULT;
+	struct foc_abc duty;
+
+	if (DRIVE_SPLIT > 1) {
+		struct foc_fast_out o = foc_cycle_fast(&d->f, &d->pair, i, smp.vbus);
+
+		if (o.done != 0U) {
+			foc_cycle_slow(&d->c, &d->cmd, &d->f.win, &d->st, &d->pair);
+			d->theta_smp = theta;
+		}
+		d->pwm = o.on != 0U;
+		duty = (struct foc_abc){.a = foc_duty_from_q16(o.duty.a),
+					.b = foc_duty_from_q16(o.duty.b),
+					.c = foc_duty_from_q16(o.duty.c)};
+	} else {
+		duty = foc_cycle_step(&d->c, &d->cmd, i, smp.vbus, &d->st);
+		d->pwm = d->st.state != FOC_STATE_STOP && d->st.state != FOC_STATE_FAULT;
+	}
 	if (d->pwm) {
 		plant_step(&d->p, PLANT_ABC(q16(duty)));
 	} else {

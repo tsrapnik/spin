@@ -75,7 +75,7 @@ static void run_variant(const struct variant *v)
 
 		double e = fabs(drive_angle_err(&d));
 
-		zassert_true(e < 5.0 * DEG && mv < 5.0 * DEG,
+		zassert_true(e < DRIVE_HF_TOL(5.0 * DEG) && mv < 5.0 * DEG,
 			     "%s th0 %.0f: err %.1f deg el, moved %.2f deg mech, ratio %.4f",
 			     v->name, th0 / DEG, e / DEG, mv / DEG, (double)d.s.pol_ratio);
 		/* Contrast from the side of 1 that was measured. */
@@ -100,14 +100,14 @@ static void run_variant(const struct variant *v)
 		double w_sum = 0.0;
 
 		drive_set_speed(&d, targets[k]);
-		for (int n = 0; n < 10000; n++) {
+		for (int n = 0; n < DRIVE_CYCLES(10000); n++) {
 			drive_cycle(&d);
 			err_run = fmax(err_run, fabs(drive_angle_err(&d)));
 			/* Mean over the last 0.1 s: the HF noise ripples the speed. */
-			w_sum += (n >= 8000) ? d.p.wm : 0.0;
+			w_sum += (n >= DRIVE_CYCLES(8000)) ? d.p.wm : 0.0;
 		}
 		zassert_equal(d.s.state, FOC_STATE_RUN, "%s", v->name);
-		w_err = fmax(w_err, fabs(w_sum / 2000.0 - (double)targets[k]) /
+		w_err = fmax(w_err, fabs(w_sum / DRIVE_CYCLES(2000.0) - (double)targets[k]) /
 					    (0.05 * fabs((double)targets[k]) + 0.3));
 	}
 	printf("%-10s contrast %.3f..%.3f, start err <= %.2f deg el, motion <= %.3f deg mech, "

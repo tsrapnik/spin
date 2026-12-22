@@ -44,6 +44,16 @@ config PMSM_PLANT
 	  Used by the closed-loop simulation and the simulated power stage;
 	  not meant for targets.
 
+config PMSM_FOC_SPLIT
+	bool "Split cycle (control-divider > 1)"
+	depends on PMSM_FOC
+	help
+	  Build the split cycle: foc_cycle_fast() / foc_cycle_slow() in the
+	  core and their use in the motor device. Required (a build assertion
+	  says so) when the power stage of a pmsm,motor has
+	  control-divider > 1. Off otherwise, because with
+	  CONFIG_PMSM_RAM_TEXT the relocated code takes SRAM even unused.
+
 config PMSM_RAM_TEXT
 	bool "Per-PWM-cycle code in SRAM"
 	depends on PMSM_FOC
