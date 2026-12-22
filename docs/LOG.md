@@ -3173,3 +3173,46 @@ findings below were checked against the new code; numbers marked "draft" were me
 
   Unsplit RAM +376 / +360 B against v8 (the pair history in `foc_cycle`); split motor_basic uses
   `CONFIG_PMSM_MOTOR_TRACE_SAMPLES=768`.
+
+### S4 Bench, motor running, 24 V (2026-12-22)
+
+nucleo_c542rc + IHM16M1 + FIT1036, 24.2 V, unloaded. motor_basic and motor_demo, split overlay (40 kHz, N = 2,
+TIM1_CC `<39 0>`) unless noted. `ps timing` means over a quiet window (no shell input), 144 MHz.
+
+- **Fixed split 40 / 20 kHz does not fit with HFI.** Stopped: ADC run 6.8 µs, deferred 4.0 µs, over 0. `motor start`
+  trips `FOC_FAULT_LATE` every time, within a few windows of entering HF_LOCK: deferred run 55.5 µs (wall clock) of
+  a 50 µs window. A capture at the trip (temporary) showed the last pair answering window k while the fast path was
+  at k + 2: three late windows in a row, the LATE logic working as designed. With the fault disabled (temporary
+  `FOC_LATE_MAX`) the CPU saturates: the shell starves (board reset to stop it).
+  - Slow-step cost, DWT with interrupts masked around `foc_cycle_slow()` (temporary), HF_LOCK/RUN, 85 k steps:
+    mean **5 350 cycles** (37.2 µs; min 4 549, max 5 529), against **3 581** for the whole unsplit `foc_cycle_step()`
+    at 150 rpm (LOG.md, "Before/after"). +49 %: the second `foc_svpwm()` (set B), `window()` (Clarke of N + 1
+    samples, the tag/pair lookups, duty means), five general gain multiplies (`foc_q_gmul_slow_`: `k_div` = 1/N is
+    above the inline range), the pair metadata. No call into flash on the HF path (disassembly: only
+    `foc_hfi_reset()` at a reset and the 64-bit division in `fill_status()` during POLARITY, both as on v8).
+  - Budget: 37 µs + two ADC preemptions (2 × 6.8..9.7 µs) + the start latency ≈ 53 µs > 50 µs. 36 / 18 kHz
+    (temporary overlay): same, LATE at start (deferred 55.6 µs of 55.6). Needs either a cheaper slow path
+    (≈ −1 000 cycles: one SVPWM plus a linear B set, `k_div` as a shift for N = 2^k, …) or a slower rate.
+- **Fixed unsplit 20 kHz** (regression check of the refactor): 150 rpm run mean 31.7 µs (v8: 31.1), late 0; RAM
+  63 728 B boots.
+- **Float split 40 / 20 kHz works**, motor_basic:
+
+  | | stopped | 0 rpm (HFI) | 150 rpm | 400 rpm | −150 rpm |
+  |---|---|---|---|---|---|
+  | ADC run mean | 6.4 µs | 6.5 µs | 6.5 µs | 6.5 µs | 6.5 µs |
+  | deferred run mean | 4.3 µs | 30.2 µs | 30.2 µs | 28.6 µs | 30.2 µs |
+  | deferred end max after pend | 16 µs | 43.2 µs (86 %) | 43.4 µs | 41.1 µs | 42.9 µs |
+  | over (per quiet window) | 0 | 0 | 0 | 0 | 0 |
+
+  Speeds held (0.9 / 158 / 397 / −150 rpm), `pos 360` and `pos -720 300` exact. Trace at 150 rpm (every 10 control
+  steps): ω̂ SD 22.9 rad/s el, i_q SD 38.7 mA (v8 unsplit float: 23.5 / 41, LOG.md "Bench, motor running"). Own slow
+  step ≈ 30 − 2 × 6.5 = 17 µs against 13.8 µs for the unsplit `foc_cycle_step()` (1 985 cycles).
+- **Overruns while typing**: windows with shell input show `over` 1..76 and deferred end up to 54 µs. The UART
+  interrupt is at priority 0 like the deferred one and delays its start (REVIEW_GUIDE R-28). No LATE trip (never 3 in
+  a row), but not "must be 0". Fix candidate: the UART (and other priority-0 sources) at priority 1 in the overlay.
+- **motor_demo float split**: all five applications run (speed, position 0.0°, multiturn, knob, zero friction):
+  deferred 27.8 µs, end ≤ 43.7 µs, over 0 in quiet windows; ADC run max 19.3 µs while a switch sound plays
+  (excitation in the fast path), late windows only around switches (no trip).
+- **Float unsplit 36 kHz**: 150 rpm run mean 21.5 µs (v8: 21.0), late 0, RAM 58 904 B boots.
+- The status counter `late` is the motor thread's missed periods (v1), not the split's late windows: those show as
+  `over` in `ps timing` and as `FOC_FAULT_LATE`.

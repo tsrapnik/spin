@@ -216,8 +216,10 @@ the period.
 next of two prepared duty sets (A = v + v_h, B = v − v_h along the injection axis, alternating every period).
 Every N periods it pends a deferred interrupt, one priority below, which runs the controller over the N + 1
 samples of its window and prepares the next pair; it may take up to N periods. Use it when the controller does
-not fit one PWM period at the injection rate you want: the fixed build on the C542 takes 36 µs per step, so 36
-kHz (27.8 µs) does not fit unsplit, while 40 kHz with N = 2 gives it 50 µs and the tone moves from 10 to 20 kHz.
+not fit one PWM period at the injection rate you want. The window must hold the slow step, the ADC interrupts that
+preempt it and its start latency: on the C542 at 40 kHz, N = 2 (50 µs), the float build needs ≤ 44 µs (slow step
+≈ 17 µs + 2 × 6.5 µs); the fixed build's slow step alone takes 37 µs and does not fit yet (LOG.md, v7 "S4 Bench").
+The slow step costs more than an unsplit step (two duty sets, the window): +49 % fixed, +25 % float.
 
 - STM32: give the deferred interrupt a vector the application does not use, in `interrupts` on the power-stage
   node, with a priority below the ADC interrupt's (with the zero-latency ADC interrupt, the default, priority 0

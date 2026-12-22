@@ -124,8 +124,12 @@ The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row
   start, speed and position in the sim, against unsplit
 
 ### S4 Bench
-- [ ] S4.1 (bench) Fixed build at 40 / 20 / 20 kHz on nucleo_c542rc: timing, overruns, HF amplitude, acceptance "Bench"
-- [ ] S4.2 (bench, user) Float build split (e.g. 72 / 36 / 36): timing, FPU stacking cost; noise and bridge temperature for both
+- [~] S4.1 (bench) Fixed build at 40 / 20 / 20 kHz on nucleo_c542rc: timing, overruns, HF amplitude, acceptance "Bench".
+  Does not fit: slow step 5 350 cycles vs 3 581 unsplit, LATE at start (LOG.md, "S4 Bench"); open: a cheaper slow
+  path or other rates (user)
+- [~] S4.2 (bench, user) Float build split (e.g. 72 / 36 / 36): timing, FPU stacking cost; noise and bridge temperature for both
+  Float 40 / 20 kHz done: deferred 28..30 µs, end ≤ 44 µs, over 0 when quiet; overruns while typing (UART at
+  priority 0); 72 / 36, FPU stacking, bridge temperature open
 - [ ] S4.3 (bench, user) Housing touch in the fixed build at 40 kHz (the pump output scales with f_PWM, LOG.md "F9.2 Double tap by
   hand"): retest, may fix the v6 known issue
 

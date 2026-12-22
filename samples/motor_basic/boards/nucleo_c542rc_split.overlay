@@ -7,7 +7,8 @@
  * and CONFIG_PMSM_FOC_SPLIT=y (motor_basic and motor_demo; with the fixed
  * core instead of nucleo_c542rc_fixed.overlay). The split code in SRAM
  * (CONFIG_PMSM_RAM_TEXT) needs about 4 KiB more: also
- * CONFIG_PMSM_MOTOR_TRACE_SAMPLES=768. Measured stopped only (docs/LOG.md, S4.1).
+ * CONFIG_PMSM_MOTOR_TRACE_SAMPLES=768. Bench (docs/LOG.md, "S4 Bench"): the float
+ * build runs; the fixed build with HF injection overruns (FOC_FAULT_LATE).
  */
 
 &ps {

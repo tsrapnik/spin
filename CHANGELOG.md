@@ -42,7 +42,7 @@ All notable changes to this project are documented here. The format follows
   `FOC_FAULT_LATE` (the controller missed 3 windows in a row). Power stage: `power_stage_register_deferred()`,
   `power_stage_pend_deferred()`, `power_stage_info.control_div`; STM32 timing `def_*` (shown by `ps timing`);
   sim `power_stage_sim_deferred_delay()`. Example `samples/motor_basic/boards/nucleo_c542rc_split.overlay`
-  (40 kHz / 20 kHz; stopped timing measured, running not yet). N = 1 behaves as before.
+  (40 kHz / 20 kHz: float runs on the bench; fixed with HF injection does not fit yet, LOG.md "S4 Bench"). N = 1 behaves as before.
 - Fixed-point build (v6): Kconfig choice `CONFIG_PMSM_FOC_FIXED` for Cortex-M without FPU. A second
   core (`include/pmsm/foc_fixed.h`, `lib/foc_fixed/`, per-unit Q3.28 on bases derived from the devicetree);
   `motor.h` keeps its functions with `motor_value` = `int32_t` milli-SI units (torque µNm). `motor_basic` and
