@@ -7,7 +7,9 @@
  * Each PWM period the driver samples the plant (plus the injected sense
  * offsets, minus the calibrated ones), calls the callback, then advances
  * the plant by one period: plant_step() with the latest duty if the
- * outputs are on, plant_coast() otherwise.
+ * outputs are on, plant_coast() otherwise. A deferred callback pended in
+ * the callback (split cycle, control-divider > 1) runs right after it, in
+ * the same context, so the simulation stays deterministic.
  *
  * Cycle source: with tick-period-us > 0 in the devicetree a kernel timer
  * runs, in its interrupt, the cycles due since the previous expiry, so
@@ -68,6 +70,16 @@ void power_stage_sim_set_offset(const struct device *dev, float a, float b, floa
  *        short pulse is true followed by false.
  */
 void power_stage_sim_brk(const struct device *dev, bool active);
+
+/**
+ * \brief Run the deferred callback \p periods PWM periods late (test hook).
+ *
+ * Simulates a slow path that does not finish in time: 0 (the default) runs
+ * it right after the per-cycle callback that pended it, \p periods > 0
+ * after the per-cycle callback that many periods later. Pends meanwhile
+ * are merged.
+ */
+void power_stage_sim_deferred_delay(const struct device *dev, unsigned int periods);
 
 /** \brief Number of PWM cycles run since init. */
 uint64_t power_stage_sim_cycles(const struct device *dev);

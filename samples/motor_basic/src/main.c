@@ -51,6 +51,21 @@ static int cmd_ps_timing(const struct shell *sh, size_t argc, char **argv)
 	if (t.late != 0U) {
 		shell_warn(sh, "ADC interrupt overran the period %u times", t.late);
 	}
+	if (info->control_div > 1U) {
+		uint32_t tc = info->control_div * info->ts_ns;
+
+		shell_print(sh, "deferred (controller, every %u periods): %u runs",
+			    info->control_div, t.def_n);
+		shell_print(sh, "  run     mean %u, max %u (%u %% of its %u periods)",
+			    t.def_mean_ns, t.def_max_ns, pct(t.def_max_ns, tc), info->control_div);
+		shell_print(sh, "  end     max %u after its pend (%u %%)", t.def_end_max_ns,
+			    pct(t.def_end_max_ns, tc));
+		shell_print(sh, "  over    %u (pended while still pending or running; must be 0)",
+			    t.def_over);
+		if (t.def_over != 0U) {
+			shell_warn(sh, "controller overran its window %u times", t.def_over);
+		}
+	}
 	return 0;
 }
 

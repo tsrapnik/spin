@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+
+# Properties of every power stage (included by the pmsm,*-power-stage bindings).
+
+properties:
+  control-divider:
+    type: int
+    default: 1
+    enum: [1, 2, 3, 4, 5, 6, 7, 8]
+    description: |
+      PWM periods per controller step (power_stage_info.control_div). 1:
+      the whole controller runs in the per-cycle callback. N > 1: split
+      cycle, the per-cycle callback samples, checks faults and alternates
+      the two duty sets of the HF injection (still at half the PWM
+      frequency); every N periods it pends the deferred callback, which runs
+      the controller at one priority below and may take up to N periods.
+      Raise the PWM frequency with it, e.g. 40 kHz with 2 for a controller at
+      20 kHz. See docs/INTEGRATION.md, "Choosing the rates".

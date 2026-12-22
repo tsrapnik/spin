@@ -31,6 +31,7 @@ enum {
 	FLAG_ENABLED,     /* Outputs on. */
 	FLAG_BRK_ACTIVE,  /* Break input held active. */
 	FLAG_BRK_PENDING, /* Break fired, not yet reported in a sample. */
+	FLAG_DEF_PENDING, /* Deferred callback pended, not yet run. */
 };
 
 struct ps_sim_config {
@@ -51,7 +52,11 @@ struct ps_sim_data {
 	struct plant p;
 	power_stage_cb_t cb;
 	void *user;
-	struct plant_abc duty;    /* Latest set_duty() as 0..1, applied by plant_step(). */
+	power_stage_deferred_cb_t def_cb;
+	void *def_user;
+	uint64_t def_due;      /* Cycle whose per-cycle callback is followed by the deferred one. */
+	uint32_t def_delay;    /* Periods the deferred callback runs late (test hook). */
+	struct plant_abc duty; /* Latest set_duty() as 0..1, applied by plant_step(). */
 	struct plant_abc off_inj; /* Injected sense offset, A. */
 	int32_t off_cal[3];       /* Calibrated offset, counts, removed from samples. */
 	atomic_t flags;
@@ -135,6 +140,11 @@ static void run_cycle(const struct device *dev, struct ps_sim_data *data)
 
 	if (data->cb != NULL) {
 		data->cb(dev, &s, data->user);
+	}
+	/* As on hardware: after the per-cycle callback, before the period ends. */
+	if (data->cycles >= data->def_due &&
+	    atomic_test_and_clear_bit(&data->flags, FLAG_DEF_PENDING) && data->def_cb != NULL) {
+		data->def_cb(dev, data->def_user);
 	}
 
 	if (atomic_test_bit(&data->flags, FLAG_ENABLED)) {
@@ -268,6 +278,34 @@ static int ps_sim_register_cb(const struct device *dev, power_stage_cb_t cb, voi
 	return 0;
 }
 
+static int ps_sim_register_deferred(const struct device *dev, power_stage_deferred_cb_t cb,
+				    void *user)
+{
+	struct ps_sim_data *data = dev->data;
+
+	if (atomic_test_bit(&data->flags, FLAG_ENABLED)) {
+		return -EBUSY;
+	}
+
+	k_spinlock_key_t key = k_spin_lock(&data->lock);
+
+	data->def_cb = cb;
+	data->def_user = user;
+	atomic_clear_bit(&data->flags, FLAG_DEF_PENDING);
+	k_spin_unlock(&data->lock, key);
+	return 0;
+}
+
+/* From the per-cycle callback, so with data->lock held. */
+static void ps_sim_pend_deferred(const struct device *dev)
+{
+	struct ps_sim_data *data = dev->data;
+
+	if (!atomic_test_and_set_bit(&data->flags, FLAG_DEF_PENDING)) {
+		data->def_due = data->cycles + data->def_delay;
+	}
+}
+
 static const struct power_stage_info *ps_sim_get_info(const struct device *dev)
 {
 	const struct ps_sim_config *cfg = dev->config;
@@ -324,6 +362,15 @@ void power_stage_sim_brk(const struct device *dev, bool active)
 	}
 }
 
+void power_stage_sim_deferred_delay(const struct device *dev, unsigned int periods)
+{
+	struct ps_sim_data *data = dev->data;
+	k_spinlock_key_t key = k_spin_lock(&data->lock);
+
+	data->def_delay = periods;
+	k_spin_unlock(&data->lock, key);
+}
+
 uint64_t power_stage_sim_cycles(const struct device *dev)
 {
 	struct ps_sim_data *data = dev->data;
@@ -362,6 +409,8 @@ static DEVICE_API(power_stage, ps_sim_api) = {
 	.set_duty = ps_sim_set_duty,
 	.register_cb = ps_sim_register_cb,
 	.get_info = ps_sim_get_info,
+	.register_deferred = ps_sim_register_deferred,
+	.pend_deferred = ps_sim_pend_deferred,
 };
 
 #define PS_SIM_DEFINE(n)                                                                           \
@@ -402,6 +451,7 @@ static DEVICE_API(power_stage, ps_sim_api) = {
 				.max_duty = POWER_STAGE_Q16_PERMILLE(                              \
 					DT_INST_PROP(n, max_duty_permille)),                       \
 				.duty_delay = DT_INST_PROP(n, duty_delay),                         \
+				.control_div = DT_INST_PROP(n, control_divider),                   \
 			},                                                                         \
 		.lsb = DT_INST_PROP(n, current_lsb_microamps) * 1e-6f,                             \
 		.vbus_lsb = DT_INST_PROP(n, vbus_lsb_microvolts) * 1e-6f,                          \

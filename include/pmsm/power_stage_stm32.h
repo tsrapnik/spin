@@ -36,6 +36,16 @@ struct power_stage_stm32_timing {
 	 * latched one period late. Must stay 0.
 	 */
 	uint32_t late;
+	uint32_t def_n;       /**< Deferred callbacks measured (split cycle). */
+	uint32_t def_mean_ns; /**< Mean deferred run time, preemptions included. */
+	uint32_t def_max_ns;  /**< Longest deferred run time, likewise. */
+	/** Latest deferred exit after its pend (latency and run). */
+	uint32_t def_end_max_ns;
+	/**
+	 * Pends while the deferred callback was still pending or running: the
+	 * slow path did not finish within its control-divider periods.
+	 */
+	uint32_t def_over;
 };
 
 /**

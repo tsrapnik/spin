@@ -22,6 +22,11 @@
  * direct zero-latency interrupt, which irq_lock() does not mask. Everything
  * shared with it is guarded by masking its NVIC line (cb_mask()) instead.
  *
+ * Deferred callback (split cycle, optional interrupts): a vector the
+ * application does not use, pended in software by
+ * power_stage_pend_deferred() (NVIC_SetPendingIRQ), at a priority below the
+ * ADC interrupt, so it runs as soon as that returns and is preempted by it.
+ *
  * Break (optional, break-input): the timer's BKIN clears MOE in hardware, so
  * the channel outputs drop to their idle level (low) without software. The
  * ADC interrupt polls the break flag once per period: on a new break it
@@ -52,9 +57,7 @@
 #include <pmsm/power_stage.h>
 #include <pmsm/power_stage_scale.h>
 #include <pmsm/power_stage_stm32.h>
-#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
 #include <cmsis_core.h>
-#endif
 
 /* The per-PWM-cycle functions run from SRAM with CONFIG_PMSM_RAM_TEXT. */
 #if defined(CONFIG_PMSM_RAM_TEXT)
@@ -113,6 +116,7 @@ struct ps_stm32_config {
 	struct gpio_dt_spec en[N_PHASES];
 	struct gpio_dt_spec stby;
 	uint32_t pwm_hz;
+	uint8_t control_div;
 	uint16_t max_duty; /* Q16 */
 	uint32_t dead_time_ns;
 
@@ -122,6 +126,8 @@ struct ps_stm32_config {
 	uint32_t adc_div;
 	void (*adc_irq_config)(void);
 	unsigned int adc_irq;
+	void (*def_irq_config)(void); /* NULL: no deferred vector. */
+	unsigned int def_irq;
 	uint8_t adc_ch[N_RANKS];
 	uint8_t adc_smp;       /* Index into adc_smp_ll. */
 	uint32_t adc_remap;    /* LL_SBS_REMAP_ADC_* bits (STM32C53x/C542). */
@@ -142,6 +148,8 @@ struct ps_stm32_data {
 	uint32_t arr; /* Auto-reload value, for duty -> compare. */
 	power_stage_cb_t cb;
 	void *user;
+	power_stage_deferred_cb_t def_cb;
+	void *def_user;
 	bool enabled;
 	bool brk_seen;         /* Break flag set at the previous poll (already reported). */
 	int32_t off[N_PHASES]; /* Current offsets, counts. */
@@ -163,6 +171,16 @@ struct ps_stm32_data {
 		uint32_t run_max;
 		uint32_t end_max; /* CPU cycles after the peak. */
 		uint32_t late;    /* Ended after the next peak. */
+		/*
+		 * Deferred callback: runs, CPU cycles, end after its pend, and
+		 * pends while still pending or running.
+		 */
+		uint32_t def_n;
+		uint64_t def_sum;
+		uint32_t def_max;
+		uint32_t def_pend; /* CYCCNT at the last pend. */
+		uint32_t def_end_max;
+		uint32_t def_over;
 	} tm;
 #endif
 };
@@ -394,6 +412,56 @@ HOT static void ps_stm32_adc_isr(const struct device *dev)
 #endif
 }
 
+/* Deferred callback, pended by ps_stm32_pend_deferred(). */
+HOT static __maybe_unused void ps_stm32_def_isr(const struct device *dev)
+{
+	struct ps_stm32_data *data = dev->data;
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+	uint32_t c0 = DWT->CYCCNT;
+	uint32_t lat = c0 - data->tm.def_pend;
+#endif
+
+	if (data->def_cb != NULL) {
+		data->def_cb(dev, data->def_user);
+	}
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+	/*
+	 * Includes the time the ADC interrupt preempted it: this is how long
+	 * the slow path took in wall-clock terms, which is what must fit.
+	 */
+	uint32_t run = DWT->CYCCNT - c0;
+	uint32_t end = lat + run;
+
+	if (data->tm.def_n == 0U || run > data->tm.def_max) {
+		data->tm.def_max = run;
+	}
+	if (data->tm.def_n == 0U || end > data->tm.def_end_max) {
+		data->tm.def_end_max = end;
+	}
+	data->tm.def_sum += run;
+	data->tm.def_n++;
+#endif
+}
+
+HOT static void ps_stm32_pend_deferred(const struct device *dev)
+{
+	const struct ps_stm32_config *cfg = dev->config;
+
+	if (cfg->def_irq_config == NULL) {
+		return;
+	}
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+	struct ps_stm32_data *data = dev->data;
+	IRQn_Type irq = (IRQn_Type)cfg->def_irq;
+
+	if (NVIC_GetPendingIRQ(irq) != 0U || NVIC_GetActive(irq) != 0U) {
+		data->tm.def_over++;
+	}
+	data->tm.def_pend = DWT->CYCCNT;
+#endif
+	NVIC_SetPendingIRQ((IRQn_Type)cfg->def_irq);
+}
+
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
 /* \p count periods of a \p hz clock in ns, rounded. */
 static uint32_t to_ns(uint64_t count, uint32_t hz)
@@ -414,12 +482,26 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 	cyccnt_on();
 
 	bool was = cb_mask(cfg);
+	/* The deferred interrupt writes its counters too (above thread level). */
+	bool def_was = cfg->def_irq_config != NULL && irq_is_enabled(cfg->def_irq) != 0;
+
+	if (def_was) {
+		irq_disable(cfg->def_irq);
+	}
+
 	__typeof__(data->tm) tm = data->tm;
 
 	if (reset) {
 		data->tm.n = 0U;
 		data->tm.run_sum = 0U;
 		data->tm.late = 0U;
+		data->tm.def_n = 0U;
+		data->tm.def_sum = 0U;
+		data->tm.def_max = 0U;
+		data->tm.def_over = 0U;
+	}
+	if (def_was) {
+		irq_enable(cfg->def_irq);
 	}
 	cb_unmask(cfg, was);
 
@@ -438,6 +520,13 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 		.run_max_ns = to_ns(tm.run_max, data->cpu_hz),
 		.end_max_ns = to_ns(tm.end_max, data->cpu_hz),
 		.late = tm.late,
+		.def_n = tm.def_n,
+		.def_mean_ns = (tm.def_n > 0U) ? to_ns((tm.def_sum + tm.def_n / 2U) / tm.def_n,
+						       data->cpu_hz)
+					       : 0U,
+		.def_max_ns = to_ns(tm.def_max, data->cpu_hz),
+		.def_end_max_ns = to_ns(tm.def_end_max, data->cpu_hz),
+		.def_over = tm.def_over,
 	};
 	return 0;
 #else
@@ -626,6 +715,30 @@ static int ps_stm32_register_cb(const struct device *dev, power_stage_cb_t cb, v
 	return 0;
 }
 
+static int ps_stm32_register_deferred(const struct device *dev, power_stage_deferred_cb_t cb,
+				      void *user)
+{
+	const struct ps_stm32_config *cfg = dev->config;
+	struct ps_stm32_data *data = dev->data;
+
+	if (cfg->def_irq_config == NULL) {
+		return -ENOTSUP;
+	}
+	if (data->enabled) {
+		return -EBUSY;
+	}
+
+	/* Not pended meanwhile: the ADC interrupt pends it, so mask that too. */
+	bool was = cb_mask(cfg);
+
+	irq_disable(cfg->def_irq);
+	data->def_cb = cb;
+	data->def_user = user;
+	irq_enable(cfg->def_irq);
+	cb_unmask(cfg, was);
+	return 0;
+}
+
 static const struct power_stage_info *ps_stm32_get_info(const struct device *dev)
 {
 	struct ps_stm32_data *data = dev->data;
@@ -734,6 +847,7 @@ static int init_timer(const struct device *dev, uint32_t tim_clk)
 		.vbus_lsb_uv = cfg->vbus_lsb_uv,
 		.max_duty = cfg->max_duty,
 		.duty_delay = 1U,
+		.control_div = cfg->control_div,
 	};
 
 	(void)reset_line_toggle_dt(&cfg->reset);
@@ -904,6 +1018,9 @@ static int init_adc(const struct device *dev)
 
 	LL_ADC_ClearFlag_JEOS(adc);
 	LL_ADC_EnableIT_JEOS(adc);
+	if (cfg->def_irq_config != NULL) {
+		cfg->def_irq_config();
+	}
 	cfg->adc_irq_config();
 	/* Arms the hardware trigger; conversions follow every PWM period. */
 	LL_ADC_INJ_StartConversion(adc);
@@ -951,6 +1068,8 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 	.set_duty = ps_stm32_set_duty,
 	.register_cb = ps_stm32_register_cb,
 	.get_info = ps_stm32_get_info,
+	.register_deferred = ps_stm32_register_deferred,
+	.pend_deferred = ps_stm32_pend_deferred,
 };
 
 #define TIMER(n)       DT_INST_PARENT(n)
@@ -1016,6 +1135,31 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 	}
 #endif
 
+/*
+ * Deferred vector (interrupts on the power-stage node). Without the
+ * zero-latency ADC interrupt its priority must be below the ADC's.
+ */
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_ZLI)
+#define DEF_PRIO_OK(n) 1
+#else
+#define DEF_PRIO_OK(n) (DT_INST_IRQ(n, priority) > DT_IRQ(ADC(n), priority))
+#endif
+
+#define DEF_ISR_DEFINE(n)                                                                          \
+	COND_CODE_1(DT_INST_IRQ_HAS_IDX(n, 0),                                                     \
+		    (BUILD_ASSERT(DEF_PRIO_OK(n),                                                  \
+				  "interrupts: priority must be below the ADC interrupt's");       \
+		     static void ps_stm32_def_irq_config_##n(void)                                 \
+		     {                                                                             \
+			     IRQ_CONNECT(DT_INST_IRQN(n), DT_INST_IRQ(n, priority),                \
+					 ps_stm32_def_isr, DEVICE_DT_INST_GET(n), 0);              \
+			     irq_enable(DT_INST_IRQN(n));                                          \
+		     }),                                                                           \
+		    ())
+
+#define DEF_IRQ_CONFIG(n) COND_CODE_1(DT_INST_IRQ_HAS_IDX(n, 0), (ps_stm32_def_irq_config_##n), (NULL))
+#define DEF_IRQ(n)        COND_CODE_1(DT_INST_IRQ_HAS_IDX(n, 0), (DT_INST_IRQN(n)), (0U))
+
 /* RCC ADCDACPRE field value for a divider of 2^k. */
 #define ADC_PRESC_FIELD(div) LOG2(div)
 
@@ -1037,6 +1181,8 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 		     "current sensing needs a shunt and a gain");                                    \
 	BUILD_ASSERT(I_LSB_UA(n) > 0 && VBUS_LSB_UV(n) > 0,                                          \
 		     "an ADC count is below 1 uA (current) or 1 uV (vbus-gain-permille)");           \
+	BUILD_ASSERT(DT_INST_PROP(n, control_divider) == 1 || DT_INST_IRQ_HAS_IDX(n, 0),             \
+		     "control-divider > 1 needs interrupts (the deferred callback's vector)");       \
                                                                                                      \
 	PINCTRL_DT_INST_DEFINE(n);                                                                   \
                                                                                                      \
@@ -1048,6 +1194,7 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 		    ()) \
                                                                                                      \
 	ADC_ISR_DEFINE(n)                                                                            \
+	DEF_ISR_DEFINE(n)                                                                            \
                                                                                                      \
 	static const struct ps_stm32_config ps_stm32_config_##n = {                                  \
 		.tim = (TIM_TypeDef *)DT_REG_ADDR(TIMER(n)),                                         \
@@ -1063,6 +1210,7 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 			},                                                                           \
 		.stby = GPIO_DT_SPEC_INST_GET_OR(n, standby_gpios, {0}),                             \
 		.pwm_hz = DT_INST_PROP(n, pwm_frequency_hz),                                         \
+		.control_div = DT_INST_PROP(n, control_divider),                                     \
 		.max_duty = POWER_STAGE_Q16_PERMILLE(DT_INST_PROP(n, max_duty_permille)),            \
 		.dead_time_ns = DT_INST_PROP(n, dead_time_ns),                                       \
 		.adc = (ADC_TypeDef *)DT_REG_ADDR(ADC(n)),                                           \
@@ -1076,6 +1224,8 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 		.adc_div = DT_INST_PROP(n, adc_clock_divider),                                       \
 		.adc_irq_config = ps_stm32_adc_irq_config_##n,                                       \
 		.adc_irq = DT_IRQN(ADC(n)),                                                          \
+		.def_irq_config = DEF_IRQ_CONFIG(n),                                                 \
+		.def_irq = DEF_IRQ(n),                                                               \
 		.adc_ch = DT_INST_PROP(n, adc_channels),                                             \
 		.adc_smp = SMP_INDEX(DT_INST_PROP(n, adc_sampling_cycles)),                          \
 		.adc_remap = ADC_REMAP(n),                                                           \

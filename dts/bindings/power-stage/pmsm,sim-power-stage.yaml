@@ -22,6 +22,8 @@ description: |
 
 compatible: "pmsm,sim-power-stage"
 
+include: pmsm-power-stage.yaml
+
 properties:
   pwm-frequency-hz:
     type: int

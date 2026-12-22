@@ -22,6 +22,13 @@ description: |
   Currents: i = (v_offset - v_adc) / (gain * shunt), positive into the
   motor (the shunt voltage rises when current flows out of the phase).
 
+  Split cycle (control-divider > 1): the deferred callback needs an
+  interrupt vector the application does not use, given in interrupts with
+  its priority, which must be below the ADC interrupt's (a larger number;
+  with CONFIG_PMSM_POWER_STAGE_STM32_ZLI any). The driver pends it in
+  software. On the C542, TIM1's capture/compare vector (39) is free: the
+  power stage owns the timer and enables no compare interrupt.
+
   The PWM runs from init on; power_stage_enable() and _disable() switch the
   half-bridge enables only.
 
@@ -58,7 +65,7 @@ description: |
 
 compatible: "pmsm,stm32-power-stage"
 
-include: pinctrl-device.yaml
+include: [base.yaml, pinctrl-device.yaml, pmsm-power-stage.yaml]
 
 properties:
   pinctrl-0:
@@ -70,6 +77,11 @@ properties:
 
   pinctrl-names:
     required: true
+
+  interrupts:
+    description: |
+      Vector and priority of the deferred callback (split cycle); required
+      when control-divider > 1. Example: <39 1> (TIM1_CC on the C542).
 
   pwm-frequency-hz:
     type: int

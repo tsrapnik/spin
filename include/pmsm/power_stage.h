@@ -18,6 +18,15 @@
  *      latches at every update). The callback must return well before the
  *      update event.
  *
+ * Split cycle (power_stage_info.control_div = N > 1): the per-cycle
+ * callback does the little that must happen every period (sample, fault
+ * checks, the next duty of a prepared set) and, every N periods, pends the
+ * deferred callback with power_stage_pend_deferred(). The deferred callback
+ * runs in interrupt context at one priority below the per-cycle one, as
+ * soon as that returns, and may take up to N periods: the per-cycle
+ * callback preempts it. The driver owns the interrupt vector and its
+ * priority.
+ *
  * The callback runs every PWM period whether the outputs are on or off,
  * so the controller sees every sample and can react to state changes.
  * power_stage_enable() and power_stage_disable() switch the bridge outputs
@@ -38,6 +47,7 @@
 #ifndef PMSM_POWER_STAGE_H_
 #define PMSM_POWER_STAGE_H_
 
+#include <errno.h>
 #include <stdint.h>
 #include <zephyr/device.h>
 #include <zephyr/sys/util.h>
@@ -84,7 +94,16 @@ struct power_stage_info {
 	 */
 	uint16_t max_duty;
 	uint8_t duty_delay; /**< PWM periods from set_duty() to the applied duty. */
+	/**
+	 * PWM periods per controller step (devicetree control-divider,
+	 * 1..#POWER_STAGE_CONTROL_DIV_MAX). 1: the controller runs in the
+	 * per-cycle callback; above: split cycle, see the file comment.
+	 */
+	uint8_t control_div;
 };
+
+/** \brief Largest power_stage_info.control_div. */
+#define POWER_STAGE_CONTROL_DIV_MAX 8U
 
 /**
  * \brief Per-cycle callback, called in interrupt context.
@@ -96,6 +115,15 @@ struct power_stage_info {
 typedef void (*power_stage_cb_t)(const struct device *dev, const struct power_stage_sample *s,
 				 void *user);
 
+/**
+ * \brief Deferred callback, called in interrupt context one priority below
+ *        the per-cycle callback, after power_stage_pend_deferred().
+ *
+ * \param dev The power stage.
+ * \param user As passed to power_stage_register_deferred().
+ */
+typedef void (*power_stage_deferred_cb_t)(const struct device *dev, void *user);
+
 /** \cond INTERNAL_HIDDEN */
 __subsystem struct power_stage_driver_api {
 	int (*calibrate_offsets)(const struct device *dev);
@@ -104,6 +132,9 @@ __subsystem struct power_stage_driver_api {
 	void (*set_duty)(const struct device *dev, uint16_t da, uint16_t db, uint16_t dc);
 	int (*register_cb)(const struct device *dev, power_stage_cb_t cb, void *user);
 	const struct power_stage_info *(*get_info)(const struct device *dev);
+	int (*register_deferred)(const struct device *dev, power_stage_deferred_cb_t cb,
+				 void *user);
+	void (*pend_deferred)(const struct device *dev);
 };
 /** \endcond */
 
@@ -168,6 +199,39 @@ static inline void power_stage_set_duty(const struct device *dev, uint16_t da, u
 static inline int power_stage_register_cb(const struct device *dev, power_stage_cb_t cb, void *user)
 {
 	return DEVICE_API_GET(power_stage, dev)->register_cb(dev, cb, user);
+}
+
+/**
+ * \brief Register the deferred callback, replacing any previous one.
+ *
+ * Call with the outputs off. NULL unregisters.
+ *
+ * \retval 0 Done.
+ * \retval -EBUSY The outputs are on.
+ * \retval -ENOTSUP The driver has no deferred interrupt (no vector in the
+ *         devicetree, or none at all).
+ */
+static inline int power_stage_register_deferred(const struct device *dev,
+						power_stage_deferred_cb_t cb, void *user)
+{
+	const struct power_stage_driver_api *api = DEVICE_API_GET(power_stage, dev);
+
+	if (api->register_deferred == NULL) {
+		return -ENOTSUP;
+	}
+	return api->register_deferred(dev, cb, user);
+}
+
+/**
+ * \brief Run the deferred callback once the per-cycle callback has returned.
+ *
+ * Called from the per-cycle callback. A request while the previous one has
+ * not started yet is merged with it. Does nothing without a registered
+ * deferred callback.
+ */
+static inline void power_stage_pend_deferred(const struct device *dev)
+{
+	DEVICE_API_GET(power_stage, dev)->pend_deferred(dev);
 }
 
 /** \brief Fixed properties of \p dev; valid for the device's lifetime. */
