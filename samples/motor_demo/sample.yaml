@@ -51,3 +51,26 @@ tests:
     extra_configs:
       - CONFIG_PMSM_FOC_FIXED=y
       - CONFIG_FPU=n
+  pmsm.sample.motor_demo.split.nucleo:
+    # Split cycle, 40 kHz PWM / 20 kHz controller (boards/nucleo_c542rc_split.overlay).
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=../motor_basic/boards/nucleo_c542rc_split.overlay
+    extra_configs:
+      - CONFIG_PMSM_FOC_SPLIT=y
+  pmsm.sample.motor_demo.fixed.split.nucleo:
+    build_only: true
+    platform_allow:
+      - nucleo_c542rc
+    integration_platforms:
+      - nucleo_c542rc
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=../motor_basic/boards/nucleo_c542rc_split.overlay
+    extra_configs:
+      - CONFIG_PMSM_FOC_SPLIT=y
+      - CONFIG_PMSM_FOC_FIXED=y
+      - CONFIG_FPU=n

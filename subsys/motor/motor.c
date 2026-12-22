@@ -1,9 +1,10 @@
 /*
  * SPDX-License-Identifier: MIT
  *
- * Motor device, kernel glue: the power stage's per-cycle callback, the
- * motor thread, cmd/status exchanged via double buffers, excitation and
- * trace switching. The numbers (devicetree values, controller, the motor.h
+ * Motor device, kernel glue: the power stage's per-cycle callback (and,
+ * with a split cycle, its deferred callback), the motor thread, cmd/status
+ * (and window/pair) exchanged via double buffers, excitation and trace
+ * switching. The numbers (devicetree values, controller, the motor.h
  * functions with numeric arguments) are in the numeric part of the FOC core
  * built (motor_float.c), behind motor_num.h. See include/pmsm/motor.h.
  */
@@ -54,6 +55,28 @@ struct status_buf {
 	atomic_t n;
 };
 
+/*
+ * Split cycle (power stage control_div > 1): the per-cycle callback (fast
+ * path) and the deferred callback (slow path) exchange the window and the
+ * duty pair the same way.
+ *
+ * win: written by the fast path at each window's end, read by the slow
+ * path, which the fast path preempts: read like status (retry).
+ *
+ * pair: written by the slow path, read by the fast path, which the slow
+ * path cannot preempt: read like cmd. The status is written by the slow
+ * path then, and cmd read there too (the thread cannot preempt it either).
+ */
+struct win_buf {
+	struct foc_win b[2];
+	atomic_t n;
+};
+
+struct pair_buf {
+	struct foc_pair b[2];
+	atomic_t n;
+};
+
 struct motor_config {
 	const struct device *ps;
 	struct motor_num *num;
@@ -66,6 +89,11 @@ struct motor_data {
 	/* Interrupt side. */
 	struct motor_num *num;
 	bool pwm_on;
+#if MOTOR_SPLIT
+	bool split; /* control_div > 1. */
+	struct win_buf win;
+	struct pair_buf pair;
+#endif
 
 	struct cmd_buf cmd;
 	struct status_buf status;
@@ -139,6 +167,23 @@ static void status_read(struct status_buf *x, struct foc_status *st)
 	} while ((unsigned long)n2 - (unsigned long)n1 >= 2U);
 }
 
+/* One trace sample per tr_div controller steps (interrupt). */
+MOTOR_HOT static void trace_step(struct motor_data *d, const struct foc_status *st)
+{
+#if defined(CONFIG_PMSM_MOTOR_TRACE)
+	atomic_val_t left = hot_get(&d->tr_left);
+
+	if (left > 0 && ++d->tr_cnt >= d->tr_div) {
+		d->tr_cnt = 0U;
+		motor_num_trace(st, &d->tr[CONFIG_PMSM_MOTOR_TRACE_SAMPLES - left]);
+		atomic_dec(&d->tr_left);
+	}
+#else
+	ARG_UNUSED(d);
+	ARG_UNUSED(st);
+#endif
+}
+
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 /*
  * Per PWM cycle while the controller is off: the excitation current loop.
@@ -173,41 +218,25 @@ MOTOR_HOT static bool excite_step(const struct device *ps, struct motor_data *d,
 }
 #endif
 
-/* Per PWM cycle, in interrupt context: no kernel calls. */
-MOTOR_HOT static void on_sample(const struct device *ps, const struct power_stage_sample *s,
-				void *user)
+/* The outputs: on with \p duty, or off (excitation, if one runs, instead). */
+MOTOR_HOT static void outputs(const struct device *ps, struct motor_data *d,
+			      const struct power_stage_sample *s, bool on,
+			      const struct motor_duty *duty)
 {
-	struct motor_data *d = user;
-	struct status_buf *sb = &d->status;
-	atomic_val_t n = hot_get(&sb->n);
-	struct foc_status *st = &sb->b[(n + 1) & 1];
-	const struct foc_cmd *cmd = &d->cmd.b[hot_get(&d->cmd.n) & 1];
-	struct motor_duty duty;
-	bool on = motor_num_cycle(d->num, s, cmd, st, &duty);
-
-	atomic_inc(&sb->n);
-#if defined(CONFIG_PMSM_MOTOR_TRACE)
-	atomic_val_t left = hot_get(&d->tr_left);
-
-	if (left > 0 && ++d->tr_cnt >= d->tr_div) {
-		d->tr_cnt = 0U;
-		motor_num_trace(st, &d->tr[CONFIG_PMSM_MOTOR_TRACE_SAMPLES - left]);
-		atomic_dec(&d->tr_left);
-	}
-#endif
-
 	if (!on) {
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 		if (excite_step(ps, d, s)) {
 			return;
 		}
+#else
+		ARG_UNUSED(s);
 #endif
 		/* Every cycle: also resets the duty after a hardware break. */
 		power_stage_disable(ps);
 		d->pwm_on = false;
 		return;
 	}
-	power_stage_set_duty(ps, duty.a, duty.b, duty.c);
+	power_stage_set_duty(ps, duty->a, duty->b, duty->c);
 	if (!d->pwm_on) {
 		d->pwm_on = power_stage_enable(ps) == 0;
 		if (!d->pwm_on) {
@@ -216,6 +245,98 @@ MOTOR_HOT static void on_sample(const struct device *ps, const struct power_stag
 		}
 	}
 }
+
+#if MOTOR_SPLIT
+/*
+ * The used part of window \p src. Not a struct assignment: that is a byte-wise
+ * memcpy() of the whole window (sized for FOC_DIV_MAX), from flash; measured
+ * 6 us per PWM period at divider 2 on the C542 (docs/LOG.md, v7).
+ */
+MOTOR_HOT static void win_copy(struct foc_win *dst, const struct foc_win *src)
+{
+	unsigned int n = MIN(src->n, FOC_DIV_MAX);
+
+	for (unsigned int k = 0U; k <= n; k++) {
+		dst->i[k] = src->i[k];
+		dst->tag[k] = src->tag[k];
+	}
+	dst->vbus = src->vbus;
+	dst->seq = src->seq;
+	dst->n = src->n;
+	dst->faults = src->faults;
+}
+
+/* Split cycle: the fast path; every control_div periods, publish the window, pend the slow path. */
+MOTOR_HOT static void on_sample_fast(const struct device *ps, const struct power_stage_sample *s,
+				     struct motor_data *d)
+{
+	const struct foc_pair *p = &d->pair.b[hot_get(&d->pair.n) & 1];
+	struct foc_fast_out o = motor_num_fast(d->num, s, p);
+
+	if (o.done != 0U) {
+		atomic_val_t n = hot_get(&d->win.n);
+
+		win_copy(&d->win.b[(n + 1) & 1], motor_num_window(d->num));
+		atomic_inc(&d->win.n);
+		power_stage_pend_deferred(ps);
+	}
+	outputs(ps, d, s, o.on != 0U,
+		&(struct motor_duty){.a = o.duty.a, .b = o.duty.b, .c = o.duty.c});
+}
+#endif
+
+/* Per PWM cycle, in interrupt context: no kernel calls. */
+MOTOR_HOT static void on_sample(const struct device *ps, const struct power_stage_sample *s,
+				void *user)
+{
+	struct motor_data *d = user;
+
+#if MOTOR_SPLIT
+	if (d->split) {
+		on_sample_fast(ps, s, d);
+		return;
+	}
+#endif
+
+	struct status_buf *sb = &d->status;
+	atomic_val_t n = hot_get(&sb->n);
+	struct foc_status *st = &sb->b[(n + 1) & 1];
+	const struct foc_cmd *cmd = &d->cmd.b[hot_get(&d->cmd.n) & 1];
+	struct motor_duty duty;
+	bool on = motor_num_cycle(d->num, s, cmd, st, &duty);
+
+	atomic_inc(&sb->n);
+	trace_step(d, st);
+	outputs(ps, d, s, on, &duty);
+}
+
+#if MOTOR_SPLIT
+/* Split cycle: the slow path, in the deferred callback (no kernel calls). */
+MOTOR_HOT static void on_deferred(const struct device *ps, void *user)
+{
+	struct motor_data *d = user;
+	struct foc_win w;
+	atomic_val_t n1, n2;
+
+	ARG_UNUSED(ps);
+	do {
+		n1 = hot_get(&d->win.n);
+		win_copy(&w, &d->win.b[n1 & 1]);
+		n2 = hot_get(&d->win.n);
+	} while ((unsigned long)n2 - (unsigned long)n1 >= 2U);
+
+	struct status_buf *sb = &d->status;
+	atomic_val_t ns = hot_get(&sb->n);
+	struct foc_status *st = &sb->b[(ns + 1) & 1];
+	const struct foc_cmd *cmd = &d->cmd.b[hot_get(&d->cmd.n) & 1];
+	atomic_val_t np = hot_get(&d->pair.n);
+
+	motor_num_slow(d->num, cmd, &w, st, &d->pair.b[(np + 1) & 1]);
+	atomic_inc(&d->pair.n);
+	atomic_inc(&sb->n);
+	trace_step(d, st);
+}
+#endif
 
 static void motor_thread(void *p1, void *p2, void *p3)
 {
@@ -253,13 +374,14 @@ static void motor_thread(void *p1, void *p2, void *p3)
 #endif
 
 		if (faults != 0U) {
-			LOG_ERR("%s: fault 0x%x%s%s%s%s%s%s", dev->name, faults,
+			LOG_ERR("%s: fault 0x%x%s%s%s%s%s%s%s", dev->name, faults,
 				(faults & FOC_FAULT_OC) ? " over-current" : "",
 				(faults & FOC_FAULT_OV) ? " over-voltage" : "",
 				(faults & FOC_FAULT_UV) ? " under-voltage" : "",
 				(faults & FOC_FAULT_EXT) ? " break" : "",
 				(faults & FOC_FAULT_CFG) ? " config" : "",
-				(faults & FOC_FAULT_HFI) ? " polarity" : "");
+				(faults & FOC_FAULT_HFI) ? " polarity" : "",
+				(faults & FOC_FAULT_LATE) ? " late" : "");
 		}
 	}
 }
@@ -467,8 +589,18 @@ static int motor_init(const struct device *dev)
 	k_mutex_init(&d->lock);
 
 	power_stage_disable(cfg->ps);
-	int ret = power_stage_register_cb(cfg->ps, on_sample, d);
 
+	int ret = 0;
+
+#if MOTOR_SPLIT
+	d->split = power_stage_get_info(cfg->ps)->control_div > 1U;
+	if (d->split) {
+		ret = power_stage_register_deferred(cfg->ps, on_deferred, d);
+	}
+#endif
+	if (ret == 0) {
+		ret = power_stage_register_cb(cfg->ps, on_sample, d);
+	}
 	if (ret != 0) {
 		LOG_ERR("%s: cannot register with %s (%d)", dev->name, cfg->ps->name, ret);
 		return ret;
@@ -487,6 +619,9 @@ static int motor_init(const struct device *dev)
 }
 
 #define MOTOR_DEFINE(n)                                                                            \
+	BUILD_ASSERT(DT_PROP(DT_INST_PHANDLE(n, power_stage), control_divider) == 1 ||             \
+			     IS_ENABLED(CONFIG_PMSM_FOC_SPLIT),                                    \
+		     "control-divider > 1 on the power stage needs CONFIG_PMSM_FOC_SPLIT=y");      \
 	extern struct motor_num MOTOR_NUM_INST(n);                                                 \
 	extern const struct motor_num_cfg MOTOR_NUM_CFG(n);                                        \
 	K_KERNEL_STACK_DEFINE(motor_stack_##n, CONFIG_PMSM_MOTOR_THREAD_STACK_SIZE);               \

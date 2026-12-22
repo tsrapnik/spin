@@ -20,6 +20,9 @@
  */
 #define MOTOR_HFI DT_ENUM_IDX(DT_NODELABEL(motor0), zero_speed)
 
+/* PWM periods per controller step (scenarios *.split: split.overlay). */
+#define MOTOR_DIV DT_PROP(DT_NODELABEL(ps), control_divider)
+
 extern const struct device *const motor;
 extern const struct device *const ps;
 

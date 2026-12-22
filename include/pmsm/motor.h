@@ -406,7 +406,10 @@ struct motor_trace_sample {
 
 /**
  * \brief Record CONFIG_PMSM_MOTOR_TRACE_SAMPLES samples, one every \p div
- *        PWM cycles, from the next cycle on.
+ *        controller steps, from the next step on.
+ *
+ * A controller step is one PWM cycle, or control-divider cycles with a
+ * split cycle (power-stage property control-divider > 1).
  *
  * \retval 0 Armed.
  * \retval -EINVAL \p div is 0.

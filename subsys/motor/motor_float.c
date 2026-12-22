@@ -40,7 +40,10 @@ struct motor_num {
 	const struct motor_num_cfg *cfg;
 
 	/* Interrupt side. */
-	struct foc_cycle cycle;
+	struct foc_cycle cycle; /* With a split cycle, used by the slow path. */
+#if MOTOR_SPLIT
+	struct foc_fast fast; /* Split cycle: the fast path's state. */
+#endif
 	float i_lsb, v_lsb; /* Power-stage counts, A and V; set at init. */
 
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
@@ -73,8 +76,8 @@ struct motor_num {
 };
 
 /* Phase currents of \p s in A. */
-static inline struct foc_abc sample_current(const struct motor_num *m,
-					    const struct power_stage_sample *s)
+static ALWAYS_INLINE struct foc_abc sample_current(const struct motor_num *m,
+						   const struct power_stage_sample *s)
 {
 	return (struct foc_abc){
 		.a = (float)s->ia * m->i_lsb,
@@ -110,8 +113,37 @@ MOTOR_HOT bool motor_num_cycle(struct motor_num *m, const struct power_stage_sam
 	return true;
 }
 
+#if MOTOR_SPLIT
+MOTOR_HOT struct foc_fast_out
+motor_num_fast(struct motor_num *m, const struct power_stage_sample *s, const struct foc_pair *p)
+{
+	if ((s->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
+		foc_fast_trip(&m->fast, FOC_FAULT_EXT);
+	}
+	return foc_cycle_fast(&m->fast, p, sample_current(m, s), (float)s->vbus * m->v_lsb);
+}
+
+MOTOR_HOT const struct foc_win *motor_num_window(const struct motor_num *m)
+{
+	return &m->fast.win;
+}
+
+MOTOR_HOT void motor_num_slow(struct motor_num *m, const struct foc_cmd *cmd,
+			      const struct foc_win *w, struct foc_status *st, struct foc_pair *p)
+{
+	foc_cycle_slow(&m->cycle, cmd, w, st, p);
+}
+
+#endif
+
 MOTOR_HOT void motor_num_trip(struct motor_num *m)
 {
+#if MOTOR_SPLIT
+	if (m->cycle.div > 1U) {
+		foc_fast_trip(&m->fast, FOC_FAULT_EXT);
+		return;
+	}
+#endif
 	foc_cycle_trip(&m->cycle, FOC_FAULT_EXT);
 }
 
@@ -529,19 +561,32 @@ float motor_cycle_period(const struct device *dev)
 static __noinline void init_cycle(struct motor_num *m, const struct power_stage_info *info)
 {
 	struct foc_cycle_cfg cc = m->cfg->cycle;
+	float ts_pwm = (float)info->ts_ns * 1e-9f;
+	unsigned int div = CLAMP(info->control_div, 1U, FOC_DIV_MAX);
 
-	cc.ts = (float)info->ts_ns * 1e-9f;
+	/*
+	 * Controller period N T_PWM. Split cycle: a pair computed from window
+	 * k is written from the end of window k + 1 on and acts delay periods
+	 * later, centred N / 2 periods after that: (1.5 N + delay) T_PWM.
+	 */
+	cc.ts = (float)div * ts_pwm;
+	cc.div = div;
 	cc.max_duty = foc_duty_from_q16(info->max_duty);
-	cc.t_adv = FOC_ADVANCE_PERIODS * cc.ts;
 	cc.delay = info->duty_delay;
+	cc.t_adv = (div > 1U) ? (1.5f * (float)div + (float)cc.delay) * ts_pwm
+			      : FOC_ADVANCE_PERIODS * cc.ts;
 
 	m->i_lsb = (float)info->current_lsb_ua * 1e-6f;
 	m->v_lsb = (float)info->vbus_lsb_uv * 1e-6f;
 	foc_cycle_init(&m->cycle, &cc);
 	foc_speed_init(&m->speed, &cc);
+#if MOTOR_SPLIT
+	foc_fast_init(&m->fast, &m->cycle);
+#endif
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
-	foc_current_init(&m->ex_cur, foc_gains_current(cc.rs, cc.ls, m->cfg->ex_bw_hz), cc.ts,
-			 cc.max_duty, cc.t_adv);
+	/* Every PWM period, in the per-cycle callback, also with a split cycle. */
+	foc_current_init(&m->ex_cur, foc_gains_current(cc.rs, cc.ls, m->cfg->ex_bw_hz), ts_pwm,
+			 cc.max_duty, FOC_ADVANCE_PERIODS * ts_pwm);
 	m->ex_i_trip = cc.i_trip;
 	m->ex_vbus_min = cc.vbus_min;
 	m->ex_vbus_max = cc.vbus_max;

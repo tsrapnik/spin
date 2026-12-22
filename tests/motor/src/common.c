@@ -39,5 +39,6 @@ void motor_test_before(void *f)
 	k_msleep(2); /* Controller in STOP too. */
 	sim_brk(false);
 	sim_offset(0.0, 0.0, 0.0);
+	sim_deferred_delay(0U);
 	plant_reset();
 }

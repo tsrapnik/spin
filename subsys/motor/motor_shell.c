@@ -91,13 +91,14 @@ const char *motor_shell_state_name(enum foc_state s)
 
 void motor_shell_print_faults(const struct shell *sh, unsigned int faults)
 {
-	shell_print(sh, "  faults  0x%x%s%s%s%s%s%s", faults,
+	shell_print(sh, "  faults  0x%x%s%s%s%s%s%s%s", faults,
 		    (faults & FOC_FAULT_OC) ? " over-current" : "",
 		    (faults & FOC_FAULT_OV) ? " over-voltage" : "",
 		    (faults & FOC_FAULT_UV) ? " under-voltage" : "",
 		    (faults & FOC_FAULT_EXT) ? " break" : "",
 		    (faults & FOC_FAULT_CFG) ? " config" : "",
-		    (faults & FOC_FAULT_HFI) ? " polarity" : "");
+		    (faults & FOC_FAULT_HFI) ? " polarity" : "",
+		    (faults & FOC_FAULT_LATE) ? " late" : "");
 }
 
 void motor_shell_start_error(const struct shell *sh, const struct device *dev, int ret)

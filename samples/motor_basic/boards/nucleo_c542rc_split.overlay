@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * Split cycle on the nucleo (docs/PLAN.md, v7): PWM at 40 kHz, the
+ * controller at 20 kHz in the deferred interrupt, HF injection at 20 kHz.
+ * Add it to the nucleo overlay with -DEXTRA_DTC_OVERLAY_FILE=<this file>
+ * and CONFIG_PMSM_FOC_SPLIT=y (motor_basic and motor_demo; with the fixed
+ * core instead of nucleo_c542rc_fixed.overlay). The split code in SRAM
+ * (CONFIG_PMSM_RAM_TEXT) needs about 4 KiB more: also
+ * CONFIG_PMSM_MOTOR_TRACE_SAMPLES=768. Measured stopped only (docs/LOG.md, S4.1).
+ */
+
+&ps {
+	pwm-frequency-hz = <40000>;
+	control-divider = <2>;
+	/*
+	 * The deferred callback on TIM1's capture/compare vector (the power
+	 * stage owns TIM1 and enables no compare interrupt), at the highest
+	 * kernel priority: below the zero-latency ADC interrupt
+	 * (CONFIG_PMSM_POWER_STAGE_STM32_ZLI), not preempted by the others.
+	 */
+	interrupts = <39 0>;
+	/* The 2.5 us low-side sampling window of 950 per mille at 20 kHz. */
+	max-duty-permille = <900>;
+};

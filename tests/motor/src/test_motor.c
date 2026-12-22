@@ -101,6 +101,37 @@ ZTEST(motor, test_break_fault)
 	zassert_within(plant_get().wm, 50.0, 2.5);
 }
 
+/* Split cycle: a slow path that stops answering in time switches the outputs off. */
+ZTEST(motor, test_late_fault)
+{
+	if (MOTOR_DIV == 1) {
+		ztest_test_skip();
+	}
+	zassert_ok(motor_start(motor, mv(50.0)));
+	k_msleep(600);
+	zassert_equal(status().state, FOC_STATE_RUN);
+
+	/* Late by 4 windows: the fast path gives up after FOC_LATE_MAX of them. */
+	sim_deferred_delay(4U * MOTOR_DIV * FOC_LATE_MAX);
+	zassert_true(wait_state(FOC_STATE_FAULT, 5));
+	zassert_equal(status().faults, FOC_FAULT_LATE);
+
+	struct sim_rotor p = plant_get();
+
+	zassert_true(fabs(p.id) + fabs(p.iq) < 1e-9, "i %g %g", p.id, p.iq);
+
+	sim_deferred_delay(0U);
+	zassert_ok(motor_stop(motor));
+	zassert_true(wait_state(FOC_STATE_STOP, 2));
+	zassert_equal(status().faults, 0U);
+	k_msleep(2);
+	plant_reset();
+	zassert_ok(motor_start(motor, mv(50.0)));
+	k_msleep(800);
+	zassert_equal(status().state, FOC_STATE_RUN);
+	zassert_within(plant_get().wm, 50.0, 2.5);
+}
+
 /* Break input held active at start: enable fails, the controller faults at once. */
 ZTEST(motor, test_break_held)
 {

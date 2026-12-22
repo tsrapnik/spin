@@ -48,4 +48,7 @@ void sim_brk(bool active);
 /** \brief Current-sense offsets of the sim power stage, A. */
 void sim_offset(double a, double b, double c);
 
+/** \brief Run the slow path (split cycle) \p periods PWM periods late; 0: in time. */
+void sim_deferred_delay(unsigned int periods);
+
 #endif /* TESTS_MOTOR_SIM_PLANT_H_ */

@@ -22,6 +22,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/device.h>
+#include <zephyr/sys/util.h>
 #include <pmsm/motor.h>
 #include <pmsm/power_stage.h>
 #if defined(CONFIG_PMSM_FOC_FIXED)
@@ -36,6 +37,9 @@
 #else
 #define MOTOR_HOT
 #endif
+
+/** \brief 1 with the split cycle built (CONFIG_PMSM_FOC_SPLIT). */
+#define MOTOR_SPLIT IS_ENABLED(CONFIG_PMSM_FOC_SPLIT)
 
 /** \brief Per-device numeric state and devicetree values; defined by the numeric part. */
 struct motor_num;
@@ -125,6 +129,29 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0);
  */
 bool motor_num_cycle(struct motor_num *num, const struct power_stage_sample *s,
 		     const struct foc_cmd *cmd, struct foc_status *st, struct motor_duty *duty);
+
+/**
+ * \brief Split cycle (power_stage_info.control_div > 1), per PWM cycle in
+ *        the per-cycle callback: sample conversion, break, foc_cycle_fast().
+ *
+ * \param p The newest pair the slow path published.
+ * \return The output; done set at a window's end, then
+ *         motor_num_window() holds the window for the slow path.
+ */
+struct foc_fast_out motor_num_fast(struct motor_num *num, const struct power_stage_sample *s,
+				   const struct foc_pair *p);
+
+/** \brief The window of the fast path (valid at its end, until the next sample). */
+const struct foc_win *motor_num_window(const struct motor_num *num);
+
+/**
+ * \brief Split cycle, in the deferred callback: foc_cycle_slow().
+ *
+ * \param st Written with this step's status.
+ * \param p Written with the next pair.
+ */
+void motor_num_slow(struct motor_num *num, const struct foc_cmd *cmd, const struct foc_win *w,
+		    struct foc_status *st, struct foc_pair *p);
 
 /** \brief The outputs could not be switched on: fault the controller (interrupt). */
 void motor_num_trip(struct motor_num *num);

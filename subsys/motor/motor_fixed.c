@@ -73,7 +73,10 @@ struct motor_num {
 	const struct motor_num_cfg *cfg;
 
 	/* Interrupt side. */
-	struct foc_cycle cycle;
+	struct foc_cycle cycle; /* With a split cycle, used by the slow path. */
+#if MOTOR_SPLIT
+	struct foc_fast fast; /* Split cycle: the fast path's state. */
+#endif
 	int32_t i_lsb, v_lsb; /* Power-stage counts per unit, Q3.28; set at init. */
 
 	/* Per unit to milli-SI (status, trace): mrad/s mechanical. */
@@ -220,7 +223,7 @@ static int32_t ang_m(foc_ang a)
 /* ---- Interrupt side ---- */
 
 /* Phase currents of \p s per unit (a shift when the stage has the largest full scale). */
-/* In SRAM like its callers: GCC at -Os emits it out of line (two callers). */
+/* In SRAM like its callers: GCC at -Os emits it out of line (three callers when split). */
 MOTOR_HOT static struct foc_abc sample_current(const struct motor_num *m,
 					       const struct power_stage_sample *s)
 {
@@ -231,7 +234,8 @@ MOTOR_HOT static struct foc_abc sample_current(const struct motor_num *m,
 	};
 }
 
-static inline foc_q sample_vbus(const struct motor_num *m, const struct power_stage_sample *s)
+static ALWAYS_INLINE foc_q sample_vbus(const struct motor_num *m,
+				       const struct power_stage_sample *s)
 {
 	return foc_q_sat((int64_t)s->vbus * m->v_lsb);
 }
@@ -260,8 +264,37 @@ MOTOR_HOT bool motor_num_cycle(struct motor_num *m, const struct power_stage_sam
 	return true;
 }
 
+#if MOTOR_SPLIT
+MOTOR_HOT struct foc_fast_out
+motor_num_fast(struct motor_num *m, const struct power_stage_sample *s, const struct foc_pair *p)
+{
+	if ((s->flags & POWER_STAGE_FLAG_BREAK) != 0U) {
+		foc_fast_trip(&m->fast, FOC_FAULT_EXT);
+	}
+	return foc_cycle_fast(&m->fast, p, sample_current(m, s), sample_vbus(m, s));
+}
+
+MOTOR_HOT const struct foc_win *motor_num_window(const struct motor_num *m)
+{
+	return &m->fast.win;
+}
+
+MOTOR_HOT void motor_num_slow(struct motor_num *m, const struct foc_cmd *cmd,
+			      const struct foc_win *w, struct foc_status *st, struct foc_pair *p)
+{
+	foc_cycle_slow(&m->cycle, cmd, w, st, p);
+}
+
+#endif
+
 MOTOR_HOT void motor_num_trip(struct motor_num *m)
 {
+#if MOTOR_SPLIT
+	if (m->cycle.div > 1U) {
+		foc_fast_trip(&m->fast, FOC_FAULT_EXT);
+		return;
+	}
+#endif
 	foc_cycle_trip(&m->cycle, FOC_FAULT_EXT);
 }
 
@@ -678,24 +711,38 @@ static __noinline void init_cycle(struct motor_num *m, const struct power_stage_
 {
 	struct foc_cycle_cfg cc = m->cfg->cycle;
 	uint32_t ts_ns = (info->ts_ns > 0U) ? info->ts_ns : 1U;
+	uint32_t div = CLAMP(info->control_div, 1U, FOC_DIV_MAX);
+	/* Controller period N T_PWM, ns. */
+	uint32_t tc_ns = div * ts_ns;
 
-	/* PWM period per unit: ts_ns 1e-9 speed base mrad/s 1e-3. */
-	cc.ts = foc_q_gmul(gain4(ts_ns, (uint64_t)BASE_W, 1000000000000ULL, 1U), FOC_Q_ONE);
+	/* Periods per unit: ns 1e-9 speed base mrad/s 1e-3. */
+	cc.ts = foc_q_gmul(gain4(tc_ns, (uint64_t)BASE_W, 1000000000000ULL, 1U), FOC_Q_ONE);
+	cc.div = div;
 	cc.max_duty = info->max_duty;
-	cc.t_adv = foc_q_mul(FOC_ADVANCE_PERIODS_Q, cc.ts);
 	cc.delay = info->duty_delay;
+	/* Split cycle: (1.5 N + delay) T_PWM, as motor_float.c. */
+	cc.t_adv = (div > 1U) ? foc_q_gmul(gain4(ts_ns * (3U * div + 2U * cc.delay),
+						 (uint64_t)BASE_W, 2000000000000ULL, 1U),
+					   FOC_Q_ONE)
+			      : foc_q_mul(FOC_ADVANCE_PERIODS_Q, cc.ts);
 	/* Longest speed-average window: 6.4 ms (FOC_OMEGA_AVG_T_MAX of the float core). */
-	cc.omega_avg_n_max = CLAMP((6400000U + ts_ns / 2U) / ts_ns, 1U, FOC_OMEGA_AVG_MAX);
+	cc.omega_avg_n_max = CLAMP((6400000U + tc_ns / 2U) / tc_ns, 1U, FOC_OMEGA_AVG_MAX);
 	cc.hfi_fade_cycles =
-		(uint32_t)(((uint64_t)m->cfg->hfi_fade_ms * 1000000U + ts_ns / 2U) / ts_ns);
+		(uint32_t)(((uint64_t)m->cfg->hfi_fade_ms * 1000000U + tc_ns / 2U) / tc_ns);
 
 	m->i_lsb = q_of(info->current_lsb_ua, BASE_I);
 	m->v_lsb = q_of(info->vbus_lsb_uv, BASE_V * 1000);
 	foc_cycle_init(&m->cycle, &cc);
 	foc_speed_init(&m->speed, &cc);
+#if MOTOR_SPLIT
+	foc_fast_init(&m->fast, &m->cycle);
+#endif
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
-	foc_current_init(&m->ex_cur, foc_gains_current(cc.rs, cc.ls, m->cfg->ex_bw, cc.ts),
-			 cc.max_duty, cc.t_adv);
+	/* Every PWM period, in the per-cycle callback, also with a split cycle. */
+	foc_q ts_pwm = foc_q_gmul(gain4(ts_ns, (uint64_t)BASE_W, 1000000000000ULL, 1U), FOC_Q_ONE);
+
+	foc_current_init(&m->ex_cur, foc_gains_current(cc.rs, cc.ls, m->cfg->ex_bw, ts_pwm),
+			 cc.max_duty, foc_q_mul(FOC_ADVANCE_PERIODS_Q, ts_pwm));
 	m->ex_ma_q = foc_q_gain_ratio(1000 * Q_ONE, BASE_I);
 	m->ex_i_trip = cc.i_trip;
 	m->ex_vbus_min = cc.vbus_min;

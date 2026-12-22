@@ -71,7 +71,20 @@ ZTEST(motor_hfi, test_start_hold)
 	zassert_equal(st.state, FOC_STATE_RUN);
 	zassert_equal(si(st.hfi_level), 1.0);
 	zassert_equal(si(st.hfi_weight), 1.0);
-	zassert_within(plant_get().wm, 0.0, 0.2, "wm %f", plant_get().wm);
+	/*
+	 * Held: the HF noise jitters the speed by a few 0.1 rad/s with zero
+	 * mean (rms 0.15 in the sim; split cycle 0.21, sqrt(3) the HF noise).
+	 */
+	double sq = 0.0;
+
+	for (int t = 0; t < 20; t++) {
+		double w = plant_get().wm;
+
+		sq += w * w;
+		k_msleep(10);
+	}
+	zassert_true(sqrt(sq / 20.0) < ((MOTOR_DIV > 1) ? 0.3 : 0.2), "wm rms %d mrad/s",
+		     (int)(sqrt(sq / 20.0) * 1000.0));
 	zassert_true(fabs(wrap(plant_get().theta_e - 0.3)) < 5.0 * PI_D / 180.0 * FIT1036_PP,
 		     "rotor moved to %f", plant_get().theta_e);
 }
@@ -116,7 +129,26 @@ ZTEST(motor_hfi, test_reversal_and_blend)
 		zassert_within(plant_get().wm, (double)steps[k].w,
 			       0.05 * fabs((double)steps[k].w) + 0.5, "step %zu: wm %f", k,
 			       plant_get().wm);
-		zassert_within(si(st.speed), plant_get().wm, 1.0, "step %zu", k);
+		/*
+		 * Reported speed against the rotor: over 0.2 s, not one snapshot. In
+		 * the HF region the speed jitters with the HF noise: rms 0.42..0.49
+		 * rad/s unsplit, 0.56..0.65 split (sqrt(3) the HF noise), mean
+		 * within 0.08 in both.
+		 */
+		double e_sum = 0.0, e_sq = 0.0;
+
+		for (int t = 0; t < 20; t++) {
+			double e = si(status().speed) - plant_get().wm;
+
+			e_sum += e;
+			e_sq += e * e;
+			k_msleep(10);
+		}
+		zassert_within(e_sum / 20.0, 0.0, 0.3, "step %zu: speed err mean %f", k,
+			       e_sum / 20.0);
+		zassert_true(sqrt(e_sq / 20.0) < 1.0, "step %zu: speed err rms %f", k,
+			     sqrt(e_sq / 20.0));
+		st = status();
 		zassert_equal(si(st.hfi_level), (double)steps[k].level, "step %zu", k);
 		zassert_equal(si(st.hfi_weight), (double)steps[k].level, "step %zu", k);
 	}
@@ -203,12 +235,27 @@ ZTEST(motor_hfi, test_trace_at_standstill)
 	zassert_ok(motor_trace_start(motor, 10U));
 	k_msleep(50);
 	zassert_ok(motor_trace_read(motor, &s, &n));
+	double sum = 0.0, sq = 0.0, mx = 0.0;
+
 	for (size_t k = 0; k < n; k++) {
+		double e = si(s[k].hf_eps);
+
 		zassert_equal(si(s[k].hf_w), 1.0, "sample %zu", k);
-		/* Locked: the HF error is noise around 0 (a few degrees per sample). */
-		zassert_true(fabs(si(s[k].hf_eps)) < 0.15, "sample %zu: eps %f", k,
-			     si(s[k].hf_eps));
+		sum += e;
+		sq += e * e;
+		mx = fmax(mx, fabs(e));
 	}
+	/*
+	 * Locked: the HF error is noise around 0 (a few degrees per sample):
+	 * rms 0.042 in the sim. Split cycle at 40 kHz: the same signal per
+	 * window from 2 i1 - i0 - i2 instead of i1 - i0, sqrt(3) the noise
+	 * (0.071).
+	 */
+	double k_n = (MOTOR_DIV > 1) ? 1.732 : 1.0;
+
+	zassert_within(sum / (double)n, 0.0, 0.02, "eps mean %f", sum / (double)n);
+	zassert_true(sqrt(sq / (double)n) < 0.06 * k_n, "eps rms %f", sqrt(sq / (double)n));
+	zassert_true(mx < ((MOTOR_DIV > 1) ? 0.35 : 0.15), "eps max %f", mx);
 }
 
 ZTEST_SUITE(motor_hfi, NULL, NULL, motor_test_before, NULL, NULL);

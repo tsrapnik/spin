@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * Scenarios pmsm.motor*.split: split cycle, PWM at 40 kHz with the
+ * controller at 20 kHz (control-divider 2), the same controller rate as
+ * the unsplit scenarios.
+ */
+
+&ps {
+	pwm-frequency-hz = <40000>;
+	control-divider = <2>;
+};

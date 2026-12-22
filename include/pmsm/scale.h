@@ -159,6 +159,15 @@ extern "C" {
 		    (uint64_t)DT_PROP(DT_PHANDLE(node, power_stage), pwm_frequency_hz) * 1000U)
 
 /**
+ * \brief Controller period of motor \p node per unit: the PWM period times
+ *        the power stage's control-divider.
+ */
+#define PMSM_PU_CONTROL_TIME(node)                                                                 \
+	PMSM_PU_Q28(DT_PROP(DT_PHANDLE(node, power_stage), control_divider) *                      \
+			    (uint64_t)PMSM_BASE_SPEED_MRAD_S,                                      \
+		    (uint64_t)DT_PROP(DT_PHANDLE(node, power_stage), pwm_frequency_hz) * 1000U)
+
+/**
  * \brief Current count of the power stage of motor \p node as Q3.28 per unit
  *        (a shift when the motor has the largest full-scale current).
  */
@@ -205,7 +214,17 @@ extern "C" {
 			     (uint64_t)DT_PROP(DT_PHANDLE(node, power_stage), pwm_frequency_hz) *  \
 				     1000U),                                                       \
 		DT_NODE_PATH(node) ": the PWM period exceeds 8 time bases: raise "                 \
-				   "pwm-frequency-hz or lower max-speed-rpm");
+				   "pwm-frequency-hz or lower max-speed-rpm");                     \
+	/* Split cycle: the angle advance, (1.5 N + 1) PWM periods, below (2 N + 1). */            \
+	BUILD_ASSERT(                                                                              \
+		PMSM_PU_FITS(PMSM_BASE_SPEED_MRAD_S *                                              \
+				     (2U * (uint64_t)DT_PROP(DT_PHANDLE(node, power_stage),        \
+							     control_divider) +                    \
+				      1U),                                                         \
+			     (uint64_t)DT_PROP(DT_PHANDLE(node, power_stage), pwm_frequency_hz) *  \
+				     1000U),                                                       \
+		DT_NODE_PATH(node) ": the controller's angle advance exceeds 8 time bases: "       \
+				   "lower control-divider or max-speed-rpm");
 
 /* Bases themselves: non-zero, and small enough for the conversions above. */
 BUILD_ASSERT(

@@ -34,7 +34,7 @@ static const struct plant_params plant_prm = {
 	.j = FIT1036_J,
 	.b = 0.0f,
 	.vbus = 24.0f,
-	.ts = 50e-6f,
+	.ts = 1.0f / DT_PROP(DT_NODELABEL(ps), pwm_frequency_hz),
 	.duty_delay = 1U,
 	.substeps = 8U,
 };
@@ -115,4 +115,9 @@ void sim_brk(bool active)
 void sim_offset(double a, double b, double c)
 {
 	power_stage_sim_set_offset(sim_ps, (float)a, (float)b, (float)c);
+}
+
+void sim_deferred_delay(unsigned int periods)
+{
+	power_stage_sim_deferred_delay(sim_ps, periods);
 }
