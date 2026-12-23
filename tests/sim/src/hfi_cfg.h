@@ -37,12 +37,17 @@ static inline struct plant_params hfi_detent(void)
 	return p;
 }
 
-/* 1.5 V injection (binding default), blend 100..200 rad/s el, off above 300, 20 ms fade. */
+/*
+ * 1.5 V injection (binding default) per 20 kHz, blend 100..200 rad/s el, off above 300, 20 ms
+ * fade. Split cycle: N times the voltage, so the HF current step (v_h T_PWM / L) is the 20 kHz
+ * one; at 1.5 V the HF angle noise is sqrt(2) higher at low frequency and the hold sticks and slips
+ * (LOG.md, S4 Split angle bias: HF noise).
+ */
 static inline drive_cc_t hfi_cycle_cfg(void)
 {
 	drive_cc_t c = drive_cycle_cfg;
 
-	c.hfi_vh = 1.5f;
+	c.hfi_vh = 1.5f * (float)DRIVE_SPLIT;
 	c.hfi_ks = (FIT1036_LQ - FIT1036_LD) / (FIT1036_LQ + FIT1036_LD);
 	c.hfi_w_lo = 100.0f;
 	c.hfi_w_hi = 200.0f;

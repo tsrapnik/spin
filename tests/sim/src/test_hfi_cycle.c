@@ -29,6 +29,19 @@ static void start(struct drive *d, const struct plant_params *prm, double th0, f
 	d->cmd = (drive_cmd_t){.state = FOC_STATE_RUN, .i_ref = {.d = id, .q = iq}};
 }
 
+/* Mean angle error over \p t: a single sample carries the HF noise (+-2 deg). */
+static double mean_err(struct drive *d, float t)
+{
+	unsigned int n = (unsigned int)(t / (float)d->p.ts + 0.5f);
+	double m = 0.0;
+
+	for (unsigned int k = 0; k < n; k++) {
+		drive_cycle(d);
+		m += drive_angle_err(d);
+	}
+	return m / n;
+}
+
 static double max_err(struct drive *d, float t)
 {
 	unsigned int n = (unsigned int)(t / (float)d->p.ts + 0.5f);
@@ -143,9 +156,9 @@ ZTEST(sim_hfi, test_angle_map_shifts_lock)
 		d.i_noise = 2e-3f;
 		d.p.theta_e = th0[k];
 		d.cmd = (drive_cmd_t){.state = FOC_STATE_RUN};
-		drive_run(&d, 0.1f);
+		drive_run(&d, 0.08f);
 
-		double e = drive_angle_err(&d);
+		double e = mean_err(&d, 0.02f);
 		/* The map is read at the injection axis, i.e. the estimate th0 + e. */
 		double th = th0[k] + e;
 		double want = -(2.0 * DEG + 0.1 * cos(2.0 * th) - 0.05 * sin(2.0 * th));

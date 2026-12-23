@@ -3376,3 +3376,21 @@ SMMLSR (the high word: 24 fractional bits, rounded) and SSAT 28 + ×16, Clarke a
   error curve 2e-5 → 1e-4), `pmsm.sim.fixed.fast` (all pass, unchanged tolerances), `pmsm.sim.fixed.split.fast`
   (only the open split angle bias, `test_angle_map_shifts_lock`), `pmsm.lib.foc_fixed.fast.build`.
 - Motor runs in both builds (HFI hold, polarity found, 150 rpm).
+
+### S4 Split angle bias: HF noise (2026-12-23)
+
+The two `pmsm.sim.fixed.split` failures (`test_angle_map_shifts_lock`, `test_hand_snap_back`) were not a bias of the
+fixed core. Sim, 1.5 V injection, `DRIVE_SPLIT` 2 against 1, both cores:
+
+- Map test: the error was read at one instant. Split − unsplit varied +1.4 / −0.4 / +1.3° over the three angles and
+  scaled with 1 / v_h (3 V: +0.64°, 0.75 V: +2.5°), the same in float and fixed. Over a 20 ms mean: unsplit within
+  0.08° of the expected lock, split within 0.24°. The test now takes that mean.
+- Clamped rotor, 1 ms means of the angle error: unsplit 0.55°, split 0.79° (fixed) / 0.77° (float) rms. The √2 is
+  physics: at 40 kHz the HF current step halves (v_h T_PWM / L) while the samples only double.
+- Free rotor at hold (friction, detents): split sticks and slips. Fixed split limit-cycles ±0.4° mech at ≈ 5 Hz
+  (rest 0.8–1.1° mech, fails < 1°), float split rests 0.0–0.3° (passes by margin; its step test already settled
+  in 960 ms with −0.8° end). Hold i_q sd at 70 Hz: unsplit 13.7 mA, float split 20.3, fixed split 34.9. Speed
+  scale (w_meas/w_m 0.993–1.000) and angle error under motion are the same in all four builds.
+- With 3 V at N = 2 (the 20 kHz HF current): rests within 0.07° in both cores, fixed = float, hold i_q sd 11.7 mA.
+- Change: `tests/sim/src/hfi_cfg.h` injects 1.5 V × N, the map test averages the error over 20 ms. Product default
+  (binding 1.5 V) unchanged; open: N × v_h for the split overlays, to be checked on the bench.
