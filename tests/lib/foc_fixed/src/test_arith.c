@@ -45,14 +45,22 @@ ZTEST(foc_fixed_arith, test_mul_random)
 		int64_t want = ref_q(fx_d(a) * fx_d(b));
 		foc_q got = foc_q_mul(a, b);
 
-		/* The double product is exact to 2^-53 relative: allow one LSB at ties. */
-		zassert_true(llabs((int64_t)got - want) <= 1, "%d * %d: %d vs %lld", a, b, got,
-			     (long long)want);
+		/*
+		 * The double product is exact to 2^-53 relative: allow one LSB at ties
+		 * (CONFIG_PMSM_FOC_FIXED_FAST: 24 fractional bits, 8 LSB; saturation 15
+		 * LSB below FOC_Q_MAX).
+		 */
+		zassert_true(llabs((int64_t)got - want) <=
+				     (IS_ENABLED(CONFIG_PMSM_FOC_FIXED_FAST) ? 16 : 1),
+			     "%d * %d: %d vs %lld", a, b, got, (long long)want);
 	}
 }
 
 ZTEST(foc_fixed_arith, test_mul_rounds_to_nearest)
 {
+	if (IS_ENABLED(CONFIG_PMSM_FOC_FIXED_FAST)) {
+		ztest_test_skip(); /* 24 fractional bits: rounds to 16 LSB */
+	}
 	/* 1.5 LSB * 0.5 = 0.75 LSB -> 1; 1 LSB * 0.5 = 0.5 LSB -> 1 (half up); -0.5 -> 0. */
 	zassert_equal(foc_q_mul(1, FOC_Q(0.75)), 1);
 	zassert_equal(foc_q_mul(1, FOC_Q(0.5)), 1);

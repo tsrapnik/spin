@@ -167,7 +167,9 @@ ZTEST(foc_fixed_extreme, test_transforms)
 	/* Saturation, not wrap: + full scale stays positive. */
 	struct foc_ab x = foc_clarke((struct foc_abc){INT32_MAX, INT32_MIN, INT32_MIN});
 
-	zassert_equal(x.alpha, INT32_MAX);
+	/* CONFIG_PMSM_FOC_FIXED_FAST: 24 fractional bits, the largest is 15 LSB below. */
+	zassert_true(x.alpha >=
+		     (IS_ENABLED(CONFIG_PMSM_FOC_FIXED_FAST) ? INT32_MAX - 15 : INT32_MAX));
 }
 
 ZTEST(foc_fixed_extreme, test_svpwm)

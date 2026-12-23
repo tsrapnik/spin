@@ -3353,3 +3353,26 @@ The duties go straight into the pair (the fixed core's `foc_pair_meta.d` is gone
   reports the break at the window's end, as the STM32 driver does.
 - Sim harness (`tests/sim`): emulates the driver side (stores, sets in turn, pair taken at the next window's
   end) and runs `foc_cycle_win()`.
+
+### S4 Fast fixed-point arithmetic, CONFIG_PMSM_FOC_FIXED_FAST (2026-12-23)
+
+The fixed core spends most of a step in saturating 64-bit sequences (SMULL, rounding add, a 3-instruction
+range check, the INT32_MIN fix-up; ADDS + branch for sums). With the Cortex-M33 DSP extension
+(`__ARM_FEATURE_DSP`): `foc_q_add/sub` by QADD / QSUB, `foc_q_mul`, Park and inverse Park by SMMULR / SMMLAR /
+SMMLSR (the high word: 24 fractional bits, rounded) and SSAT 28 + ×16, Clarke as a chain of three such products
+(no intermediate saturation). C versions with the same results on the host. Opt-in (accuracy: products to
+6e-8 per unit; the saturated maximum is 15 LSB below FOC_Q_MAX).
+
+| motor_basic fixed, nucleo, HFI hold / 150 rpm (`ps timing` run mean) | default | fast |
+|---|---|---|
+| unsplit 20 kHz, per cycle | 32.5 µs | 30.3 µs (−7 %) |
+| split 40 / 20 kHz, per window (2 periods) | 43.4 µs | 40.6 µs (−6 %) |
+| RAM (split build) | 97.6 % | 92.6 % |
+
+- Allowing INT32_MIN (no fix-up after QADD / SSAT) gave 28.6 / 38.6 µs (−12 / −11 %), but the core negates
+  computed values without `foc_q_neg()` (HFI, PLL, sequencer): UBSan found the first one at once in
+  `tests/lib/foc_fixed` extreme tests. Kept the symmetric range.
+- Tests: `pmsm.lib.foc_fixed.fast` (UBSan; the exact-rounding test skipped, 1-LSB tolerances to 16 LSB, the HFI
+  error curve 2e-5 → 1e-4), `pmsm.sim.fixed.fast` (all pass, unchanged tolerances), `pmsm.sim.fixed.split.fast`
+  (only the open split angle bias, `test_angle_map_shifts_lock`), `pmsm.lib.foc_fixed.fast.build`.
+- Motor runs in both builds (HFI hold, polarity found, 150 rpm).

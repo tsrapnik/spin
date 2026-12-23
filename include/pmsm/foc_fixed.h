@@ -89,6 +89,90 @@ typedef uint32_t foc_ang;
  * \{
  */
 
+#if defined(FOC_Q_FAST)
+/*
+ * Fast arithmetic (CONFIG_PMSM_FOC_FIXED_FAST): sums saturate by QADD /
+ * QSUB, products keep the high word (SMMULR: 24 fractional bits, rounded)
+ * and saturate by SSAT; INT32_MIN still becomes -FOC_Q_MAX. The C versions
+ * give the same results where the DSP instructions are missing (the host).
+ */
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+#include <arm_acle.h>
+
+#define FOC_Q_QADD_(a, b) __qadd((a), (b))
+#define FOC_Q_QSUB_(a, b) __qsub((a), (b))
+#define FOC_Q_SSAT28_(x)  __ssat((x), 28)
+
+/* (a b + 2^31) >> 32: SMMULR. */
+FOC_INLINE int32_t foc_q_mmulr_(int32_t a, int32_t b)
+{
+	int32_t r;
+
+	__asm__("smmulr %0, %1, %2" : "=r"(r) : "r"(a), "r"(b));
+	return r;
+}
+
+/* (acc 2^32 + a b + 2^31) >> 32: SMMLAR. */
+FOC_INLINE int32_t foc_q_mmlar_(int32_t a, int32_t b, int32_t acc)
+{
+	int32_t r;
+
+	__asm__("smmlar %0, %1, %2, %3" : "=r"(r) : "r"(a), "r"(b), "r"(acc));
+	return r;
+}
+
+/* (acc 2^32 - a b + 2^31) >> 32: SMMLSR. */
+FOC_INLINE int32_t foc_q_mmlsr_(int32_t a, int32_t b, int32_t acc)
+{
+	int32_t r;
+
+	__asm__("smmlsr %0, %1, %2, %3" : "=r"(r) : "r"(a), "r"(b), "r"(acc));
+	return r;
+}
+#else
+FOC_INLINE int32_t foc_q_qadd_c_(int64_t s)
+{
+	return (s > INT32_MAX) ? INT32_MAX : ((s < INT32_MIN) ? INT32_MIN : (int32_t)s);
+}
+
+#define FOC_Q_QADD_(a, b) foc_q_qadd_c_((int64_t)(a) + (b))
+#define FOC_Q_QSUB_(a, b) foc_q_qadd_c_((int64_t)(a) - (b))
+#define FOC_Q_SSAT28_(x)  (((x) > 134217727) ? 134217727 : (((x) < -134217728) ? -134217728 : (x)))
+
+FOC_INLINE int32_t foc_q_mmulr_(int32_t a, int32_t b)
+{
+	return (int32_t)(((int64_t)a * b + ((int64_t)1 << 31)) >> 32);
+}
+
+FOC_INLINE int32_t foc_q_mmlar_(int32_t a, int32_t b, int32_t acc)
+{
+	return (int32_t)(((int64_t)acc * ((int64_t)1 << 32) + (int64_t)a * b +
+			  ((int64_t)1 << 31)) >>
+			 32);
+}
+
+FOC_INLINE int32_t foc_q_mmlsr_(int32_t a, int32_t b, int32_t acc)
+{
+	return (int32_t)(((int64_t)acc * ((int64_t)1 << 32) - (int64_t)a * b +
+			  ((int64_t)1 << 31)) >>
+			 32);
+}
+#endif
+
+/*
+ * INT32_MIN to -FOC_Q_MAX (CMP, IT, ADD): the range stays symmetric, as the
+ * core negates values without foc_q_neg() (allowing INT32_MIN: 6 % faster
+ * still, LOG.md v7).
+ */
+FOC_INLINE int32_t foc_q_sym_(int32_t x)
+{
+	return (x == INT32_MIN) ? INT32_MIN + 1 : x;
+}
+
+/* A Q3.24 product (Q3.28 x Q3.28 >> 32) back to Q3.28, saturated (x 16: no shift of a negative). */
+#define FOC_Q_FROM24_(x) foc_q_sym_((int32_t)FOC_Q_SSAT28_(x) * 16)
+#endif
+
 /** \brief Saturate an int64_t to [-FOC_Q_MAX, FOC_Q_MAX]. */
 FOC_INLINE foc_q foc_q_sat(int64_t x)
 {
@@ -102,9 +186,12 @@ FOC_INLINE foc_q foc_q_sat(int64_t x)
 	return (lo == INT32_MIN) ? -FOC_Q_MAX : lo;
 }
 
-/** \brief Saturating a + b. */
+/** \brief Saturating a + b (CONFIG_PMSM_FOC_FIXED_FAST: QADD). */
 FOC_INLINE foc_q foc_q_add(foc_q a, foc_q b)
 {
+#if defined(FOC_Q_FAST)
+	return foc_q_sym_(FOC_Q_QADD_(a, b));
+#else
 	int32_t r;
 
 	/* ADDS + a branch on overflow: smaller than the 64-bit sum and foc_q_sat(). */
@@ -112,17 +199,22 @@ FOC_INLINE foc_q foc_q_add(foc_q a, foc_q b)
 		return (a < 0) ? -FOC_Q_MAX : FOC_Q_MAX;
 	}
 	return (r == INT32_MIN) ? -FOC_Q_MAX : r;
+#endif
 }
 
-/** \brief Saturating a - b. */
+/** \brief Saturating a - b (CONFIG_PMSM_FOC_FIXED_FAST: QSUB). */
 FOC_INLINE foc_q foc_q_sub(foc_q a, foc_q b)
 {
+#if defined(FOC_Q_FAST)
+	return foc_q_sym_(FOC_Q_QSUB_(a, b));
+#else
 	int32_t r;
 
 	if (__builtin_sub_overflow(a, b, &r)) {
 		return (a < 0) ? -FOC_Q_MAX : FOC_Q_MAX;
 	}
 	return (r == INT32_MIN) ? -FOC_Q_MAX : r;
+#endif
 }
 
 /** \brief Saturating -x. */
@@ -159,10 +251,17 @@ FOC_INLINE foc_q foc_q_clamp(foc_q x, foc_q lo, foc_q hi)
 	return (x > hi) ? hi : ((x < lo) ? lo : x);
 }
 
-/** \brief Rounded, saturating a * b (SMULL, add, shift). */
+/**
+ * \brief Rounded, saturating a * b (SMULL, add, shift;
+ *        CONFIG_PMSM_FOC_FIXED_FAST: SMMULR, SSAT, 24 fractional bits).
+ */
 FOC_INLINE foc_q foc_q_mul(foc_q a, foc_q b)
 {
+#if defined(FOC_Q_FAST)
+	return FOC_Q_FROM24_(foc_q_mmulr_(a, b));
+#else
 	return foc_q_sat(((int64_t)a * b + ((int64_t)1 << (FOC_Q_FRAC - 1))) >> FOC_Q_FRAC);
+#endif
 }
 
 /** \brief Saturating x * n for an integer \p n. */
@@ -695,6 +794,18 @@ foc_q foc_pi_step(struct foc_pi *pi, foc_q err, foc_q lo, foc_q hi);
 /** \brief Clarke transform (amplitude-invariant); ignores the common mode. */
 FOC_INLINE struct foc_ab foc_clarke(struct foc_abc x)
 {
+#if defined(FOC_Q_FAST)
+	/* Q3.24 sums of three products: |sum| <= 4/3 * 8 * 2^24, no overflow before FOC_Q_FROM24_.
+	 */
+	int32_t al = foc_q_mmulr_(x.a, 2 * FOC_Q_THIRD);
+
+	al = foc_q_mmlsr_(x.b, FOC_Q_THIRD, al);
+	al = foc_q_mmlsr_(x.c, FOC_Q_THIRD, al);
+
+	int32_t be = foc_q_mmlsr_(x.c, FOC_Q_INV_SQRT3, foc_q_mmulr_(x.b, FOC_Q_INV_SQRT3));
+
+	return (struct foc_ab){.alpha = FOC_Q_FROM24_(al), .beta = FOC_Q_FROM24_(be)};
+#else
 	int64_t a2 = 2 * (int64_t)x.a - x.b - x.c;
 
 	return (struct foc_ab){
@@ -702,6 +813,7 @@ FOC_INLINE struct foc_ab foc_clarke(struct foc_abc x)
 		.beta = foc_q_sat((((int64_t)x.b - x.c) * FOC_Q_INV_SQRT3 + ((int64_t)1 << 27)) >>
 				  FOC_Q_FRAC),
 	};
+#endif
 }
 
 /** \brief Inverse Clarke transform; zero common mode. Saturating. */
@@ -719,6 +831,12 @@ FOC_INLINE struct foc_abc foc_inv_clarke(struct foc_ab x)
 /** \brief Park transform: stationary to rotating frame. Saturating. */
 FOC_INLINE struct foc_dq foc_park(struct foc_ab x, struct foc_q_sincos sc)
 {
+#if defined(FOC_Q_FAST)
+	return (struct foc_dq){
+		.d = FOC_Q_FROM24_(foc_q_mmlar_(x.alpha, sc.cos, foc_q_mmulr_(x.beta, sc.sin))),
+		.q = FOC_Q_FROM24_(foc_q_mmlsr_(x.alpha, sc.sin, foc_q_mmulr_(x.beta, sc.cos))),
+	};
+#else
 	int64_t r = (int64_t)1 << 27;
 
 	return (struct foc_dq){
@@ -727,11 +845,18 @@ FOC_INLINE struct foc_dq foc_park(struct foc_ab x, struct foc_q_sincos sc)
 		.q = foc_q_sat(((int64_t)x.beta * sc.cos - (int64_t)x.alpha * sc.sin + r) >>
 			       FOC_Q_FRAC),
 	};
+#endif
 }
 
 /** \brief Inverse Park transform: rotating to stationary frame. Saturating. */
 FOC_INLINE struct foc_ab foc_inv_park(struct foc_dq x, struct foc_q_sincos sc)
 {
+#if defined(FOC_Q_FAST)
+	return (struct foc_ab){
+		.alpha = FOC_Q_FROM24_(foc_q_mmlsr_(x.q, sc.sin, foc_q_mmulr_(x.d, sc.cos))),
+		.beta = FOC_Q_FROM24_(foc_q_mmlar_(x.d, sc.sin, foc_q_mmulr_(x.q, sc.cos))),
+	};
+#else
 	int64_t r = (int64_t)1 << 27;
 
 	return (struct foc_ab){
@@ -740,6 +865,7 @@ FOC_INLINE struct foc_ab foc_inv_park(struct foc_dq x, struct foc_q_sincos sc)
 		.beta = foc_q_sat(((int64_t)x.d * sc.sin + (int64_t)x.q * sc.cos + r) >>
 				  FOC_Q_FRAC),
 	};
+#endif
 }
 
 /**

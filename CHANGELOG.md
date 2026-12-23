@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `CONFIG_PMSM_FOC_FIXED_FAST`: fixed core with QADD / QSUB / SMMULR / SSAT (24 fractional bits in products,
+  C fallback with the same results): 6–7 % less CPU on the nucleo, about 3 KiB less SRAM.
+
 ### Changed
 
 - Split cycle (`control-divider` N > 1) runs as if at f_PWM / N: new power-stage window callback

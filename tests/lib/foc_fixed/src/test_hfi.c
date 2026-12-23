@@ -106,7 +106,10 @@ ZTEST(foc_fixed_hfi, test_error_curve)
 		foc_q eps = foc_hfi_error(&h, (struct foc_ab){ft_i((float)a), ft_i((float)b)});
 		double want = fmin(1.0, fmax(-1.0, (1.0 + ks) / (2.0 * ks) * q / d));
 
-		zassert_within(ft_d_of(eps), want, 2e-5, "dl %f: %f %f", dl, ft_d_of(eps), want);
+		/* CONFIG_PMSM_FOC_FIXED_FAST: 24-bit products in the transforms. */
+		zassert_within(ft_d_of(eps), want,
+			       IS_ENABLED(CONFIG_PMSM_FOC_FIXED_FAST) ? 1e-4 : 2e-5, "dl %f: %f %f",
+			       dl, ft_d_of(eps), want);
 		if (fabs(dl) < 0.1) {
 			zassert_within(ft_d_of(eps), dl, 0.01 * fabs(dl) + 1e-5);
 		}
