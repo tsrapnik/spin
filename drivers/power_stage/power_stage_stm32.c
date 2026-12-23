@@ -150,6 +150,22 @@ struct ps_stm32_data {
 	void *user;
 	power_stage_deferred_cb_t def_cb;
 	void *def_user;
+	/*
+	 * Window callback (split cycle): raw samples of the window so far and
+	 * the set written in its first period; the pair being written (Q16 and
+	 * compare values) and the one taken at the next window's end.
+	 */
+	power_stage_win_cb_t win_cb;
+	void *win_user;
+	uint8_t wk;   /* Samples stored in this window. */
+	uint8_t wset; /* Set written next: 0 A, 1 B. */
+	bool pend_new;
+	uint16_t wraw[POWER_STAGE_CONTROL_DIV_MAX][N_RANKS];
+	uint8_t wset0; /* Set written in the window's first period. */
+	uint16_t pair[2][N_PHASES];
+	uint16_t pair_ccr[2][N_PHASES];
+	uint16_t pend[2][N_PHASES];
+	uint16_t pend_ccr[2][N_PHASES];
 	bool enabled;
 	bool brk_seen;         /* Break flag set at the previous poll (already reported). */
 	int32_t off[N_PHASES]; /* Current offsets, counts. */
@@ -171,6 +187,9 @@ struct ps_stm32_data {
 		uint32_t run_max;
 		uint32_t end_max; /* CPU cycles after the peak. */
 		uint32_t late;    /* Ended after the next peak. */
+		uint32_t late2;   /* ... and the one before did too. */
+		uint32_t lost;    /* Ended after the second peak. */
+		bool prev_late;
 		/*
 		 * Deferred callback: runs, CPU cycles, end after its pend, and
 		 * pends while still pending or running.
@@ -275,17 +294,14 @@ static bool poll_break(const struct device *dev)
 	return fresh;
 }
 
-/*
- * Phase whose low-side window around this peak is the shortest: highest duty
- * before (d_old) or after (d_cur) the peak.
- */
-static int shortest_window(const struct ps_stm32_data *data)
+/* Phase with the shortest low-side window: highest of duty \p cur and \p old. */
+static inline int drop_of(const uint16_t *cur, const uint16_t *old)
 {
 	int worst = 0;
 	int32_t dmax = -1;
 
 	for (int k = 0; k < N_PHASES; k++) {
-		int32_t d = MAX(data->d_cur[k], data->d_old[k]);
+		int32_t d = MAX(cur[k], old[k]);
 
 		if (d > dmax) {
 			dmax = d;
@@ -293,6 +309,15 @@ static int shortest_window(const struct ps_stm32_data *data)
 		}
 	}
 	return worst;
+}
+
+/*
+ * Phase whose low-side window around this peak is the shortest: highest duty
+ * before (d_old) or after (d_cur) the peak.
+ */
+static int shortest_window(const struct ps_stm32_data *data)
+{
+	return drop_of(data->d_cur, data->d_old);
 }
 
 #if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
@@ -325,10 +350,27 @@ static void timing_record(const struct ps_stm32_config *cfg, struct ps_stm32_dat
 	uint32_t run = DWT->CYCCNT - c0;
 
 	/* Cleared at entry: set again means the next peak (duty latch) passed. */
-	if (LL_TIM_IsActiveFlag_UPDATE(cfg->tim)) {
-		data->tm.late++;
-	}
+	bool late = LL_TIM_IsActiveFlag_UPDATE(cfg->tim);
 	uint32_t end = (uint32_t)(((uint64_t)entry * data->cyc_per_tick) >> 16) + run;
+	/* One period: 2 ARR ticks (centre-aligned). */
+	uint32_t period = (uint32_t)(((uint64_t)2U * data->arr * data->cyc_per_tick) >> 16);
+
+	if (late) {
+		data->tm.late++;
+		/*
+		 * Split cycle: the controller may run past the next peak, the next
+		 * interrupt then starts late. That one ending late too means its
+		 * duty missed its peak.
+		 */
+		if (data->tm.prev_late) {
+			data->tm.late2++;
+		}
+	}
+	data->tm.prev_late = late;
+	/* After the second peak: the next sequence overwrote the samples. */
+	if (end > 2U * period) {
+		data->tm.lost++;
+	}
 
 	if (data->tm.n == 0U || entry < data->tm.entry_min) {
 		data->tm.entry_min = entry;
@@ -346,6 +388,131 @@ static void timing_record(const struct ps_stm32_config *cfg, struct ps_stm32_dat
 	data->tm.n++;
 }
 #endif
+
+/* Both sets of the pair (and the pending one) at 50 %. */
+static void pair_half(struct ps_stm32_data *data)
+{
+	uint16_t c = (uint16_t)duty_to_ccr(data, POWER_STAGE_DUTY_HALF);
+
+	for (int s = 0; s < 2; s++) {
+		for (int k = 0; k < N_PHASES; k++) {
+			data->pair[s][k] = POWER_STAGE_DUTY_HALF;
+			data->pair_ccr[s][k] = c;
+			data->pend[s][k] = POWER_STAGE_DUTY_HALF;
+			data->pend_ccr[s][k] = c;
+		}
+	}
+	data->pend_new = false;
+}
+
+/* Sample \p raw: offsets removed, the phase \p drop as minus the other two. */
+HOT static void to_sample(const struct ps_stm32_data *data, const uint16_t *raw, int drop,
+			  struct power_stage_sample *s)
+{
+	int32_t i[N_PHASES];
+
+	for (int k = 0; k < N_PHASES; k++) {
+		i[k] = data->off[k] - (int32_t)raw[k];
+	}
+	i[drop] = -(i[(drop + 1) % N_PHASES] + i[(drop + 2) % N_PHASES]);
+	s->ia = (int16_t)i[0];
+	s->ib = (int16_t)i[1];
+	s->ic = (int16_t)i[2];
+	s->vbus = raw[3];
+	s->flags = 0U;
+}
+
+/*
+ * Window callback mode, every period: as if the controller ran at
+ * f_PWM / N. In periods 1..N-1 only the raw sample is stored and the next
+ * set of the pair written: no conversion, no checks (the hardware break
+ * stays the instant backup). At the window's end the phase each sample
+ * drops follows from the sets written, the pending pair is taken over,
+ * and after the write the samples are converted and the callback runs.
+ */
+HOT static void win_period(const struct device *dev, const uint16_t *raw)
+{
+	const struct ps_stm32_config *cfg = dev->config;
+	struct ps_stm32_data *data = dev->data;
+	unsigned int n = data->info.control_div;
+	unsigned int k = data->wk;
+	unsigned int set = data->wset;
+	uint16_t *w = data->wraw[k];
+
+	w[0] = raw[0];
+	w[1] = raw[1];
+	w[2] = raw[2];
+	w[3] = raw[3];
+	if (k == 0U) {
+		data->wset0 = (uint8_t)set;
+	}
+	if (k + 1U < n) {
+		/* The duty written now is latched at the next peak. */
+		LL_TIM_OC_SetCompareCH1(cfg->tim, data->pair_ccr[set][0]);
+		LL_TIM_OC_SetCompareCH2(cfg->tim, data->pair_ccr[set][1]);
+		LL_TIM_OC_SetCompareCH3(cfg->tim, data->pair_ccr[set][2]);
+		data->wset = (uint8_t)(set ^ 1U);
+		data->wk = (uint8_t)(k + 1U);
+		return;
+	}
+
+	/*
+	 * Sample j was taken between the writes of periods j - 2 and j - 1:
+	 * the two before the window are d_old and d_cur, the window's own ones
+	 * came from the pair (not yet replaced).
+	 */
+	unsigned int set0 = data->wset0;
+	uint8_t drop[POWER_STAGE_CONTROL_DIV_MAX];
+	const uint16_t *c1 = data->d_cur;
+	const uint16_t *c2 = data->d_old;
+
+	for (unsigned int j = 0U; j < n; j++) {
+		drop[j] = (uint8_t)drop_of(c1, c2);
+		c2 = c1;
+		c1 = data->pair[set0 ^ (j & 1U)];
+	}
+	for (int j = 0; j < N_PHASES; j++) {
+		data->d_old[j] = c2[j];
+	}
+
+	if (data->pend_new) {
+		for (int s = 0; s < 2; s++) {
+			for (int j = 0; j < N_PHASES; j++) {
+				data->pair[s][j] = data->pend[s][j];
+				data->pair_ccr[s][j] = data->pend_ccr[s][j];
+			}
+		}
+		data->pend_new = false;
+	}
+	LL_TIM_OC_SetCompareCH1(cfg->tim, data->pair_ccr[set][0]);
+	LL_TIM_OC_SetCompareCH2(cfg->tim, data->pair_ccr[set][1]);
+	LL_TIM_OC_SetCompareCH3(cfg->tim, data->pair_ccr[set][2]);
+	for (int j = 0; j < N_PHASES; j++) {
+		data->d_cur[j] = data->pair[set][j];
+		data->d_next[j] = data->pair[set][j];
+	}
+	data->wset = (uint8_t)(set ^ 1U);
+	data->wk = 0U;
+
+	struct power_stage_sample s[POWER_STAGE_CONTROL_DIV_MAX];
+
+	for (unsigned int j = 0U; j < n; j++) {
+		to_sample(data, data->wraw[j], drop[j], &s[j]);
+		s[j].flags = ((set0 ^ (j & 1U)) != 0U) ? POWER_STAGE_FLAG_SET_B : 0U;
+	}
+	if (atomic_get(&data->cal_left) > 0) {
+		for (unsigned int j = 0U; j < n; j++) {
+			for (int p = 0; p < N_PHASES; p++) {
+				data->cal_sum[p] += data->wraw[j][p];
+			}
+			(void)atomic_dec(&data->cal_left);
+		}
+	}
+	if (poll_break(dev)) {
+		s[n - 1U].flags |= POWER_STAGE_FLAG_BREAK;
+	}
+	data->win_cb(dev, s, n, data->win_user);
+}
 
 /* End of the injected sequence, once per PWM period, shortly after the peak. */
 HOT static void ps_stm32_adc_isr(const struct device *dev)
@@ -369,6 +536,14 @@ HOT static void ps_stm32_adc_isr(const struct device *dev)
 
 	for (int r = 0; r < N_RANKS; r++) {
 		raw[r] = LL_ADC_INJ_ReadConversionData12(adc, adc_rank_ll[r]);
+	}
+
+	if (data->win_cb != NULL) {
+		win_period(dev, raw);
+#if defined(CONFIG_PMSM_POWER_STAGE_STM32_TIMING)
+		timing_record(cfg, data, entry, c0);
+#endif
+		return;
 	}
 
 	if (atomic_get(&data->cal_left) > 0) {
@@ -495,6 +670,8 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 		data->tm.n = 0U;
 		data->tm.run_sum = 0U;
 		data->tm.late = 0U;
+		data->tm.late2 = 0U;
+		data->tm.lost = 0U;
 		data->tm.def_n = 0U;
 		data->tm.def_sum = 0U;
 		data->tm.def_max = 0U;
@@ -520,6 +697,8 @@ int power_stage_stm32_timing(const struct device *dev, struct power_stage_stm32_
 		.run_max_ns = to_ns(tm.run_max, data->cpu_hz),
 		.end_max_ns = to_ns(tm.end_max, data->cpu_hz),
 		.late = tm.late,
+		.late2 = tm.late2,
+		.lost = tm.lost,
 		.def_n = tm.def_n,
 		.def_mean_ns = (tm.def_n > 0U) ? to_ns((tm.def_sum + tm.def_n / 2U) / tm.def_n,
 						       data->cpu_hz)
@@ -690,6 +869,7 @@ static void ps_stm32_disable(const struct device *dev)
 	}
 	data->enabled = false;
 	write_duty(dev, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF, POWER_STAGE_DUTY_HALF);
+	pair_half(data);
 }
 
 HOT static void ps_stm32_set_duty(const struct device *dev, uint16_t da, uint16_t db, uint16_t dc)
@@ -713,6 +893,46 @@ static int ps_stm32_register_cb(const struct device *dev, power_stage_cb_t cb, v
 	data->user = user;
 	cb_unmask(cfg, was);
 	return 0;
+}
+
+static int ps_stm32_register_win_cb(const struct device *dev, power_stage_win_cb_t cb, void *user)
+{
+	const struct ps_stm32_config *cfg = dev->config;
+	struct ps_stm32_data *data = dev->data;
+
+	if (data->info.control_div <= 1U) {
+		return -ENOTSUP;
+	}
+	if (data->enabled) {
+		return -EBUSY;
+	}
+
+	bool was = cb_mask(cfg);
+
+	data->win_cb = cb;
+	data->win_user = user;
+	data->wk = 0U;
+	data->wset = 0U;
+	pair_half(data);
+	cb_unmask(cfg, was);
+	return 0;
+}
+
+/* From the window callback (the ADC interrupt). */
+HOT static void ps_stm32_set_pair(const struct device *dev, const struct power_stage_pair *p)
+{
+	const struct ps_stm32_config *cfg = dev->config;
+	struct ps_stm32_data *data = dev->data;
+
+	for (int s = 0; s < 2; s++) {
+		for (int k = 0; k < N_PHASES; k++) {
+			uint16_t d = power_stage_clamp_duty(p->d[s][k], cfg->max_duty);
+
+			data->pend[s][k] = d;
+			data->pend_ccr[s][k] = (uint16_t)duty_to_ccr(data, d);
+		}
+	}
+	data->pend_new = true;
 }
 
 static int ps_stm32_register_deferred(const struct device *dev, power_stage_deferred_cb_t cb,
@@ -1070,6 +1290,8 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 	.get_info = ps_stm32_get_info,
 	.register_deferred = ps_stm32_register_deferred,
 	.pend_deferred = ps_stm32_pend_deferred,
+	.register_win_cb = ps_stm32_register_win_cb,
+	.set_pair = ps_stm32_set_pair,
 };
 
 #define TIMER(n)       DT_INST_PARENT(n)

@@ -1481,6 +1481,7 @@ struct foc_cycle {
 	unsigned int div;                  /**< foc_cycle_cfg.div, 1..#FOC_DIV_MAX. */
 	/** Split cycle: the last pairs published, indexed by seq % #FOC_PAIR_HIST. */
 	struct foc_pair_meta pm[FOC_PAIR_HIST];
+	struct foc_abc w_prev; /**< Window callback: the previous window's last sample. */
 };
 
 /**
@@ -1594,6 +1595,32 @@ FOC_INLINE void foc_fast_trip(struct foc_fast *f, unsigned int bits)
  */
 void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_win *w,
 		    struct foc_status *st, struct foc_pair *p);
+
+/**
+ * \brief Split cycle with the power stage's window callback: one controller
+ *        step on the samples of one window, as if it ran at f_PWM / n.
+ *
+ * Replaces foc_cycle_fast() and foc_cycle_slow() (no fast path): the
+ * driver holds the pair and writes its sets alternately, so the pair and
+ * set behind each sample follow from the pipeline: the pair published by
+ * the step of window w is written in the last period of window w + 1 and
+ * the first n - 1 of window w + 2; a sample shows the write foc_cycle_cfg's
+ * duty delay + 1 periods before it. The inputs are then built as in
+ * foc_cycle_slow(). Over-current is checked on every sample, the bus
+ * voltage once (as foc_cycle_step()); the outputs follow foc_pair.on, at
+ * once.
+ *
+ * \param i The window's samples, oldest first: phase currents, A.
+ * \param n Number of samples in \p i; anything but foc_cycle_cfg.div raises
+ *          #FOC_FAULT_CFG.
+ * \param set0 Set the driver wrote in the window's first period: 0 A, 1 B.
+ * \param vbus Bus voltage at the window's end, V.
+ * \param st Written with this step's status.
+ * \param p Set to the pair for the driver (foc_pair.win is unused).
+ */
+void foc_cycle_win(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_abc *i,
+		   unsigned int n, unsigned int set0, float vbus, struct foc_status *st,
+		   struct foc_pair *p);
 
 /**
  * \brief Speed average, run in the thread (speed.c).

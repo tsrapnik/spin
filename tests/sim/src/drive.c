@@ -114,7 +114,7 @@ void drive_init(struct drive *d, const struct plant_params *prm, const struct fo
 	*d = (struct drive){.rng = 0x12345678U};
 	zassert_equal(plant_init(&d->p, &pp), 0);
 	foc_cycle_init(&d->c, &c);
-	foc_fast_init(&d->f, &d->c);
+	drive_win_put(&d->w, &(struct foc_pair){0});
 	foc_speed_init(&d->sp, &c);
 	foc_seq_init(&d->s, sc);
 	d->div = (unsigned int)(sc->ts / pp.ts + 0.5f);
@@ -164,16 +164,20 @@ void drive_cycle(struct drive *d)
 	struct foc_abc duty;
 
 	if (DRIVE_SPLIT > 1) {
-		struct foc_fast_out o = foc_cycle_fast(&d->f, &d->pair, i, smp.vbus);
+		struct foc_duty_q16 q;
 
-		if (o.done != 0U) {
-			foc_cycle_slow(&d->c, &d->cmd, &d->f.win, &d->st, &d->pair);
+		if (drive_win_period(&d->w, i, &q)) {
+			struct foc_pair p;
+
+			foc_cycle_win(&d->c, &d->cmd, d->w.i, DRIVE_SPLIT, d->w.set0, smp.vbus,
+				      &d->st, &p);
+			drive_win_put(&d->w, &p);
+			d->pwm = p.on != 0U;
 			d->theta_smp = theta;
 		}
-		d->pwm = o.on != 0U;
-		duty = (struct foc_abc){.a = foc_duty_from_q16(o.duty.a),
-					.b = foc_duty_from_q16(o.duty.b),
-					.c = foc_duty_from_q16(o.duty.c)};
+		duty = (struct foc_abc){.a = foc_duty_from_q16(q.a),
+					.b = foc_duty_from_q16(q.b),
+					.c = foc_duty_from_q16(q.c)};
 	} else {
 		duty = foc_cycle_step(&d->c, &d->cmd, i, smp.vbus, &d->st);
 		d->pwm = d->st.state != FOC_STATE_STOP && d->st.state != FOC_STATE_FAULT;

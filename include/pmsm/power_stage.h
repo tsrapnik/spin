@@ -18,14 +18,24 @@
  *      latches at every update). The callback must return well before the
  *      update event.
  *
- * Split cycle (power_stage_info.control_div = N > 1): the per-cycle
- * callback does the little that must happen every period (sample, fault
- * checks, the next duty of a prepared set) and, every N periods, pends the
- * deferred callback with power_stage_pend_deferred(). The deferred callback
- * runs in interrupt context at one priority below the per-cycle one, as
- * soon as that returns, and may take up to N periods: the per-cycle
- * callback preempts it. The driver owns the interrupt vector and its
- * priority.
+ * Split cycle (power_stage_info.control_div = N > 1), window callback
+ * (power_stage_register_win_cb()): the controller runs as if at f_PWM / N.
+ * In the first N - 1 periods of a window the driver only stores the raw
+ * sample and writes the next duty set of the pair it holds (sets A and B
+ * alternate every period); no callback, no checks. At the window's end it
+ * takes over the pair last given with power_stage_set_pair(), writes the
+ * duty, converts the N samples and calls the window callback with them
+ * (oldest first), in interrupt context. Each sample says which set was
+ * written in its period (#POWER_STAGE_FLAG_SET_B). The callback may run
+ * past the next update event: the driver's next period then starts late,
+ * which it tolerates as long as the callback ends within about one more
+ * period. Fault checks in software happen once per window; the hardware
+ * break stays immediate.
+ *
+ * Split cycle, deferred callback (older scheme): the per-cycle callback
+ * does the little that must happen every period and, every N periods,
+ * pends the deferred callback with power_stage_pend_deferred(). That runs
+ * one priority below the per-cycle callback, which preempts it.
  *
  * The callback runs every PWM period whether the outputs are on or off,
  * so the controller sees every sample and can react to state changes.
@@ -64,6 +74,12 @@ extern "C" {
 
 /** \brief The hardware break fired since the previous sample; the outputs are off. */
 #define POWER_STAGE_FLAG_BREAK BIT(0)
+
+/**
+ * \brief Window callback: the duty written in this sample's period was set B
+ *        of the pair (else set A).
+ */
+#define POWER_STAGE_FLAG_SET_B BIT(1)
 
 /** \brief Q16 duty of zero phase voltage (0.5). */
 #define POWER_STAGE_DUTY_HALF 32768U
@@ -124,6 +140,23 @@ typedef void (*power_stage_cb_t)(const struct device *dev, const struct power_st
  */
 typedef void (*power_stage_deferred_cb_t)(const struct device *dev, void *user);
 
+/** \brief Duty pair of the window callback: set A and set B, Q16 per phase (a, b, c). */
+struct power_stage_pair {
+	uint16_t d[2][3];
+};
+
+/**
+ * \brief Window callback (split cycle), called in interrupt context once
+ *        every power_stage_info.control_div periods.
+ *
+ * \param dev The power stage.
+ * \param s The window's samples, oldest first; valid during the call only.
+ * \param n Number of samples (control_div).
+ * \param user As passed to power_stage_register_win_cb().
+ */
+typedef void (*power_stage_win_cb_t)(const struct device *dev, const struct power_stage_sample *s,
+				     unsigned int n, void *user);
+
 /** \cond INTERNAL_HIDDEN */
 __subsystem struct power_stage_driver_api {
 	int (*calibrate_offsets)(const struct device *dev);
@@ -135,6 +168,8 @@ __subsystem struct power_stage_driver_api {
 	int (*register_deferred)(const struct device *dev, power_stage_deferred_cb_t cb,
 				 void *user);
 	void (*pend_deferred)(const struct device *dev);
+	int (*register_win_cb)(const struct device *dev, power_stage_win_cb_t cb, void *user);
+	void (*set_pair)(const struct device *dev, const struct power_stage_pair *p);
 };
 /** \endcond */
 
@@ -232,6 +267,41 @@ static inline int power_stage_register_deferred(const struct device *dev,
 static inline void power_stage_pend_deferred(const struct device *dev)
 {
 	DEVICE_API_GET(power_stage, dev)->pend_deferred(dev);
+}
+
+/**
+ * \brief Register the window callback (split cycle), replacing any previous
+ *        one; with it the per-cycle callback is not called.
+ *
+ * Call with the outputs off. NULL unregisters (back to the per-cycle
+ * callback).
+ *
+ * \retval 0 Done.
+ * \retval -EBUSY The outputs are on.
+ * \retval -ENOTSUP The driver has no window mode, or control_div is 1.
+ */
+static inline int power_stage_register_win_cb(const struct device *dev, power_stage_win_cb_t cb,
+					      void *user)
+{
+	const struct power_stage_driver_api *api = DEVICE_API_GET(power_stage, dev);
+
+	if (api->register_win_cb == NULL) {
+		return -ENOTSUP;
+	}
+	return api->register_win_cb(dev, cb, user);
+}
+
+/**
+ * \brief The duty pair for the next window, from the window callback.
+ *
+ * Taken over at the next window's end (its last period writes the first
+ * duty of it); until then the previous pair goes on. Clamped like
+ * power_stage_set_duty(). power_stage_disable() resets both sets to
+ * #POWER_STAGE_DUTY_HALF.
+ */
+static inline void power_stage_set_pair(const struct device *dev, const struct power_stage_pair *p)
+{
+	DEVICE_API_GET(power_stage, dev)->set_pair(dev, p);
 }
 
 /** \brief Fixed properties of \p dev; valid for the device's lifetime. */

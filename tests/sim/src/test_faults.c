@@ -22,17 +22,17 @@ static void running(struct drive *d)
 
 /*
  * The fault takes the PWM off in this very cycle and latches. With the split
- * cycle the controller state follows at the end of the window.
+ * cycle at the window's end, as if the controller ran at f_PWM / N (the
+ * hardware break covers the periods between).
  */
 static void expect_trip(struct drive *d, unsigned int bit)
 {
 	drive_cycle(d);
+	for (int k = 1; k < DRIVE_SPLIT && d->pwm; k++) {
+		drive_cycle(d);
+	}
 	zassert_false(d->pwm);
 	zassert_equal(d->p.id, 0.0);
-	for (int k = 1; k < DRIVE_SPLIT && d->st.state != FOC_STATE_FAULT; k++) {
-		drive_cycle(d);
-		zassert_false(d->pwm);
-	}
 	zassert_equal(d->st.state, FOC_STATE_FAULT);
 	zassert_true((d->st.faults & bit) != 0U, "faults %x", d->st.faults);
 	/* The sequencer sees it at its next step and stays in FAULT. */

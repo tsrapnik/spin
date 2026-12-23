@@ -57,20 +57,25 @@ struct status_buf {
 
 /*
  * Split cycle (power stage control_div > 1): the per-cycle callback (fast
- * path) and the deferred callback (slow path) exchange the window and the
- * duty pair the same way.
+ * path) and the slow path exchange the window and the duty pair.
  *
- * win: written by the fast path at each window's end, read by the slow
- * path, which the fast path preempts: read like status (retry).
+ * Inline (default): the slow path runs in the per-cycle callback at the
+ * window's end, on the fast path's own window; the pair buffer is written
+ * and read in the same interrupt.
  *
- * pair: written by the slow path, read by the fast path, which the slow
- * path cannot preempt: read like cmd. The status is written by the slow
- * path then, and cmd read there too (the thread cannot preempt it either).
+ * Deferred (CONFIG_PMSM_MOTOR_SPLIT_DEFERRED): win is written by the fast
+ * path at each window's end, read by the slow path, which the fast path
+ * preempts: read like status (retry). pair: written by the slow path, read
+ * by the fast path, which the slow path cannot preempt: read like cmd. The
+ * status is written by the slow path then, and cmd read there too (the
+ * thread cannot preempt it either).
  */
+#if defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 struct win_buf {
 	struct foc_win b[2];
 	atomic_t n;
 };
+#endif
 
 struct pair_buf {
 	struct foc_pair b[2];
@@ -90,8 +95,11 @@ struct motor_data {
 	struct motor_num *num;
 	bool pwm_on;
 #if MOTOR_SPLIT
-	bool split; /* control_div > 1. */
+	bool split;    /* control_div > 1. */
+	bool win_mode; /* Split with the window callback: duties go out as pairs. */
+#if defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 	struct win_buf win;
+#endif
 	struct pair_buf pair;
 #endif
 
@@ -184,9 +192,34 @@ MOTOR_HOT static void trace_step(struct motor_data *d, const struct foc_status *
 #endif
 }
 
+#if MOTOR_SPLIT
+#define MOTOR_WIN_ON(d) ((d)->win_mode)
+#else
+#define MOTOR_WIN_ON(d) false
+#endif
+
+/* One duty for the next period, or (window callback) for both sets of the next window. */
+MOTOR_HOT static void put_duty(const struct device *ps, struct motor_data *d,
+			       const struct motor_duty *duty)
+{
+#if MOTOR_SPLIT
+	if (d->win_mode) {
+		struct power_stage_pair p = {
+			.d = {{duty->a, duty->b, duty->c}, {duty->a, duty->b, duty->c}}};
+
+		power_stage_set_pair(ps, &p);
+		return;
+	}
+#else
+	ARG_UNUSED(d);
+#endif
+	power_stage_set_duty(ps, duty->a, duty->b, duty->c);
+}
+
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 /*
- * Per PWM cycle while the controller is off: the excitation current loop.
+ * Per PWM cycle (window callback: per window) while the controller is off:
+ * the excitation current loop.
  * Returns true if the outputs are to stay on.
  */
 MOTOR_HOT static bool excite_step(const struct device *ps, struct motor_data *d,
@@ -200,7 +233,7 @@ MOTOR_HOT static bool excite_step(const struct device *ps, struct motor_data *d,
 	unsigned int f = motor_num_excite(d->num, s, &duty);
 
 	if (f == 0U) {
-		power_stage_set_duty(ps, duty.a, duty.b, duty.c);
+		put_duty(ps, d, &duty);
 		if (!d->pwm_on) {
 			d->pwm_on = power_stage_enable(ps) == 0;
 			if (!d->pwm_on) {
@@ -218,7 +251,10 @@ MOTOR_HOT static bool excite_step(const struct device *ps, struct motor_data *d,
 }
 #endif
 
-/* The outputs: on with \p duty, or off (excitation, if one runs, instead). */
+/*
+ * The outputs: on with \p duty (NULL: the window callback's pair, set
+ * separately), or off (excitation, if one runs, instead).
+ */
 MOTOR_HOT static void outputs(const struct device *ps, struct motor_data *d,
 			      const struct power_stage_sample *s, bool on,
 			      const struct motor_duty *duty)
@@ -236,7 +272,9 @@ MOTOR_HOT static void outputs(const struct device *ps, struct motor_data *d,
 		d->pwm_on = false;
 		return;
 	}
-	power_stage_set_duty(ps, duty->a, duty->b, duty->c);
+	if (duty != NULL) {
+		put_duty(ps, d, duty);
+	}
 	if (!d->pwm_on) {
 		d->pwm_on = power_stage_enable(ps) == 0;
 		if (!d->pwm_on) {
@@ -247,6 +285,7 @@ MOTOR_HOT static void outputs(const struct device *ps, struct motor_data *d,
 }
 
 #if MOTOR_SPLIT
+#if defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 /*
  * The used part of window \p src. Not a struct assignment: that is a byte-wise
  * memcpy() of the whole window (sized for FOC_DIV_MAX), from flash; measured
@@ -266,7 +305,22 @@ MOTOR_HOT static void win_copy(struct foc_win *dst, const struct foc_win *src)
 	dst->faults = src->faults;
 }
 
-/* Split cycle: the fast path; every control_div periods, publish the window, pend the slow path. */
+/* The slow path on window \p w: the next pair and the status. */
+MOTOR_HOT static void slow_step(struct motor_data *d, const struct foc_win *w)
+{
+	struct status_buf *sb = &d->status;
+	atomic_val_t ns = hot_get(&sb->n);
+	struct foc_status *st = &sb->b[(ns + 1) & 1];
+	const struct foc_cmd *cmd = &d->cmd.b[hot_get(&d->cmd.n) & 1];
+	atomic_val_t np = hot_get(&d->pair.n);
+
+	motor_num_slow(d->num, cmd, w, st, &d->pair.b[(np + 1) & 1]);
+	atomic_inc(&d->pair.n);
+	atomic_inc(&sb->n);
+	trace_step(d, st);
+}
+
+/* Split cycle, deferred callback: the fast path; every control_div periods, pend the slow path. */
 MOTOR_HOT static void on_sample_fast(const struct device *ps, const struct power_stage_sample *s,
 				     struct motor_data *d)
 {
@@ -283,6 +337,46 @@ MOTOR_HOT static void on_sample_fast(const struct device *ps, const struct power
 	outputs(ps, d, s, o.on != 0U,
 		&(struct motor_duty){.a = o.duty.a, .b = o.duty.b, .c = o.duty.c});
 }
+#else
+
+/*
+ * Split cycle, window callback: once per window, as if the controller ran at
+ * f_PWM / control_div: one step on the window's samples (no fast path), its
+ * pair to the driver, which takes it at the next window's end. May run past
+ * the next peak: the driver's next period then starts late.
+ */
+MOTOR_HOT static void on_window(const struct device *ps, const struct power_stage_sample *s,
+				unsigned int n, void *user)
+{
+	struct motor_data *d = user;
+
+	if (n == 0U) {
+		return;
+	}
+
+	struct status_buf *sb = &d->status;
+	atomic_val_t ns = hot_get(&sb->n);
+	struct foc_status *st = &sb->b[(ns + 1) & 1];
+	const struct foc_cmd *cmd = &d->cmd.b[hot_get(&d->cmd.n) & 1];
+	struct foc_pair q;
+
+	motor_num_win(d->num, cmd, s, n, st, &q);
+	atomic_inc(&sb->n);
+	trace_step(d, st);
+	if (q.on != 0U) {
+		struct power_stage_pair pp;
+
+		for (int k = 0; k < 2; k++) {
+			pp.d[k][0] = q.d[k].a;
+			pp.d[k][1] = q.d[k].b;
+			pp.d[k][2] = q.d[k].c;
+		}
+		power_stage_set_pair(ps, &pp);
+	}
+	/* Off: 50 % from power_stage_disable(), or the excitation's pair. */
+	outputs(ps, d, &s[n - 1U], q.on != 0U, NULL);
+}
+#endif
 #endif
 
 /* Per PWM cycle, in interrupt context: no kernel calls. */
@@ -291,7 +385,7 @@ MOTOR_HOT static void on_sample(const struct device *ps, const struct power_stag
 {
 	struct motor_data *d = user;
 
-#if MOTOR_SPLIT
+#if MOTOR_SPLIT && defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 	if (d->split) {
 		on_sample_fast(ps, s, d);
 		return;
@@ -310,7 +404,7 @@ MOTOR_HOT static void on_sample(const struct device *ps, const struct power_stag
 	outputs(ps, d, s, on, &duty);
 }
 
-#if MOTOR_SPLIT
+#if defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 /* Split cycle: the slow path, in the deferred callback (no kernel calls). */
 MOTOR_HOT static void on_deferred(const struct device *ps, void *user)
 {
@@ -324,17 +418,7 @@ MOTOR_HOT static void on_deferred(const struct device *ps, void *user)
 		win_copy(&w, &d->win.b[n1 & 1]);
 		n2 = hot_get(&d->win.n);
 	} while ((unsigned long)n2 - (unsigned long)n1 >= 2U);
-
-	struct status_buf *sb = &d->status;
-	atomic_val_t ns = hot_get(&sb->n);
-	struct foc_status *st = &sb->b[(ns + 1) & 1];
-	const struct foc_cmd *cmd = &d->cmd.b[hot_get(&d->cmd.n) & 1];
-	atomic_val_t np = hot_get(&d->pair.n);
-
-	motor_num_slow(d->num, cmd, &w, st, &d->pair.b[(np + 1) & 1]);
-	atomic_inc(&d->pair.n);
-	atomic_inc(&sb->n);
-	trace_step(d, st);
+	slow_step(d, &w);
 }
 #endif
 
@@ -594,11 +678,18 @@ static int motor_init(const struct device *dev)
 
 #if MOTOR_SPLIT
 	d->split = power_stage_get_info(cfg->ps)->control_div > 1U;
+#if defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 	if (d->split) {
 		ret = power_stage_register_deferred(cfg->ps, on_deferred, d);
 	}
+#else
+	d->win_mode = d->split;
+	if (d->win_mode) {
+		ret = power_stage_register_win_cb(cfg->ps, on_window, d);
+	}
 #endif
-	if (ret == 0) {
+#endif
+	if (ret == 0 && !MOTOR_WIN_ON(d)) {
 		ret = power_stage_register_cb(cfg->ps, on_sample, d);
 	}
 	if (ret != 0) {

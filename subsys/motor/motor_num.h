@@ -41,6 +41,14 @@
 /** \brief 1 with the split cycle built (CONFIG_PMSM_FOC_SPLIT). */
 #define MOTOR_SPLIT IS_ENABLED(CONFIG_PMSM_FOC_SPLIT)
 
+/*
+ * PWM periods per excitation step for control divider \p div: the split
+ * cycle's window callback runs it once per window, the per-cycle and the
+ * deferred schemes every period.
+ */
+#define MOTOR_EX_DIV(div)                                                                          \
+	((MOTOR_SPLIT && !IS_ENABLED(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)) ? (unsigned int)(div) : 1U)
+
 /** \brief Per-device numeric state and devicetree values; defined by the numeric part. */
 struct motor_num;
 struct motor_num_cfg;
@@ -141,11 +149,22 @@ bool motor_num_cycle(struct motor_num *num, const struct power_stage_sample *s,
 struct foc_fast_out motor_num_fast(struct motor_num *num, const struct power_stage_sample *s,
 				   const struct foc_pair *p);
 
+/**
+ * \brief Window callback: one controller step on the window's \p n samples
+ *        (foc_cycle_win()); a break flag in any of them trips.
+ *
+ * \param st Written with this step's status.
+ * \param p Written with the pair for the driver.
+ */
+void motor_num_win(struct motor_num *num, const struct foc_cmd *cmd,
+		   const struct power_stage_sample *s, unsigned int n, struct foc_status *st,
+		   struct foc_pair *p);
+
 /** \brief The window of the fast path (valid at its end, until the next sample). */
 const struct foc_win *motor_num_window(const struct motor_num *num);
 
 /**
- * \brief Split cycle, in the deferred callback: foc_cycle_slow().
+ * \brief Split cycle, in the window (or deferred) callback: foc_cycle_slow().
  *
  * \param st Written with this step's status.
  * \param p Written with the next pair.

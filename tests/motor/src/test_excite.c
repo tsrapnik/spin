@@ -110,8 +110,10 @@ ZTEST(motor_excite, test_tracks_reference)
 	 * 1 and 2 kHz: the loop's closed-loop response stays near 1 up to
 	 * twice its bandwidth (the plain first-order roll-off is offset by the
 	 * peaking from the duty delay): 0.47 / 0.55 A in the sim. With the
-	 * split cycle the excitation runs at the PWM rate (40 kHz): half the
-	 * delay, less peaking, 2 kHz gives 0.35 A.
+	 * split cycle the excitation runs once per window (20 kHz), and its
+	 * duty applies one window later than unsplit (the driver takes a pair
+	 * at the next window's end): more peaking, 2 kHz gives 0.69 A. The
+	 * deferred scheme runs it at the PWM rate (40 kHz): 0.35 A.
 	 */
 	for (int k = 1; k <= 2; k++) {
 		zassert_ok(motor_excite_stop(motor));
@@ -122,8 +124,9 @@ ZTEST(motor_excite, test_tracks_reference)
 		zassert_ok(motor_excite_start(motor, src_fn, &s));
 		k_msleep(40);
 		double lo = (MOTOR_DIV > 1 && k == 2) ? 0.3 : 0.4;
+		double hi = (MOTOR_DIV > 1 && k == 2) ? 0.75 : 0.6;
 
-		zassert_true(s.peak >= lo && s.peak <= 0.6, "%d kHz peak %f A", k, s.peak);
+		zassert_true(s.peak >= lo && s.peak <= hi, "%d kHz peak %f A", k, s.peak);
 	}
 
 	/* Stop: outputs off at return, the current decays, the source is not called any more. */

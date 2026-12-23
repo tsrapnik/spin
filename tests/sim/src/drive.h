@@ -20,10 +20,11 @@
 
 /*
  * Split cycle (CONFIG_TEST_DRIVE_DIV > 1): the PWM runs DRIVE_SPLIT times
- * faster than the controller period drive_cc_t.ts, foc_cycle_fast() every
- * PWM period, foc_cycle_slow() right after the fast path that ends a window
- * (in time, as a deferred interrupt that keeps its budget). Cycle counts
- * (k, div) and plant time (p.ts) are PWM periods.
+ * faster than the controller period drive_cc_t.ts. As a power stage with
+ * the window callback: the samples of a window are stored, the held pair's
+ * sets written in turn, and at the window's end foc_cycle_win() runs; its
+ * pair is taken at the next window's end. Cycle counts (k, div) and plant
+ * time (p.ts) are PWM periods.
  */
 #define DRIVE_SPLIT CONFIG_TEST_DRIVE_DIV
 
@@ -55,6 +56,65 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <pmsm/plant.h>
+
+#if defined(CONFIG_PMSM_FOC_FIXED)
+#include <pmsm/foc_fixed.h>
+#else
+#include <pmsm/foc.h>
+#endif
+
+/** \brief The power stage's side of the window callback (split cycle). */
+struct drive_win {
+	struct foc_abc i[FOC_DIV_MAX]; /**< The window's samples so far. */
+	unsigned int k;                /**< Of them. */
+	unsigned int set;              /**< Set written next. */
+	unsigned int set0;             /**< Set written in the window's first period. */
+	struct foc_duty_q16 pair[2];   /**< Pair being written. */
+	struct foc_duty_q16 pend[2];   /**< Taken at the next window's end. */
+	bool pend_new;
+};
+
+/**
+ * \brief The driver side for one PWM period: store sample \p i, the duty to
+ *        write now in \p q (the pair taken at a window's end first).
+ *
+ * \return true at a window's end: run foc_cycle_win() on w->i, then
+ *         drive_win_put().
+ */
+static inline bool drive_win_period(struct drive_win *w, struct foc_abc i, struct foc_duty_q16 *q)
+{
+	bool end = w->k + 1U >= (unsigned int)DRIVE_SPLIT;
+
+	if (w->k == 0U) {
+		w->set0 = w->set;
+	}
+	w->i[w->k] = i;
+	if (end && w->pend_new) {
+		w->pair[0] = w->pend[0];
+		w->pair[1] = w->pend[1];
+		w->pend_new = false;
+	}
+	*q = w->pair[w->set & 1U];
+	w->set ^= 1U;
+	w->k = end ? 0U : w->k + 1U;
+	return end;
+}
+
+/** \brief The step's pair \p p to the driver side; off: both sets at 50 % at once. */
+static inline void drive_win_put(struct drive_win *w, const struct foc_pair *p)
+{
+	const struct foc_duty_q16 half = {32768U, 32768U, 32768U};
+
+	if (p->on != 0U) {
+		w->pend[0] = p->d[0];
+		w->pend[1] = p->d[1];
+		w->pend_new = true;
+	} else {
+		w->pair[0] = half;
+		w->pair[1] = half;
+		w->pend_new = false;
+	}
+}
 
 #if defined(CONFIG_PMSM_FOC_FIXED)
 
@@ -155,8 +215,7 @@ struct drive {
 	struct plant p;
 	struct foc_cycle fc; /**< The fixed core. */
 	struct foc_speed fsp;
-	struct foc_fast ff; /**< Its fast path (split cycle). */
-	struct foc_pair fpair;
+	struct drive_win w; /**< Split cycle: the window callback's driver side. */
 	struct foc_seq fs;
 	struct foc_status fst;
 	struct foc_cmd fcmd;
@@ -217,9 +276,8 @@ typedef struct foc_cmd drive_cmd_t;
 struct drive {
 	struct plant p;
 	struct foc_cycle c;
-	struct foc_speed sp;  /**< The thread's speed average (before each sequencer step). */
-	struct foc_fast f;    /**< Fast path (split cycle, DRIVE_SPLIT > 1). */
-	struct foc_pair pair; /**< Newest pair of the slow path. */
+	struct foc_speed sp; /**< The thread's speed average (before each sequencer step). */
+	struct drive_win w;  /**< Split cycle: the window callback's driver side. */
 	struct foc_seq s;
 	struct foc_status st;
 	struct foc_cmd cmd;     /**< Latest command, as the ISR sees it. */
@@ -247,11 +305,7 @@ static inline float drive_wrap_pi(float x)
 
 static inline void drive_trip(struct drive *d, unsigned int bits)
 {
-	if (CONFIG_TEST_DRIVE_DIV > 1) {
-		foc_fast_trip(&d->f, bits);
-	} else {
-		foc_cycle_trip(&d->c, bits);
-	}
+	foc_cycle_trip(&d->c, bits);
 }
 
 static inline void drive_start(struct drive *d, float w)

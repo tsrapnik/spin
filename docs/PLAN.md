@@ -90,6 +90,7 @@ The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row
 | Build switch (Claude, 2026-12-17) | `CONFIG_PMSM_FOC_SPLIT` (default n; a `BUILD_ASSERT` asks for it with `control-divider` > 1): with `CONFIG_PMSM_RAM_TEXT` the relocated split code took ≈ 4 KiB SRAM even unused, and the fixed motor_basic on the C542 was at 98 % RAM |
 | Excitation (Claude, 2026-12-17) | `motor_excite_*` keeps its own current loop every PWM period in the fast interrupt (gains from T_PWM) |
 | Where the split lives (user left it to Claude, 2026-12-16) | **Numerics in the cores, trigger in the power stage.** Both cores get `foc_cycle_fast()` (sample capture, fault checks, next duty of the A/B pair) and `foc_cycle_slow()` (the rest); `foc_cycle_step()` stays for N = 1. The power-stage class gets a second, deferred callback at one priority below the per-cycle one, pended by `power_stage_pend_deferred()` from the per-cycle callback; the MCU-specific part (NVIC vector, priority) stays in the driver. `motor_*.c` wires both and pends every N periods. Why: the A/B pair, HFI and fault checks are core logic and testable on the host without Zephyr; only the interrupt mechanism is per MCU, which is the power stage's job |
+| Window callback replaces the deferred interrupt (user, 2026-12-22) | **As if the controller ran at f_PWM / N.** In periods 1..N−1 the driver only stores the raw ADC values and writes the next set of the pair it holds (no conversion, no checks; the hardware break is the instant over-current backup). At the window's end one callback (`power_stage_register_win_cb()`, highest priority, above every kernel interrupt) runs `foc_cycle_win()`: one step on the N samples, checks on the last one, the pair to the driver (`power_stage_set_pair()`, taken at the next window's end). The step may run past the next peak; that period's interrupt starts late (`ps timing` `late2`/`lost` must stay 0). All other interrupts (UART…) run below the motor. Why: no fast path, tags or second callback per period: the split costs one 2 µs interrupt per extra period. `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` keeps the deferred scheme for comparison |
 
 ## Not chosen (recorded so they are not re-evaluated from scratch)
 
@@ -125,8 +126,13 @@ The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row
 
 ### S4 Bench
 - [~] S4.1 (bench) Fixed build at 40 / 20 / 20 kHz on nucleo_c542rc: timing, overruns, HF amplitude, acceptance "Bench".
-  Does not fit: slow step 5 350 cycles vs 3 581 unsplit, LATE at start (LOG.md, "S4 Bench"); open: a cheaper slow
-  path or other rates (user)
+  Window callback (LOG.md, "S4 Window callback: store-only periods, one step per window"): fixed 40 / 20 kHz runs
+  (HFI hold, 150, 400 rpm), ≈ 43 µs per 50 µs window (87 %), `late2`/`lost` 0; unsplit fixed 20 kHz 32.5 µs. Open:
+  split HF angle bias (`test_angle_map_shifts_lock`, `test_hand_snap_back` fail in the fixed split sim), UART drops
+  characters while running (R-28), dead `foc_cycle_fast/slow` in SRAM.
+  Does not fit: slow step 5 350 cycles vs 3 581 unsplit, LATE at start (LOG.md, "S4 Bench"). Cheaper slow path
+  tried: best −9 % (`-O2`), no exact rewrite above −2 % (LOG.md, "S4 Cheaper fixed slow path: tried"). Divider 3
+  (40 / 20 / 13.3 kHz) fits at ≈ 80 %; 36 / 18 / 18 with `-O2` at ≈ 85 %. Open: which (user)
 - [~] S4.2 (bench, user) Float build split (e.g. 72 / 36 / 36): timing, FPU stacking cost; noise and bridge temperature for both
   Float 40 / 20 kHz done: deferred 28..30 µs, end ≤ 44 µs, over 0 when quiet; overruns while typing (UART at
   priority 0); 72 / 36, FPU stacking, bridge temperature open

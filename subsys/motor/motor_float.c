@@ -123,6 +123,25 @@ motor_num_fast(struct motor_num *m, const struct power_stage_sample *s, const st
 	return foc_cycle_fast(&m->fast, p, sample_current(m, s), (float)s->vbus * m->v_lsb);
 }
 
+MOTOR_HOT void motor_num_win(struct motor_num *m, const struct foc_cmd *cmd,
+			     const struct power_stage_sample *s, unsigned int n,
+			     struct foc_status *st, struct foc_pair *p)
+{
+	struct foc_abc i[FOC_DIV_MAX];
+	unsigned int fl = 0U;
+
+	n = MIN(n, FOC_DIV_MAX);
+	for (unsigned int k = 0U; k < n; k++) {
+		i[k] = sample_current(m, &s[k]);
+		fl |= s[k].flags;
+	}
+	if ((fl & POWER_STAGE_FLAG_BREAK) != 0U) {
+		foc_cycle_trip(&m->cycle, FOC_FAULT_EXT);
+	}
+	foc_cycle_win(&m->cycle, cmd, i, n, ((s[0].flags & POWER_STAGE_FLAG_SET_B) != 0U) ? 1U : 0U,
+		      (float)s[n - 1U].vbus * m->v_lsb, st, p);
+}
+
 MOTOR_HOT const struct foc_win *motor_num_window(const struct motor_num *m)
 {
 	return &m->fast.win;
@@ -138,7 +157,7 @@ MOTOR_HOT void motor_num_slow(struct motor_num *m, const struct foc_cmd *cmd,
 
 MOTOR_HOT void motor_num_trip(struct motor_num *m)
 {
-#if MOTOR_SPLIT
+#if MOTOR_SPLIT && defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 	if (m->cycle.div > 1U) {
 		foc_fast_trip(&m->fast, FOC_FAULT_EXT);
 		return;
@@ -550,7 +569,10 @@ int motor_excite_start_at(const struct device *dev, motor_excite_fn fn, void *us
 
 float motor_cycle_period(const struct device *dev)
 {
-	return (float)power_stage_get_info(motor_ps(dev))->ts_ns * 1e-9f;
+	const struct power_stage_info *info = power_stage_get_info(motor_ps(dev));
+
+	return (float)(MOTOR_EX_DIV(CLAMP(info->control_div, 1U, FOC_DIV_MAX)) * info->ts_ns) *
+	       1e-9f;
 }
 
 /*
@@ -584,9 +606,14 @@ static __noinline void init_cycle(struct motor_num *m, const struct power_stage_
 	foc_fast_init(&m->fast, &m->cycle);
 #endif
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
-	/* Every PWM period, in the per-cycle callback, also with a split cycle. */
-	foc_current_init(&m->ex_cur, foc_gains_current(cc.rs, cc.ls, m->cfg->ex_bw_hz), ts_pwm,
-			 cc.max_duty, FOC_ADVANCE_PERIODS * ts_pwm);
+	/*
+	 * Every PWM period in the per-cycle callback; with the split cycle's
+	 * window callback once per window (motor_cycle_period()).
+	 */
+	float ts_ex = (float)MOTOR_EX_DIV(div) * ts_pwm;
+
+	foc_current_init(&m->ex_cur, foc_gains_current(cc.rs, cc.ls, m->cfg->ex_bw_hz), ts_ex,
+			 cc.max_duty, FOC_ADVANCE_PERIODS * ts_ex);
 	m->ex_i_trip = cc.i_trip;
 	m->ex_vbus_min = cc.vbus_min;
 	m->ex_vbus_max = cc.vbus_max;

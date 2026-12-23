@@ -54,6 +54,20 @@ config PMSM_MOTOR_SHELL
 	  (docs/API.md); without a device name they act on the first
 	  pmsm,motor instance.
 
+config PMSM_MOTOR_SPLIT_DEFERRED
+	bool "Split cycle: slow path in the deferred interrupt"
+	depends on PMSM_FOC_SPLIT
+	help
+	  Run the slow path (foc_cycle_slow()) in the power stage's deferred
+	  interrupt, one priority below the per-cycle one, which preempts it
+	  (the first v7 design); the fast path runs in every period's
+	  callback. Off (default): the window callback. The driver only
+	  stores the raw samples in periods 1..N-1 and writes the pair's set;
+	  at the window's end one callback runs the fast path over the N
+	  samples and the slow path, as if the controller ran at f_PWM / N.
+	  It may run past the next counter peak; the next period then starts
+	  late (docs/PLAN.md, v7). Prototype switch for the bench comparison.
+
 config PMSM_MOTOR_TRACE
 	bool "Per-cycle trace buffer"
 	help

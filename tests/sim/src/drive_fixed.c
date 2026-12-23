@@ -286,7 +286,7 @@ void drive_init(struct drive *d, const struct plant_params *prm, const drive_cc_
 	cycle_cfg_of(&c, &cs);
 	seq_cfg_of(&s, sc);
 	foc_cycle_init(&d->fc, &c);
-	foc_fast_init(&d->ff, &d->fc);
+	drive_win_put(&d->w, &(struct foc_pair){0});
 	foc_speed_init(&d->fsp, &c);
 	foc_seq_init(&d->fs, &s);
 	d->div = (unsigned int)(sc->ts / pp.ts + 0.5f);
@@ -354,14 +354,15 @@ void drive_cycle(struct drive *d)
 	struct foc_duty_q16 q;
 
 	if (DRIVE_SPLIT > 1) {
-		struct foc_fast_out o = foc_cycle_fast(&d->ff, &d->fpair, i, vbus);
+		if (drive_win_period(&d->w, i, &q)) {
+			struct foc_pair p;
 
-		if (o.done != 0U) {
-			foc_cycle_slow(&d->fc, &d->fcmd, &d->ff.win, &d->fst, &d->fpair);
+			foc_cycle_win(&d->fc, &d->fcmd, d->w.i, DRIVE_SPLIT, d->w.set0, vbus,
+				      &d->fst, &p);
+			drive_win_put(&d->w, &p);
+			d->pwm = p.on != 0U;
 			d->theta_smp = theta;
 		}
-		d->pwm = o.on != 0U;
-		q = o.duty;
 	} else {
 		q = foc_cycle_step(&d->fc, &d->fcmd, i, vbus, &d->fst);
 		d->pwm = d->fst.state != FOC_STATE_STOP && d->fst.state != FOC_STATE_FAULT;
@@ -386,11 +387,7 @@ double drive_angle_err(const struct drive *d)
 
 void drive_trip(struct drive *d, unsigned int bits)
 {
-	if (DRIVE_SPLIT > 1) {
-		foc_fast_trip(&d->ff, bits);
-	} else {
-		foc_cycle_trip(&d->fc, bits);
-	}
+	foc_cycle_trip(&d->fc, bits);
 }
 
 void drive_start(struct drive *d, float w)

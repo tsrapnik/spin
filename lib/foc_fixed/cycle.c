@@ -592,6 +592,53 @@ static unsigned int fast_check(const struct foc_fast *f, struct foc_abc i, foc_q
 	return b;
 }
 
+/* Window end: take \p p if newer, late count, acknowledge (see lib/foc/cycle.c). */
+static void fast_end(struct foc_fast *f, const struct foc_pair *p, unsigned int n, foc_q vbus)
+{
+	f->win.seq++;
+	f->win.n = n;
+	f->win.vbus = vbus;
+
+	bool fresh = p != NULL && p->seq != f->pair.seq;
+	bool in_time = fresh && p->win + 1U == f->win.seq;
+
+	if (fresh) {
+		f->pair = *p;
+	}
+	if (in_time) {
+		f->late_run = 0U;
+	} else if (f->pair.seq != 0U) {
+		f->late++;
+		f->late_run++;
+	}
+	if (f->late_run >= FOC_LATE_MAX && f->pair.on != 0U) {
+		if (f->faults == 0U) {
+			f->trip_win = f->win.seq;
+		}
+		f->faults |= FOC_FAULT_LATE;
+	}
+	if (f->faults != 0U && (int32_t)(f->pair.win - f->trip_win) >= 0) {
+		f->faults = 0U;
+	}
+	f->win.faults = f->faults;
+}
+
+/* The write of this period: the duty of the next set, and its tag. */
+static void fast_write(struct foc_fast *f, unsigned int last, struct foc_fast_out *o)
+{
+	unsigned char set = f->set & 1U;
+
+	o->on = (f->pair.on != 0U && f->faults == 0U) ? 1U : 0U;
+	if (o->on != 0U) {
+		o->duty = f->pair.d[set];
+	}
+	for (unsigned int k = 0U; k < FOC_DUTY_DELAY_MAX; k++) {
+		f->wr[k] = f->wr[k + 1U];
+	}
+	f->wr[last] = (struct foc_tag){.pair = f->pair.seq, .set = set, .on = o->on};
+	f->set = set ^ 1U;
+}
+
 struct foc_fast_out foc_cycle_fast(struct foc_fast *f, const struct foc_pair *p, struct foc_abc i,
 				   foc_q vbus)
 {
@@ -619,46 +666,10 @@ struct foc_fast_out foc_cycle_fast(struct foc_fast *f, const struct foc_pair *p,
 	f->ext = 0U;
 
 	if (f->k >= n) {
-		f->win.seq++;
-		f->win.n = n;
-		f->win.vbus = vbus;
-
-		bool fresh = p != NULL && p->seq != f->pair.seq;
-		bool in_time = fresh && p->win + 1U == f->win.seq;
-
-		if (fresh) {
-			f->pair = *p;
-		}
-		if (in_time) {
-			f->late_run = 0U;
-		} else if (f->pair.seq != 0U) {
-			f->late++;
-			f->late_run++;
-		}
-		if (f->late_run >= FOC_LATE_MAX && f->pair.on != 0U) {
-			if (f->faults == 0U) {
-				f->trip_win = f->win.seq;
-			}
-			f->faults |= FOC_FAULT_LATE;
-		}
-		if (f->faults != 0U && (int32_t)(f->pair.win - f->trip_win) >= 0) {
-			f->faults = 0U;
-		}
-		f->win.faults = f->faults;
+		fast_end(f, p, n, vbus);
 		o.done = 1U;
 	}
-
-	unsigned char set = f->set & 1U;
-
-	o.on = (f->pair.on != 0U && f->faults == 0U) ? 1U : 0U;
-	if (o.on != 0U) {
-		o.duty = f->pair.d[set];
-	}
-	for (unsigned int k = 0U; k < FOC_DUTY_DELAY_MAX; k++) {
-		f->wr[k] = f->wr[k + 1U];
-	}
-	f->wr[last] = (struct foc_tag){.pair = f->pair.seq, .set = set, .on = o.on};
-	f->set = set ^ 1U;
+	fast_write(f, last, &o);
 	return o;
 }
 
@@ -669,98 +680,99 @@ static const struct foc_pair_meta *meta_of(const struct foc_cycle *c, struct foc
 	return (t.on != 0U && t.pair != 0U && m->seq == t.pair) ? m : NULL;
 }
 
-static foc_q tag_u(const struct foc_pair_meta *m, struct foc_tag t)
-{
-	if (m == NULL) {
-		return 0;
-	}
-	return ((t.set & 1U) != 0U) ? -m->u : m->u;
-}
-
 struct win_in {
 	struct foc_ab fund;
 	struct foc_ab v;
 	struct hf_in hf;
 };
 
-/* Q16 duty sum of n periods to the mean duty (k = 1 / n). */
-static uint16_t duty_mean(struct foc_q_gain k, int32_t sum)
-{
-	int32_t m = foc_q_gmul(k, sum);
-
-	return (uint16_t)((m < 0) ? 0 : ((m > 65535) ? 65535 : m));
-}
-
+/*
+ * The window's inputs. Approximations against a per-sample demodulation:
+ * the HF steps are summed in abc and turned once with the newest pair's axis
+ * (the axis moves by omega T_c between pairs), and the applied voltage is the
+ * one each pair was published with (no per-sample bus voltage).
+ */
 static struct win_in window(const struct foc_cycle *c, const struct foc_win *w, unsigned int n)
 {
-	int32_t da = 0;
-	int32_t db = 0;
-	int32_t dc = 0;
-	struct foc_ab usum = {0, 0};
-	struct foc_dq hsum = {0, 0};
+	/* Saturating int32 sums: few live registers (int64 ones spill on the M33). */
+	struct foc_dq hs = {0, 0};
+	foc_q va = 0;
+	foc_q vb = 0;
 	foc_q asum = 0;
-	unsigned int nh = 0U;
-	foc_ang axis = 0U;
-	struct foc_ab ip = foc_clarke(w->i[0]);
-	struct foc_ab i2 = ip;
-	foc_q u_last = tag_u(meta_of(c, w->tag[0]), w->tag[0]);
-	foc_q u_prev = 0;
+	const struct foc_pair_meta *mh = NULL;
+	const struct foc_pair_meta *m0 = meta_of(c, w->tag[0]);
+	bool hf_last = m0 != NULL && m0->u != 0;
+	bool hf_prev = hf_last;
 
 	for (unsigned int k = 1U; k <= n; k++) {
-		struct foc_ab ik = foc_clarke(w->i[k]);
 		struct foc_tag t = w->tag[k];
 		const struct foc_pair_meta *m = meta_of(c, t);
-		foc_q u = tag_u(m, t);
 
-		if (m != NULL) {
-			struct foc_duty_q16 d = m->d[t.set & 1U];
-
-			da += d.a;
-			db += d.b;
-			dc += d.c;
-			usum.alpha = foc_q_add(usum.alpha, foc_q_mul(u, m->sc.cos));
-			usum.beta = foc_q_add(usum.beta, foc_q_mul(u, m->sc.sin));
-			if (u != 0) {
-				foc_q ea = foc_q_sub(ik.alpha, ip.alpha);
-				foc_q eb = foc_q_sub(ik.beta, ip.beta);
-				struct foc_ab di = (u > 0) ? (struct foc_ab){ea, eb}
-							   : (struct foc_ab){foc_q_sub(0, ea),
-									     foc_q_sub(0, eb)};
-				struct foc_dq x = foc_park(di, m->sc);
-
-				hsum.d = foc_q_add(hsum.d, x.d);
-				hsum.q = foc_q_add(hsum.q, x.q);
-				asum = foc_q_add(asum, foc_q_abs(u));
-				nh++;
-				axis = m->axis;
-			}
-		} else {
-			da += 32768;
-			db += 32768;
-			dc += 32768;
+		hf_prev = hf_last;
+		hf_last = false;
+		if (m == NULL) {
+			continue; /* outputs off: no voltage, no injection */
 		}
-		u_prev = u_last;
-		u_last = u;
-		i2 = ip;
-		ip = ik;
+		va = foc_q_add(va, m->vf.alpha);
+		vb = foc_q_add(vb, m->vf.beta);
+		if (m->u == 0) {
+			continue;
+		}
+
+		const struct foc_abc *x = &w->i[k];
+		const struct foc_abc *y = &w->i[k - 1U];
+		foc_q da = foc_q_sub(x->a, y->a);
+		foc_q db = foc_q_sub(x->b, y->b);
+		foc_q dc = foc_q_sub(x->c, y->c);
+
+		struct foc_dq hk = foc_park(foc_clarke((struct foc_abc){da, db, dc}), m->sc);
+
+		/* + for +u along the axis: set A of a pair with u > 0. */
+		if (((t.set & 1U) == 0U) == (m->u > 0)) {
+			hs.d = foc_q_add(hs.d, hk.d);
+			hs.q = foc_q_add(hs.q, hk.q);
+		} else {
+			hs.d = foc_q_sub(hs.d, hk.d);
+			hs.q = foc_q_sub(hs.q, hk.q);
+		}
+		asum = foc_q_add(asum, foc_q_abs(m->u));
+		mh = m;
+		hf_last = true;
 	}
 
-	struct win_in r = {.fund = ip};
-	struct foc_duty_q16 dm = {duty_mean(c->k_div, da), duty_mean(c->k_div, db),
-				  duty_mean(c->k_div, dc)};
-	struct foc_ab vd = foc_duty_to_ab(dm, w->vbus);
+	struct win_in r;
+	const struct foc_abc *x = &w->i[n];
 
-	if (u_last != 0 || u_prev != 0) {
-		r.fund.alpha = (foc_q)(((int64_t)ip.alpha + i2.alpha) >> 1);
-		r.fund.beta = (foc_q)(((int64_t)ip.beta + i2.beta) >> 1);
+	/* Injection in the last two periods: the mean of the two samples cancels it. */
+	if (hf_last || hf_prev) {
+		const struct foc_abc *y = &w->i[n - 1U];
+		struct foc_abc mid = {(foc_q)(((int64_t)x->a + y->a) >> 1),
+				      (foc_q)(((int64_t)x->b + y->b) >> 1),
+				      (foc_q)(((int64_t)x->c + y->c) >> 1)};
+
+		r.fund = foc_clarke(mid);
+	} else {
+		r.fund = foc_clarke(*x);
 	}
-	r.v.alpha = foc_q_sub(vd.alpha, foc_q_gmul(c->k_div, usum.alpha));
-	r.v.beta = foc_q_sub(vd.beta, foc_q_gmul(c->k_div, usum.beta));
-	if (nh > 0U) {
-		r.hf = (struct hf_in){.valid = 1U, .d = hsum, .u = asum, .axis = axis};
+	if (n == 2U) {
+		r.v.alpha = va / 2;
+		r.v.beta = vb / 2;
+	} else {
+		r.v.alpha = foc_q_gmul_big(c->k_div, va);
+		r.v.beta = foc_q_gmul_big(c->k_div, vb);
+	}
+	r.hf.valid = 0U;
+	if (mh != NULL) {
+		r.hf.valid = 1U;
+		r.hf.d = hs;
+		r.hf.u = asum;
+		r.hf.axis = mh->axis;
 	}
 	return r;
 }
+
+static void slow_body(struct foc_cycle *c, const struct foc_cmd *cmd, const struct win_in *in,
+		      foc_q vbus, struct foc_status *st, struct foc_pair *p);
 
 void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_win *w,
 		    struct foc_status *st, struct foc_pair *p)
@@ -781,42 +793,218 @@ void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct
 	}
 	p->seq = c->seq;
 
+	struct win_in in = window(c, w, n);
+
+	slow_body(c, cmd, &in, vbus, st, p);
+}
+
+/* After enter(): estimation, current loop, both sets of the pair, status. */
+static void slow_body(struct foc_cycle *c, const struct foc_cmd *cmd, const struct win_in *in,
+		      foc_q vbus, struct foc_status *st, struct foc_pair *p)
+{
 	foc_q w_f = foc_q_clamp(cmd->w_forced, -c->w_max, c->w_max);
 	struct foc_pair_meta *m = &c->pm[c->seq % FOC_PAIR_HIST];
-	struct win_in in = window(c, w, n);
 	foc_q vh = 0;
 	bool closed;
 
 	if (c->hfi_on != 0U) {
 		check_flip(c, cmd);
-		measure(c, cmd, &in.hf);
-		track_hfi(c, cmd, in.fund, in.v, &in.hf, w_f);
+		measure(c, cmd, &in->hf);
+		track_hfi(c, cmd, in->fund, in->v, &in->hf, w_f);
 		closed = closed_loop(c);
 		vh = foc_q_mul(c->hfi_level, c->hfi_vh);
 	} else {
-		track_emf(c, cmd, in.fund, in.v, w_f);
+		track_emf(c, cmd, in->fund, in->v, w_f);
 		closed = (c->state == FOC_STATE_RUN);
 	}
 
 	foc_ang theta = closed ? c->pll.theta : c->theta_f;
 	foc_q omega = closed ? c->pll.omega : w_f;
 	foc_q vmax = foc_q_sub(foc_svpwm_vmax(vbus, c->cur.max_duty), vh);
-	struct foc_ab vc = foc_current_step_sc(&c->cur, in.fund, vmax, theta, sincos_of(c, theta),
+	struct foc_ab vc = foc_current_step_sc(&c->cur, in->fund, vmax, theta, sincos_of(c, theta),
 					       omega, clamp_ref(c, cmd->i_ref));
-	struct foc_ab vi = {foc_q_mul(vh, c->cur.sc_v.cos), foc_q_mul(vh, c->cur.sc_v.sin)};
-	struct foc_ab va = {foc_q_add(vc.alpha, vi.alpha), foc_q_add(vc.beta, vi.beta)};
-	struct foc_ab vb = {foc_q_sub(vc.alpha, vi.alpha), foc_q_sub(vc.beta, vi.beta)};
-
 	m->seq = c->seq;
-	m->d[0] = foc_svpwm(va, vbus, c->cur.max_duty);
-	m->d[1] = foc_svpwm(vb, vbus, c->cur.max_duty);
+	/*
+	 * vc is limited to foc_svpwm_vmax() - vh, so set A does not clamp (B only
+	 * near that limit, slightly): the applied voltage without the injection
+	 * is vc, no duty-to-voltage step.
+	 */
+	foc_svpwm_hf(vc, vh, c->cur.sc_v, vbus, c->cur.max_duty, p->d);
+	m->vf = vc;
 	m->u = vh;
 	m->axis = c->cur.theta_v;
 	m->sc = c->cur.sc_v;
-	p->d[0] = m->d[0];
-	p->d[1] = m->d[1];
 	p->on = 1U;
 	fill_status(c, st, vbus);
+}
+
+/*
+ * Window callback: the pair Q_x that drove sample k, after enter() (c->seq
+ * is this step's pair, Q_w). The driver writes Q_(w-2) in periods 0..n-2 of
+ * window w and Q_(w-1) in its last one (it takes a pair at the window's end,
+ * before the write); sample k shows the write of period k - lag. Returns
+ * x for sample -1 (the previous window's last); from there x grows by one
+ * at every write of a window's last period.
+ */
+static uint32_t pair_before(const struct foc_cycle *c, unsigned int n, unsigned int lag,
+			    unsigned int *r)
+{
+	int g = -1 - (int)lag;
+	uint32_t s = c->seq;
+
+	while (g < 0) {
+		g += (int)n;
+		s--;
+	}
+	*r = (unsigned int)g;
+	return s - (((unsigned int)g == n - 1U) ? 1U : 2U);
+}
+
+/* The published pair \p s, or NULL (outputs off, or no longer known). */
+static const struct foc_pair_meta *meta_seq(const struct foc_cycle *c, uint32_t s)
+{
+	const struct foc_pair_meta *m = &c->pm[s % FOC_PAIR_HIST];
+
+	return (s != 0U && m->seq == s) ? m : NULL;
+}
+
+/*
+ * The window's inputs from its samples, as if the controller ran at
+ * f_PWM / n. The HF steps (consecutive-sample differences, signed by the
+ * set's injection) are summed in abc and demodulated once, in the mean axis
+ * of the pairs that drove them: they differ by omega T_c, which the
+ * unnormalised mean of their sin/cos follows to second order.
+ */
+static struct win_in window_n(const struct foc_cycle *c, const struct foc_abc *i, unsigned int n,
+			      unsigned int set0)
+{
+	struct foc_abc hs = {0, 0, 0};
+	foc_q va = 0;
+	foc_q vb = 0;
+	foc_q asum = 0;
+	foc_q sc_s = 0;
+	foc_q sc_c = 0;
+	unsigned int nh = 0U;
+	const struct foc_pair_meta *mh = NULL;
+	unsigned int lag = c->hist.delay + 1U;
+	unsigned int wr;
+	uint32_t s = pair_before(c, n, lag, &wr);
+	const struct foc_pair_meta *m = meta_seq(c, s);
+	bool hf_last = m != NULL && m->u != 0;
+	bool hf_prev = hf_last;
+	const struct foc_abc *y = &c->w_prev;
+
+	for (unsigned int k = 0U; k < n; k++) {
+		const struct foc_abc *x = &i[k];
+		/* The set of the write of period k - lag (sets alternate every period). */
+		unsigned int set = (set0 ^ (k - lag)) & 1U;
+
+		if (++wr == n) {
+			wr = 0U;
+		}
+		if (wr == n - 1U) {
+			m = meta_seq(c, ++s);
+		}
+
+		hf_prev = hf_last;
+		hf_last = false;
+		if (m != NULL) {
+			va = foc_q_add(va, m->vf.alpha);
+			vb = foc_q_add(vb, m->vf.beta);
+			if (m->u != 0) {
+				/* + for +u along the axis: set A of a pair with u > 0. */
+				if ((set == 0U) == (m->u > 0)) {
+					hs.a = foc_q_add(hs.a, foc_q_sub(x->a, y->a));
+					hs.b = foc_q_add(hs.b, foc_q_sub(x->b, y->b));
+					hs.c = foc_q_add(hs.c, foc_q_sub(x->c, y->c));
+				} else {
+					hs.a = foc_q_sub(hs.a, foc_q_sub(x->a, y->a));
+					hs.b = foc_q_sub(hs.b, foc_q_sub(x->b, y->b));
+					hs.c = foc_q_sub(hs.c, foc_q_sub(x->c, y->c));
+				}
+				if (mh != m) {
+					sc_s += m->sc.sin >> 1;
+					sc_c += m->sc.cos >> 1;
+					nh++;
+				}
+				asum = foc_q_add(asum, foc_q_abs(m->u));
+				mh = m;
+				hf_last = true;
+			}
+		}
+		y = x;
+	}
+
+	struct win_in r;
+	const struct foc_abc *x = &i[n - 1U];
+
+	/* Injection in the last two periods: the mean of the two samples cancels it. */
+	if (hf_last || hf_prev) {
+		const struct foc_abc *z = (n >= 2U) ? &i[n - 2U] : &c->w_prev;
+		struct foc_abc mid = {(foc_q)(((int64_t)x->a + z->a) >> 1),
+				      (foc_q)(((int64_t)x->b + z->b) >> 1),
+				      (foc_q)(((int64_t)x->c + z->c) >> 1)};
+
+		r.fund = foc_clarke(mid);
+	} else {
+		r.fund = foc_clarke(*x);
+	}
+	if (n == 2U) {
+		r.v.alpha = va / 2;
+		r.v.beta = vb / 2;
+	} else {
+		r.v.alpha = foc_q_gmul_big(c->k_div, va);
+		r.v.beta = foc_q_gmul_big(c->k_div, vb);
+	}
+	r.hf.valid = 0U;
+	if (mh != NULL) {
+		/* Two pairs: their mean axis; one (or more, rare): the newest. */
+		struct foc_q_sincos sc = mh->sc;
+
+		if (nh == 2U) {
+			sc.sin = sc_s;
+			sc.cos = sc_c;
+		}
+		r.hf.valid = 1U;
+		r.hf.d = foc_park(foc_clarke(hs), sc);
+		r.hf.u = asum;
+		r.hf.axis = mh->axis;
+	}
+	return r;
+}
+
+void foc_cycle_win(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_abc *i,
+		   unsigned int n, unsigned int set0, foc_q vbus, struct foc_status *st,
+		   struct foc_pair *p)
+{
+	const struct foc_duty_q16 half = {32768U, 32768U, 32768U};
+
+	p->d[0] = half;
+	p->d[1] = half;
+	p->on = 0U;
+	if (n == 0U || n != c->div) {
+		/* Not the divider the driver was set up with: the pipeline is unknown. */
+		foc_cycle_trip(c, FOC_FAULT_CFG);
+		n = 0U;
+	}
+
+	/*
+	 * As at f_PWM / n: the checks (enter()) on the window's last sample only;
+	 * between those the hardware break is the instant over-current trip.
+	 */
+	const struct foc_abc *last = (n > 0U) ? &i[n - 1U] : &c->w_prev;
+	bool on = enter(c, cmd, *last, vbus, 0U);
+
+	p->seq = c->seq;
+	p->win = c->seq;
+	if (on) {
+		struct win_in in = window_n(c, i, n, set0);
+
+		slow_body(c, cmd, &in, vbus, st, p);
+	} else {
+		fill_status(c, st, vbus);
+	}
+	c->w_prev = *last;
 }
 
 #endif /* !FOC_NO_SPLIT */

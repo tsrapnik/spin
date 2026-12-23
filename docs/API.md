@@ -142,6 +142,7 @@ and optional `aux-adc-channels` for slow inputs such as a pot. The sim power sta
 | `CONFIG_PMSM_FOC` | selected | Math core |
 | `CONFIG_PMSM_FOC_FLOAT` / `CONFIG_PMSM_FOC_FIXED` | float | Number format (choice). Float selects `FPU` + `FPU_SHARING`; fixed needs no FPU (set `CONFIG_FPU=n` on a part without one) |
 | `CONFIG_PMSM_PLANT` | selected by the sim stage | Plant model (sim only) |
+| `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` | n | Split cycle with the deferred interrupt (`foc_cycle_fast/slow`) instead of the window callback; prototype switch |
 | `CONFIG_PMSM_FOC_SPLIT` | n | Split cycle: `foc_cycle_fast/slow` and their use in the motor device; required with `control-divider` > 1 (build assertion) |
 | `CONFIG_PMSM_RAM_TEXT` | y with the STM32 stage | Per-cycle code in SRAM (≈ 9 KiB float, ≈ 15 KiB fixed) |
 | `CONFIG_PMSM_MOTOR` | y from the devicetree | Motor devices |
@@ -167,7 +168,9 @@ in [DESIGN.md](DESIGN.md#power-stage-api-includepmsmpower_stageh)):
   `set_duty` (Q16 `uint16_t`, value / 65536; clamped to [65536 − max_duty, max_duty], latched at the next update
   event; `power_stage_clamp_duty()`, `POWER_STAGE_Q16_PERMILLE()` for drivers), `register_cb`, `get_info`
   (`ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv`, `max_duty` in Q16, `duty_delay`, `control_div`).
-- Split cycle: `register_deferred` (a second callback, in interrupt context one priority below the per-cycle one;
+- Split cycle: `register_win_cb` (one callback per window of `control_div` periods with all samples, flag
+  `POWER_STAGE_FLAG_SET_B` per sample; periods 1..N−1 only store) and `set_pair` (`struct power_stage_pair`, the two
+  duty sets, taken at the next window's end); `-ENOTSUP` with N = 1. Deferred scheme: `register_deferred` (a second callback, in interrupt context one priority below the per-cycle one;
   `-ENOTSUP` without a vector) and `pend_deferred` (from the per-cycle callback; merged while pending).
 - Samples in raw hardware units: currents `int16_t` counts with the offset removed, bus voltage `uint16_t`
   counts; one multiply by the `*_lsb_*` value gives A or V. `include/pmsm/power_stage_scale.h` gives the same
@@ -209,7 +212,7 @@ measurement (header comment, "Non-finite values").
 | HF injection | `struct foc_hfi`, `foc_hfi_init/reset/split/error/eps/inject/applied/axis/cur` | `foc.h` (per-cycle, inline), `hfi.c` |
 | Harmonics | `struct foc_harm`, `foc_harm_eval(_n)`, `struct foc_harm_fit` + `foc_harm_fit_init/add/get` | `harm.c` |
 | Per-cycle controller (ISR) | `struct foc_cycle_cfg`, `foc_cycle_init`, `foc_cycle_step`, `foc_cycle_trip` | `cycle.c` |
-| Split cycle (`cfg.div` N > 1) | fast path `struct foc_fast`, `foc_fast_init`, `foc_cycle_fast`, `foc_fast_trip`; slow path `foc_cycle_slow`; handoff `struct foc_win` (N + 1 samples with tags), `struct foc_pair` (duty sets A/B); `FOC_DIV_MAX`, `FOC_LATE_MAX`, `FOC_FAULT_LATE` | `cycle.c` |
+| Split cycle (`cfg.div` N > 1) | window callback: `foc_cycle_win` (one step on a window's samples); deferred scheme: fast path `struct foc_fast`, `foc_fast_init`, `foc_cycle_fast`, `foc_fast_trip`; slow path `foc_cycle_slow`; handoff `struct foc_win` (N + 1 samples with tags), `struct foc_pair` (duty sets A/B); `FOC_DIV_MAX`, `FOC_LATE_MAX`, `FOC_FAULT_LATE` | `cycle.c` |
 | Speed average (thread) | `struct foc_speed`, `foc_speed_init/step`: 60° average of the cycle's angle ring + low-pass, every sequencer step before `foc_seq_step()`; the result goes into `foc_status.omega_f` and the sequencer forwards it in `foc_cmd.omega_f`; `FOC_OMEGA_AVG_MAX` 240 cycles (controller periods when split) | `speed.c` |
 | Sequencer (thread) | `struct foc_seq_cfg`, `foc_seq_init/step/start/stop`, `foc_seq_set_speed/position/current`, `foc_seq_set_gains/speed_filter/observer/observer_feedback`, detent: `foc_seq_set_detent(_mech)`, `foc_seq_fit_start/stop(_mech)`, `foc_seq_mech_align_start/stop` | `seq.c` |
 

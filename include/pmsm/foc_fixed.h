@@ -778,6 +778,23 @@ FOC_INLINE foc_q foc_svpwm_vmax(foc_q vbus, uint16_t max_duty)
  */
 struct foc_duty_q16 foc_svpwm(struct foc_ab v, foc_q vbus, uint16_t max_duty);
 
+/**
+ * \brief The two duty sets of the split cycle: set A = foc_svpwm(\p v +
+ *        \p vh (cos, sin)), set B with the line voltages of \p v - \p vh
+ *        (cos, sin) and the common mode of A.
+ *
+ * Set B costs no second SVPWM: it is A less 2 Clarke^-1(vh (cos, sin)) /
+ * vbus. Both clamped to [65536 - max_duty, max_duty]. With |v| + |vh| within
+ * foc_svpwm_vmax() set A never clamps; B, centred for A rather than for
+ * itself, can clamp near that limit (by up to (1 - sqrt(3)/2) vh). \p vbus below
+ * #FOC_SVPWM_VBUS_MIN gives 32768 on all phases.
+ *
+ * \param sc sin/cos of the injection axis (|sin|, |cos| <= 1).
+ * \param d  Out: d[0] set A, d[1] set B.
+ */
+void foc_svpwm_hf(struct foc_ab v, foc_q vh, struct foc_q_sincos sc, foc_q vbus, uint16_t max_duty,
+		  struct foc_duty_q16 d[2]);
+
 /** \brief Applied alpha/beta voltage of Q16 duties: Clarke(d) vbus. */
 FOC_INLINE struct foc_ab foc_duty_to_ab(struct foc_duty_q16 d, foc_q vbus)
 {
@@ -1164,11 +1181,11 @@ struct foc_pair {
 
 /** \brief What the slow step remembers of a pair it published. */
 struct foc_pair_meta {
-	uint32_t seq;             /**< foc_pair.seq; matched against foc_tag.pair. */
-	struct foc_duty_q16 d[2]; /**< Duties of sets A and B. */
-	foc_q u;                  /**< Injection amplitude of set A (B: -u). */
-	foc_ang axis;             /**< Injection axis. */
-	struct foc_q_sincos sc;   /**< sin/cos of axis. */
+	uint32_t seq;           /**< foc_pair.seq; matched against foc_tag.pair. */
+	struct foc_ab vf;       /**< Voltage without the injection (the current loop's output). */
+	foc_q u;                /**< Injection amplitude of set A (B: -u). */
+	foc_ang axis;           /**< Injection axis. */
+	struct foc_q_sincos sc; /**< sin/cos of axis. */
 };
 
 /** \} */
@@ -1225,6 +1242,7 @@ struct foc_cycle {
 	unsigned int div;                       /**< foc_cycle_cfg.div, 1..#FOC_DIV_MAX. */
 	struct foc_q_gain k_div;                /**< 1 / div. */
 	struct foc_pair_meta pm[FOC_PAIR_HIST]; /**< Split cycle: the last pairs published. */
+	struct foc_abc w_prev; /**< Window callback: the previous window's last sample. */
 };
 
 /** \brief Compute gains and limits; start in STOP (as pmsm/foc.h). */
@@ -1285,6 +1303,11 @@ FOC_INLINE void foc_fast_trip(struct foc_fast *f, unsigned int bits)
 /** \brief One controller step on a window (as pmsm/foc.h). */
 void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_win *w,
 		    struct foc_status *st, struct foc_pair *p);
+
+/** \brief One controller step on a window's samples (as pmsm/foc.h). */
+void foc_cycle_win(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_abc *i,
+		   unsigned int n, unsigned int set0, foc_q vbus, struct foc_status *st,
+		   struct foc_pair *p);
 
 /**
  * \brief Speed average of the thread (as pmsm/foc.h, struct foc_speed).

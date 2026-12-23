@@ -101,10 +101,13 @@ ZTEST(motor, test_break_fault)
 	zassert_within(plant_get().wm, 50.0, 2.5);
 }
 
-/* Split cycle: a slow path that stops answering in time switches the outputs off. */
+/*
+ * Split cycle, slow path in the deferred interrupt: one that stops answering
+ * in time switches the outputs off. Inline (default) it cannot be late.
+ */
 ZTEST(motor, test_late_fault)
 {
-	if (MOTOR_DIV == 1) {
+	if (MOTOR_DIV == 1 || !IS_ENABLED(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)) {
 		ztest_test_skip();
 	}
 	zassert_ok(motor_start(motor, mv(50.0)));

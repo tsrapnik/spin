@@ -1220,11 +1220,20 @@ static int cmd_ps_timing(const struct shell *sh, size_t argc, char **argv)
 		    t.run_max_ns, pct(t.run_max_ns, info->ts_ns));
 	shell_print(sh, "  end     max %u (%u %% of the period)", t.end_max_ns,
 		    pct(t.end_max_ns, info->ts_ns));
-	shell_print(sh, "  late    %u (ended after the next peak; must be 0)", t.late);
-	if (t.late != 0U) {
-		shell_warn(sh, "ADC interrupt overran the period %u times", t.late);
-	}
 	if (info->control_div > 1U) {
+		/* Inline split: the controller step may end after the next peak. */
+		shell_print(sh, "  late    %u (ended after the next peak; up to 1 per %u)", t.late,
+			    info->control_div);
+	} else {
+		shell_print(sh, "  late    %u (ended after the next peak; must be 0)", t.late);
+	}
+	shell_print(sh, "  late2   %u (two in a row: a duty missed its peak; must be 0)", t.late2);
+	shell_print(sh, "  lost    %u (ended after the second peak; must be 0)", t.lost);
+	if ((info->control_div <= 1U && t.late != 0U) || t.late2 != 0U || t.lost != 0U) {
+		shell_warn(sh, "ADC interrupt overran: late %u, late2 %u, lost %u", t.late, t.late2,
+			   t.lost);
+	}
+	if (info->control_div > 1U && t.def_n > 0U) {
 		uint32_t tc = info->control_div * info->ts_ns;
 
 		shell_print(sh, "deferred (controller, every %u periods): %u runs",

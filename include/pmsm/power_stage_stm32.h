@@ -33,9 +33,19 @@ struct power_stage_stm32_timing {
 	uint32_t end_max_ns;   /**< Latest exit after the peak. */
 	/**
 	 * Interrupts that ended after the next peak: the duty they wrote was
-	 * latched one period late. Must stay 0.
+	 * latched one period late. Must stay 0 unsplit; with the inline split
+	 * cycle (control-divider > 1) the controller step may do so once per
+	 * window, see \p late2.
 	 */
 	uint32_t late;
+	/**
+	 * Interrupts that ended after the next peak right after one that did:
+	 * with the split cycle the one after the controller step missed its
+	 * peak. Must stay 0.
+	 */
+	uint32_t late2;
+	/** Interrupts that ended after the second peak: samples lost. Must stay 0. */
+	uint32_t lost;
 	uint32_t def_n;       /**< Deferred callbacks measured (split cycle). */
 	uint32_t def_mean_ns; /**< Mean deferred run time, preemptions included. */
 	uint32_t def_max_ns;  /**< Longest deferred run time, likewise. */

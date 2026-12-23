@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Split cycle (`control-divider` N > 1) runs as if at f_PWM / N: new power-stage window callback
+  (`power_stage_register_win_cb()`, `power_stage_set_pair()`, `struct power_stage_pair`, `POWER_STAGE_FLAG_SET_B`;
+  STM32 and sim drivers) and `foc_cycle_win()` in both cores. Periods 1..N−1 only store the raw samples (STM32:
+  2 µs); checks on the window's last sample. Fixed 40 / 20 kHz runs on the nucleo (≈ 87 % CPU). The deferred scheme
+  stays behind `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED`. `ps timing` gains `late2` and `lost`. Fixed core:
+  `foc_svpwm_hf()`, `foc_pair_meta.d` removed.
 - Faster per-cycle code (v8, LOG.md "v8"): `foc_cycle_step` at 150 rpm (HF injection) on the nucleo 4 197 → 3 581
   cycles fixed, 2 362 → 1 985 float; stopped ISR 7.1 → 6.1–6.2 µs. Bit-identical except the speed average timing,
   the fixed square roots (≤ 3e-6) and two float changes of about 1 ulp.

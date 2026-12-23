@@ -3242,3 +3242,114 @@ Cycles per controller step at 150 rpm:
   `window()` has no flash calls; it calls `duty_mean()` 3 times and `foc_q_gmul_slow_` twice (the 1/N gain).
   `foc_q_gmul_slow_` per step: 0.05 in both builds (wrapped count), so no gain fell off the inline path.
 - Unsplit regression: 3 799 against v8's 3 581 in the same app (+218, 6 %); bench ISR +0.6 µs. Not explained yet.
+
+### S4 Cheaper fixed slow path: tried (2026-12-22)
+
+Same per-function app as above (scratch), DWT around `foc_cycle_slow()`, 150 rpm, 144 MHz, SRAM; baseline reproduced
+exactly (4 977 / 5 095 / 4 667 at hold / 150 / 400 rpm). Target was ≈ −1 000 cycles (LOG.md, "S4 Bench").
+
+| Change (divider 2) | hold | 150 rpm | 400 rpm | Kept |
+|---|---|---|---|---|
+| baseline `-Os` | 4 977 | 5 095 | 4 667 | — |
+| `window()` grouped by pair (one Clarke + Park per pair, int64 sums) | 5 769 | 5 887 | 4 881 | no |
+| `window()` v2: per-set duty differences and injection vector precomputed in `foc_pair_meta`, no `duty_mean()` | 4 915 | 5 032 | 4 527 | no |
+| v2 + one SVPWM call for both sets (shared `foc_q_recip()`) | 4 951 | 5 068 | 4 549 | no |
+| baseline, whole app `-O2` | 4 569 | 4 651 | 4 222 | — |
+| v2, whole app `-O2` | 4 565 | 4 648 | 4 050 | — |
+
+- Grouping: the generic-N loop holds ≈ 20 live 64-bit values; GCC spills them and copies the group structs
+  (first build also called `memset` in flash for two compound literals: 6 609). With N = 2 a window usually
+  holds two pairs anyway (the delayed tag), so there is nothing to share.
+- v2 alone: `window()` 1 142 → 1 005 cycles, total −63 (meta writes and code alignment eat the rest; moving code
+  shifts any function by ±20 cycles). At `-O2` it gains nothing with HFI.
+- Shared reciprocal: no gain. `foc_q_recip()` costs little; most of `foc_svpwm()` is the inverse Clarke,
+  min/max and three saturating duty scalings, which stay per set.
+- CPI ≈ 2–2.5 over the slow step (≈ 400 instructions in `window()` for 1 005 cycles): the cost follows the
+  instruction count of the saturating Q3.28 code, spread over the whole step (observer 516, PLL mix 908,
+  current loop 971 incl. PI, SVPWM 2 × 423). No single part saves 1 000.
+- ADC ISR (motor_basic fixed split, motor stopped, temporary DWT probes): ≈ 955 cycles per period. Flags 38,
+  ADC reads 62, offsets/shortest window/break poll 137, callback 635 (fast path incl. sample conversion 213,
+  window copy + pend 80 per period, outputs 122), duty shift 28, `timing_record` 55. Spread too; ≈ 1 500 cycles
+  per window at divider 2 go to the ISR glue, twice that of the unsplit cycle.
+- **Divider 3** (committed code, `-Os`): slow step 5 417 / 5 426 cycles (hold / 150 rpm), fast 227 per period.
+  At 40 kHz: 37.7 µs + 3 × 6.8 µs ISR + ≈ 1.5 µs ≈ 60 µs of the 75 µs window (≈ 80 %), injection still 20 kHz,
+  controller 13.3 kHz.
+- Budget at divider 2 with the best result (`-O2`, 4 650 ≈ 32.3 µs): ≈ 47 µs of 50 µs at 40 kHz (94 %), of
+  55.6 µs at 36 kHz (85 %). `-O2` for lib/foc_fixed alone not measured for RAM (motor_basic split at 94 % of
+  64 KiB with `CONFIG_PMSM_RAM_TEXT`).
+
+### S4 Split overhead against unsplit, second pass (2026-12-22)
+
+Per 50 µs at 40 / 20 kHz the split did more work than the unsplit cycle at 20 kHz: two ADC interrupts (≈ 740
+cycles of glue each) and a slow step of 5 095 cycles against one ISR and 3 799 (bench app, 150 rpm). CPI over
+this code is ≈ 2–2.5 from SRAM (one SRAM on the C542; flash with ICACHE is worse in the drive: 6 680), so cycles
+follow the instruction count.
+
+| Change (fixed core, divider 2, 150 rpm) | Slow step |
+|---|---|
+| baseline | 5 095 |
+| set B from set A: `foc_svpwm_hf()`, A by SVPWM, B = A − 2 Clarke⁻¹(v_h)/v_bus (A's common mode; one reciprocal) | |
+| applied voltage of a pair = v_c (the current loop keeps v_c within `svpwm_vmax` − v_h, so A never clamps) | |
+| `window()`: no per-sample duty means; saturating int32 sums (int64 ones spilled: 107 of ≈ 400 instructions were loads/stores) | 4 308 |
+| per-sample axis for the HF steps again (one Park per HF sample) | 4 400 |
+
+- Stages with probes (150 rpm): `window()` 654, both duty sets + pair data 728 (was 519 + 358 + 138), the
+  rest as before (observer + PLL 1 833, current loop 785, `enter()` 228).
+- HF steps summed in abc and turned once with the newest pair's axis (4 308): `sim_position.test_repeatability`
+  trend 0.50° (limit < 0.5°; baseline 0.44°). With the per-sample axis: 0.33°, passes.
+- `sim_low_speed.test_1rpm` asserts the stick-slip baseline (stuck > 30 %, lag > 3°); the committed split is at
+  stuck 30 %, lag 3.23°, so any change can tip it either way.
+- `sim_hfi.test_angle_map_shifts_lock`, error against the target at th0 = +0.40 / −1.00 / +1.30:
+  unsplit float −0.48 / +0.04 / −0.53°, unsplit fixed −0.59 / −0.17 / −0.35°, split float +0.78 / −0.35 /
+  +0.85°, split fixed committed +0.52 / −0.01 / +1.03°, with this pass +0.54 / −0.01 / +1.07° (tolerance
+  1.05° split). **The split has a bias of ≈ +1.3° at standstill in both cores**, before this pass. Open.
+
+### S4 Single-priority split, prototype (2026-12-22)
+
+The slow step runs in the ADC interrupt (zero-latency, above every kernel interrupt) at the window's end, after
+the duty is written; the next period's interrupt starts late (`CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` keeps the
+deferred interrupt for comparison). The core is unchanged: a pair answering window w is taken at the end of
+w + 1, so the step has a whole window. `ps timing` gains `late2` (two late interrupts in a row: a duty missed its
+peak) and `lost` (ended after the second peak).
+
+- Bench, motor_basic fixed, 40 / 20 kHz, 24 V, `motor start 0`: the CPU saturates in the ADC interrupt (halted
+  in `foc_q_sin_quarter`, exception 48), the shell starves; reset. Slow step with glue on target (DWT, 3 s): 96 k
+  windows at 30–40 µs, max 5 039 cycles (35 µs).
+- ADC interrupt, average per period while running (DWT probes): flags 31, ADC reads 51, offsets / phase drop /
+  break 114, fast path with conversion 291, outputs 111, duty shift 24, timing 59, plus entry and callback hops:
+  ≈ 700–950 cycles a period, ≈ 230 of them the core.
+- Window: 2 × ≈ 700 glue + 2 × 230 fast + ≈ 4 600 slow ≈ 6 400 cycles ≈ 45 µs of 50 µs; the zero-latency
+  interrupt leaves the threads too little. The second interrupt's glue is the largest split overhead left.
+
+### S4 Window callback: store-only periods, one step per window (2026-12-22)
+
+As if the controller ran at f_PWM / N. In periods 1..N−1 the STM32 driver only stores the four raw ADC
+values and writes the held pair's next set (no conversion, no checks: the hardware break is the instant
+backup). At the window's end it picks each sample's drop phase from the sets written, takes the pending pair,
+writes the duty, converts the N samples and calls one window callback. The core's new `foc_cycle_win()` does
+one step on them: no fast path, no tags. The pair and set behind each sample follow from the pipeline (the
+pair of window w's step is written in the last period of w + 1 and the first N − 1 of w + 2; a sample shows
+the write `delay` + 1 periods before it). The checks run on the window's last sample only (`enter()`, as
+unsplit). The HF steps are summed in abc and demodulated once, in the mean axis of the two pairs behind them.
+The duties go straight into the pair (the fixed core's `foc_pair_meta.d` is gone).
+
+- Bench (motor_basic fixed, 40 / 20 kHz, 24 V, DWT probes): odd-period interrupt **307 cycles (2.1 µs)**;
+  window-end interrupt 6 109–6 394 cycles. Unsplit fixed at 20 kHz, the same probes: 4 848 cycles per
+  interrupt (`ps timing`: 32.5 µs, 65 %).
+- Stages per window, window step against the unsplit step (cycles): enter 218 / 140, inputs (`window_n` /
+  `foc_hfi_split` + duty-to-voltage) ≈ 800 / 323, observer + PLL 2 039 / 1 893, current loop ≈ 810, both sets
+  ≈ 750 / 662, status 133–277 / 136. Fewer pair lookups did not change `window_n`: its cost is the 64-bit
+  Clarke / Park / mean arithmetic (≈ 300 instructions at CPI ≈ 2.5 from SRAM), as in every step.
+- Motor running, no probes, `ps timing`: run mean 21.1–21.7 µs per period, so ≈ 43 µs per 50 µs window
+  (≈ 87 %); end max 44.4 µs; `late2` 0, `lost` 0. HFI hold (polarity 0.927), 150 rpm (HFI weight 0.26) and
+  400 rpm (EMF) run. The shell responds, but the UART drops characters while typing (REVIEW_GUIDE R-28):
+  the bench script sends one character every 3 ms.
+- A batch fast path (`foc_cycle_fast()` over the N samples in one call) changed nothing (617 against 589
+  cycles stopped): the cost was the tag work itself, not the calls. Dropped.
+- With the deferred scheme gone from the window build, `foc_cycle_fast()` / `foc_cycle_slow()` (≈ 2.2 KB) stay
+  linked into SRAM (relocated code is kept); RAM 97.6 %.
+- Excitation in window mode: it runs once per window and its duty applies a window later than unsplit, so
+  more peaking at 2 kHz (0.69 A at 0.5 A reference, `test_excite.c` bound 0.75 there). The sim power stage
+  reports the break at the window's end, as the STM32 driver does.
+- Sim harness (`tests/sim`): emulates the driver side (stores, sets in turn, pair taken at the next window's
+  end) and runs `foc_cycle_win()`.

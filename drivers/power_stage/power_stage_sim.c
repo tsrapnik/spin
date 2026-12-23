@@ -54,9 +54,18 @@ struct ps_sim_data {
 	void *user;
 	power_stage_deferred_cb_t def_cb;
 	void *def_user;
-	uint64_t def_due;      /* Cycle whose per-cycle callback is followed by the deferred one. */
-	uint32_t def_delay;    /* Periods the deferred callback runs late (test hook). */
-	struct plant_abc duty; /* Latest set_duty() as 0..1, applied by plant_step(). */
+	uint64_t def_due;   /* Cycle whose per-cycle callback is followed by the deferred one. */
+	uint32_t def_delay; /* Periods the deferred callback runs late (test hook). */
+	/* Window callback (split cycle): samples so far, the pair written and the next one. */
+	power_stage_win_cb_t win_cb;
+	void *win_user;
+	unsigned int wk;
+	unsigned int wset;
+	bool pend_new;
+	struct power_stage_sample wbuf[POWER_STAGE_CONTROL_DIV_MAX];
+	struct plant_abc pair[2];
+	struct plant_abc pend[2];
+	struct plant_abc duty;    /* Latest set_duty() as 0..1, applied by plant_step(). */
 	struct plant_abc off_inj; /* Injected sense offset, A. */
 	int32_t off_cal[3];       /* Calibrated offset, counts, removed from samples. */
 	atomic_t flags;
@@ -138,7 +147,34 @@ static void run_cycle(const struct device *dev, struct ps_sim_data *data)
 				 : 0U,
 	};
 
-	if (data->cb != NULL) {
+	if (data->win_cb != NULL) {
+		/* As the STM32 driver: store, write the next set; at the window's end the callback.
+		 */
+		unsigned int n = cfg->info.control_div;
+		unsigned int k = data->wk;
+		bool end = k + 1U >= n;
+
+		if (end && data->pend_new) {
+			data->pair[0] = data->pend[0];
+			data->pair[1] = data->pend[1];
+			data->pend_new = false;
+		}
+		if (!end && (s.flags & POWER_STAGE_FLAG_BREAK) != 0U) {
+			/* As the STM32 driver: the break is polled at the window's end only. */
+			s.flags &= ~POWER_STAGE_FLAG_BREAK;
+			atomic_set_bit(&data->flags, FLAG_BRK_PENDING);
+		}
+		s.flags |= (data->wset != 0U) ? POWER_STAGE_FLAG_SET_B : 0U;
+		data->wbuf[k] = s;
+		data->duty = data->pair[data->wset];
+		data->wset ^= 1U;
+		if (end) {
+			data->wk = 0U;
+			data->win_cb(dev, data->wbuf, n, data->win_user);
+		} else {
+			data->wk = k + 1U;
+		}
+	} else if (data->cb != NULL) {
 		data->cb(dev, &s, data->user);
 	}
 	/* As on hardware: after the per-cycle callback, before the period ends. */
@@ -241,12 +277,62 @@ static int ps_sim_enable(const struct device *dev)
 	return 0;
 }
 
+static void pair_half(struct ps_sim_data *data)
+{
+	for (int k = 0; k < 2; k++) {
+		data->pair[k] = ZERO_DUTY;
+		data->pend[k] = ZERO_DUTY;
+	}
+	data->pend_new = false;
+}
+
 static void ps_sim_disable(const struct device *dev)
 {
 	struct ps_sim_data *data = dev->data;
 
 	atomic_clear_bit(&data->flags, FLAG_ENABLED);
 	data->duty = ZERO_DUTY;
+	pair_half(data);
+}
+
+static int ps_sim_register_win_cb(const struct device *dev, power_stage_win_cb_t cb, void *user)
+{
+	const struct ps_sim_config *cfg = dev->config;
+	struct ps_sim_data *data = dev->data;
+
+	if (cfg->info.control_div <= 1U) {
+		return -ENOTSUP;
+	}
+	if (atomic_test_bit(&data->flags, FLAG_ENABLED)) {
+		return -EBUSY;
+	}
+
+	k_spinlock_key_t key = k_spin_lock(&data->lock);
+
+	data->win_cb = cb;
+	data->win_user = user;
+	data->wk = 0U;
+	data->wset = 0U;
+	pair_half(data);
+	k_spin_unlock(&data->lock, key);
+	return 0;
+}
+
+/* From the window callback, so with data->lock held. */
+static void ps_sim_set_pair(const struct device *dev, const struct power_stage_pair *p)
+{
+	const struct ps_sim_config *cfg = dev->config;
+	struct ps_sim_data *data = dev->data;
+	uint16_t m = cfg->info.max_duty;
+
+	for (int k = 0; k < 2; k++) {
+		data->pend[k] = (struct plant_abc){
+			.a = duty_from_q16(power_stage_clamp_duty(p->d[k][0], m)),
+			.b = duty_from_q16(power_stage_clamp_duty(p->d[k][1], m)),
+			.c = duty_from_q16(power_stage_clamp_duty(p->d[k][2], m)),
+		};
+	}
+	data->pend_new = true;
 }
 
 static void ps_sim_set_duty(const struct device *dev, uint16_t da, uint16_t db, uint16_t dc)
@@ -392,6 +478,7 @@ static int ps_sim_init(const struct device *dev)
 	}
 	data->dev = dev;
 	data->duty = ZERO_DUTY;
+	pair_half(data);
 	data->rng = (cfg->seed != 0U) ? cfg->seed : 1U;
 
 	if (cfg->tick_us != 0U) {
@@ -411,6 +498,8 @@ static DEVICE_API(power_stage, ps_sim_api) = {
 	.get_info = ps_sim_get_info,
 	.register_deferred = ps_sim_register_deferred,
 	.pend_deferred = ps_sim_pend_deferred,
+	.register_win_cb = ps_sim_register_win_cb,
+	.set_pair = ps_sim_set_pair,
 };
 
 #define PS_SIM_DEFINE(n)                                                                           \

@@ -643,6 +643,55 @@ void foc_fast_init(struct foc_fast *f, const struct foc_cycle *c)
 	f->pair.d[1] = half;
 }
 
+/* Window end: take \p p if newer, count a late window, acknowledge the faults. */
+static void fast_end(struct foc_fast *f, const struct foc_pair *p, unsigned int n, float vbus)
+{
+	f->win.seq++;
+	f->win.n = n;
+	f->win.vbus = vbus;
+
+	bool fresh = p != NULL && p->seq != f->pair.seq;
+	bool in_time = fresh && p->win + 1U == f->win.seq;
+
+	if (fresh) {
+		f->pair = *p;
+	}
+	if (in_time) {
+		f->late_run = 0U;
+	} else if (f->pair.seq != 0U) {
+		/* Counted from the first pair on: before it there is no slow step yet. */
+		f->late++;
+		f->late_run++;
+	}
+	if (f->late_run >= FOC_LATE_MAX && f->pair.on != 0U) {
+		if (f->faults == 0U) {
+			f->trip_win = f->win.seq;
+		}
+		f->faults |= FOC_FAULT_LATE;
+	}
+	/* Acknowledged: the pair answers a window that reported the faults. */
+	if (f->faults != 0U && (int32_t)(f->pair.win - f->trip_win) >= 0) {
+		f->faults = 0U;
+	}
+	f->win.faults = f->faults;
+}
+
+/* The write of this period: the duty of the next set, and its tag. */
+static void fast_write(struct foc_fast *f, unsigned int last, struct foc_fast_out *o)
+{
+	unsigned char set = f->set & 1U;
+
+	o->on = (f->pair.on != 0U && f->faults == 0U) ? 1U : 0U;
+	if (o->on != 0U) {
+		o->duty = f->pair.d[set];
+	}
+	for (unsigned int k = 0U; k < FOC_DUTY_DELAY_MAX; k++) {
+		f->wr[k] = f->wr[k + 1U];
+	}
+	f->wr[last] = (struct foc_tag){.pair = f->pair.seq, .set = set, .on = o->on};
+	f->set = set ^ 1U;
+}
+
 struct foc_fast_out foc_cycle_fast(struct foc_fast *f, const struct foc_pair *p, struct foc_abc i,
 				   float vbus)
 {
@@ -672,48 +721,10 @@ struct foc_fast_out foc_cycle_fast(struct foc_fast *f, const struct foc_pair *p,
 	f->ext = 0U;
 
 	if (f->k >= n) {
-		f->win.seq++;
-		f->win.n = n;
-		f->win.vbus = vbus;
-
-		bool fresh = p != NULL && p->seq != f->pair.seq;
-		bool in_time = fresh && p->win + 1U == f->win.seq;
-
-		if (fresh) {
-			f->pair = *p;
-		}
-		if (in_time) {
-			f->late_run = 0U;
-		} else if (f->pair.seq != 0U) {
-			/* Counted from the first pair on: before it there is no slow step yet. */
-			f->late++;
-			f->late_run++;
-		}
-		if (f->late_run >= FOC_LATE_MAX && f->pair.on != 0U) {
-			if (f->faults == 0U) {
-				f->trip_win = f->win.seq;
-			}
-			f->faults |= FOC_FAULT_LATE;
-		}
-		/* Acknowledged: the pair answers a window that reported the faults. */
-		if (f->faults != 0U && (int32_t)(f->pair.win - f->trip_win) >= 0) {
-			f->faults = 0U;
-		}
-		f->win.faults = f->faults;
+		fast_end(f, p, n, vbus);
 		o.done = 1U;
 	}
-
-	unsigned char set = f->set & 1U;
-
-	o.on = (f->pair.on != 0U && f->faults == 0U) ? 1U : 0U;
-	if (o.on != 0U) {
-		o.duty = f->pair.d[set];
-	}
-	for (unsigned int k = 0U; k < FOC_DUTY_DELAY_MAX; k++) {
-		f->wr[k] = f->wr[k + 1U];
-	}
-	f->wr[last] = (struct foc_tag){.pair = f->pair.seq, .set = set, .on = o.on};
-	f->set = set ^ 1U;
+	fast_write(f, last, &o);
 	return o;
 }
 
@@ -813,6 +824,9 @@ static struct win_in window(const struct foc_cycle *c, const struct foc_win *w, 
 	return r;
 }
 
+static void slow_body(struct foc_cycle *c, const struct foc_cmd *cmd, const struct win_in *in,
+		      float vbus, struct foc_status *st, struct foc_pair *p);
+
 void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_win *w,
 		    struct foc_status *st, struct foc_pair *p)
 {
@@ -832,27 +846,35 @@ void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct
 	}
 	p->seq = c->seq;
 
+	struct win_in in = window(c, w, n);
+
+	slow_body(c, cmd, &in, vbus, st, p);
+}
+
+/* After enter(): estimation, current loop, both sets of the pair, status. */
+static void slow_body(struct foc_cycle *c, const struct foc_cmd *cmd, const struct win_in *in,
+		      float vbus, struct foc_status *st, struct foc_pair *p)
+{
 	float w_f = foc_sanitizef(cmd->w_forced, c->w_max);
 	struct foc_pair_meta *m = &c->pm[c->seq % FOC_PAIR_HIST];
-	struct win_in in = window(c, w, n);
 	float vmax = foc_svpwm_vmax(vbus, c->cur.max_duty);
 	float vh = 0.0f;
 	bool closed;
 
 	if (c->hfi_on != 0U) {
 		check_flip(c, cmd);
-		measure(c, cmd, &in.hf);
-		track_hfi(c, cmd, in.fund, in.v, &in.hf, w_f);
+		measure(c, cmd, &in->hf);
+		track_hfi(c, cmd, in->fund, in->v, &in->hf, w_f);
 		closed = closed_loop(c);
 		vh = c->hfi_level * c->hfi_vh;
 	} else {
-		track_emf(c, cmd, in.fund, in.v, w_f);
+		track_emf(c, cmd, in->fund, in->v, w_f);
 		closed = (c->state == FOC_STATE_RUN);
 	}
 
 	float theta = closed ? c->pll.theta : c->theta_f;
 	float omega = closed ? c->pll.omega : w_f;
-	struct foc_ab vc = foc_current_step_sc(&c->cur, in.fund, vmax - vh, theta,
+	struct foc_ab vc = foc_current_step_sc(&c->cur, in->fund, vmax - vh, theta,
 					       sincos_of(c, theta), omega, clamp_ref(c, cmd));
 	/* Along the advanced d axis of the voltage written from the next window on. */
 	struct foc_ab vi = {vh * c->cur.sc_v.cos, vh * c->cur.sc_v.sin};
@@ -869,6 +891,85 @@ void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct
 	p->d[1] = foc_duty_q16(m->d[1]);
 	p->on = 1U;
 	fill_status(c, st, vbus);
+}
+
+/*
+ * Window callback: the tag of sample k of this window (k = -1: the previous
+ * window's last), after enter() (c->seq is this step's pair, Q_w). The
+ * driver writes Q_(w-2) in periods 0..n-2 of window w and Q_(w-1) in its
+ * last one (it takes a pair at the window's end, before the write); sample k
+ * shows the write of period k - lag, and the sets alternate every period.
+ */
+static struct foc_tag tag_win(const struct foc_cycle *c, int k, unsigned int n, unsigned int lag,
+			      unsigned int set0)
+{
+	int g = k - (int)lag;
+	/* Before the wrap: with n odd, the set parity runs across windows. */
+	unsigned int set = (set0 ^ (unsigned int)g) & 1U;
+	uint32_t s = c->seq;
+
+	while (g < 0) {
+		g += (int)n;
+		s--;
+	}
+	s -= ((unsigned int)g == n - 1U) ? 1U : 2U;
+
+	const struct foc_pair_meta *m = &c->pm[s % FOC_PAIR_HIST];
+	bool on = s != 0U && m->seq == s;
+
+	return (struct foc_tag){.pair = s, .set = (unsigned char)set, .on = on ? 1U : 0U};
+}
+
+void foc_cycle_win(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_abc *i,
+		   unsigned int n, unsigned int set0, float vbus, struct foc_status *st,
+		   struct foc_pair *p)
+{
+	const struct foc_duty_q16 half = {32768U, 32768U, 32768U};
+
+	p->d[0] = half;
+	p->d[1] = half;
+	p->on = 0U;
+	if (n == 0U || n != c->div) {
+		/* Not the divider the driver was set up with: the pipeline is unknown. */
+		foc_cycle_trip(c, FOC_FAULT_CFG);
+		n = 0U;
+	}
+
+	/* As at f_PWM / n: the currents of every period (NaN-aware), the bus voltage once. */
+	unsigned int f = 0U;
+	float lim = c->i_trip;
+
+	for (unsigned int k = 0U; k < n; k++) {
+		if (!(fabsf(i[k].a) <= lim && fabsf(i[k].b) <= lim && fabsf(i[k].c) <= lim)) {
+			f |= FOC_FAULT_OC;
+		}
+	}
+
+	struct foc_abc last = (n > 0U) ? i[n - 1U] : c->w_prev;
+	bool on = enter(c, cmd, last, vbus, f);
+
+	p->seq = c->seq;
+	p->win = c->seq;
+	if (on) {
+		struct foc_win w;
+		unsigned int lag = c->hist.delay + 1U;
+
+		w.i[0] = c->w_prev;
+		w.tag[0] = tag_win(c, -1, n, lag, set0);
+		for (unsigned int k = 0U; k < n; k++) {
+			w.i[k + 1U] = i[k];
+			w.tag[k + 1U] = tag_win(c, (int)k, n, lag, set0);
+		}
+		w.n = n;
+		w.vbus = vbus;
+
+		struct win_in in = window(c, &w, n);
+
+		slow_body(c, cmd, &in, vbus, st, p);
+	} else {
+		fill_status(c, st, vbus);
+	}
+	c->w_prev = last;
 }
 
 #endif /* !FOC_NO_SPLIT */

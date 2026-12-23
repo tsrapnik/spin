@@ -127,6 +127,17 @@ tests:
       - native_sim
     extra_configs:
       - CONFIG_PMSM_FOC_SPLIT=y
+  # The slow path in the sim power stage's deferred callback (the first v7 design).
+  pmsm.motor.split.deferred:
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=split.overlay
+    platform_allow:
+      - native_sim
+    integration_platforms:
+      - native_sim
+    extra_configs:
+      - CONFIG_PMSM_FOC_SPLIT=y
+      - CONFIG_PMSM_MOTOR_SPLIT_DEFERRED=y
   pmsm.motor.split.sanitize:
     extra_args:
       - EXTRA_DTC_OVERLAY_FILE=split.overlay
