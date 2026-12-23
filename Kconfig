@@ -36,6 +36,7 @@ endchoice
 config PMSM_FOC_FIXED_FAST
 	bool "Fixed core: fast arithmetic"
 	depends on PMSM_FOC_FIXED
+	default y
 	help
 	  Cheaper saturating arithmetic in the fixed core: sums saturate by
 	  the DSP instructions, products keep 24 fractional bits (6e-8 per
@@ -45,7 +46,8 @@ config PMSM_FOC_FIXED_FAST
 	  same results. nucleo_c542rc, fixed, motor_basic: 7 % less per
 	  cycle at 20 kHz (32.5 -> 30.3 us), 6 % less per window at 40 / 20
 	  kHz (43.4 -> 40.6 us), about 3 KiB less SRAM text (docs/LOG.md,
-	  v7).
+	  v7). Default on (docs/PLAN.md, decisions); n gives the exact
+	  28-bit rounding products.
 
 endif # PMSM_FOC
 

@@ -142,7 +142,7 @@ and optional `aux-adc-channels` for slow inputs such as a pot. The sim power sta
 | `CONFIG_PMSM_FOC` | selected | Math core |
 | `CONFIG_PMSM_FOC_FLOAT` / `CONFIG_PMSM_FOC_FIXED` | float | Number format (choice). Float selects `FPU` + `FPU_SHARING`; fixed needs no FPU (set `CONFIG_FPU=n` on a part without one) |
 | `CONFIG_PMSM_PLANT` | selected by the sim stage | Plant model (sim only) |
-| `CONFIG_PMSM_FOC_FIXED_FAST` | n | Fixed core: DSP saturating arithmetic, products with 24 fractional bits (6–7 % faster on the C542) |
+| `CONFIG_PMSM_FOC_FIXED_FAST` | y | Fixed core: DSP saturating arithmetic, products with 24 fractional bits (6–7 % faster on the C542); n: exact 28-bit products |
 | `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` | n | Split cycle with the deferred interrupt (`foc_cycle_fast/slow`) instead of the window callback; prototype switch |
 | `CONFIG_PMSM_FOC_SPLIT` | n | Split cycle: `foc_cycle_fast/slow` and their use in the motor device; required with `control-divider` > 1 (build assertion) |
 | `CONFIG_PMSM_RAM_TEXT` | y with the STM32 stage | Per-cycle code in SRAM (≈ 9 KiB float, ≈ 15 KiB fixed) |

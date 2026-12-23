@@ -25,20 +25,20 @@ tests:
       - nucleo_c542rc
     extra_configs:
       - CONFIG_FPU=n
-  pmsm.lib.foc_fixed.fast:
-    # CONFIG_PMSM_FOC_FIXED_FAST: the C versions of QADD / SMMULR, under UBSan.
+  pmsm.lib.foc_fixed.exact:
+    # CONFIG_PMSM_FOC_FIXED_FAST=n: the exact 28-bit products, under UBSan.
     platform_allow:
       - native_sim/native/64
     integration_platforms:
       - native_sim/native/64
     extra_configs:
-      - CONFIG_PMSM_FOC_FIXED_FAST=y
+      - CONFIG_PMSM_FOC_FIXED_FAST=n
       - CONFIG_UBSAN=y
-  pmsm.lib.foc_fixed.fast.build:
-    # The DSP instructions.
+  pmsm.lib.foc_fixed.exact.build:
+    # Without the DSP instructions.
     build_only: true
     platform_allow:
       - nucleo_c542rc
     extra_configs:
       - CONFIG_FPU=n
-      - CONFIG_PMSM_FOC_FIXED_FAST=y
+      - CONFIG_PMSM_FOC_FIXED_FAST=n
