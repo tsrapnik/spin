@@ -74,7 +74,7 @@ struct motor_num {
 
 	/* Interrupt side. */
 	struct foc_cycle cycle; /* With a split cycle, used by the slow path. */
-#if MOTOR_SPLIT
+#if MOTOR_SPLIT && defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 	struct foc_fast fast; /* Split cycle: the fast path's state. */
 #endif
 	int32_t i_lsb, v_lsb; /* Power-stage counts per unit, Q3.28; set at init. */
@@ -265,6 +265,7 @@ MOTOR_HOT bool motor_num_cycle(struct motor_num *m, const struct power_stage_sam
 }
 
 #if MOTOR_SPLIT
+#if defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 MOTOR_HOT struct foc_fast_out
 motor_num_fast(struct motor_num *m, const struct power_stage_sample *s, const struct foc_pair *p)
 {
@@ -273,6 +274,8 @@ motor_num_fast(struct motor_num *m, const struct power_stage_sample *s, const st
 	}
 	return foc_cycle_fast(&m->fast, p, sample_current(m, s), sample_vbus(m, s));
 }
+
+#endif
 
 MOTOR_HOT void motor_num_win(struct motor_num *m, const struct foc_cmd *cmd,
 			     const struct power_stage_sample *s, unsigned int n,
@@ -298,6 +301,7 @@ MOTOR_HOT void motor_num_win(struct motor_num *m, const struct foc_cmd *cmd,
 		      sample_vbus(m, &s[n - 1U]), st, p);
 }
 
+#if defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 MOTOR_HOT const struct foc_win *motor_num_window(const struct motor_num *m)
 {
 	return &m->fast.win;
@@ -308,6 +312,7 @@ MOTOR_HOT void motor_num_slow(struct motor_num *m, const struct foc_cmd *cmd,
 {
 	foc_cycle_slow(&m->cycle, cmd, w, st, p);
 }
+#endif
 
 #endif
 
@@ -760,7 +765,7 @@ static __noinline void init_cycle(struct motor_num *m, const struct power_stage_
 	m->v_lsb = q_of(info->vbus_lsb_uv, BASE_V * 1000);
 	foc_cycle_init(&m->cycle, &cc);
 	foc_speed_init(&m->speed, &cc);
-#if MOTOR_SPLIT
+#if MOTOR_SPLIT && defined(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)
 	foc_fast_init(&m->fast, &m->cycle);
 #endif
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)

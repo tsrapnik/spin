@@ -78,15 +78,18 @@ tests:
       - CONFIG_PMSM_FOC_SPLIT=y
       - CONFIG_PMSM_MOTOR_TRACE_SAMPLES=768
   pmsm.sample.motor_basic.fixed.split.nucleo:
+    # Fixed split cycle, 36 kHz PWM / 18 kHz controller at -O2
+    # (boards/nucleo_c542rc_fixed_split.overlay).
     build_only: true
     platform_allow:
       - nucleo_c542rc
     integration_platforms:
       - nucleo_c542rc
     extra_args:
-      - EXTRA_DTC_OVERLAY_FILE=boards/nucleo_c542rc_split.overlay
+      - EXTRA_DTC_OVERLAY_FILE=boards/nucleo_c542rc_fixed_split.overlay
     extra_configs:
       - CONFIG_PMSM_FOC_SPLIT=y
       - CONFIG_PMSM_MOTOR_TRACE_SAMPLES=768
       - CONFIG_PMSM_FOC_FIXED=y
       - CONFIG_FPU=n
+      - CONFIG_SPEED_OPTIMIZATIONS=y

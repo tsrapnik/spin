@@ -3394,3 +3394,30 @@ fixed core. Sim, 1.5 V injection, `DRIVE_SPLIT` 2 against 1, both cores:
 - With 3 V at N = 2 (the 20 kHz HF current): rests within 0.07° in both cores, fixed = float, hold i_q sd 11.7 mA.
 - Change: `tests/sim/src/hfi_cfg.h` injects 1.5 V × N, the map test averages the error over 20 ms. Product default
   (binding 1.5 V) unchanged; open: N × v_h for the split overlays, to be checked on the bench.
+
+### S4 Fixed split at 36 / 18 kHz, -O2; window build cleanup (2026-12-24)
+
+Rates for the fixed split (user, 2026-12-24): 36 / 18 / 18 kHz, whole app at `-O2` (`CONFIG_SPEED_OPTIMIZATIONS`).
+Not yet on the bench: no debug probe was visible (`pyocd list`: none).
+
+- New `samples/motor_basic/boards/nucleo_c542rc_fixed_split.overlay`: 36 kHz, divider 2, max duty 910 ‰ (2.5 µs
+  low-side window), no `interrupts`. Used by the `fixed.split.nucleo` scenarios of motor_basic and motor_demo,
+  which add `CONFIG_SPEED_OPTIMIZATIONS=y`. `nucleo_c542rc_split.overlay` (40 / 20 kHz) stays for the float core.
+- The STM32 driver's build assertion "control-divider > 1 needs interrupts" is gone: only the deferred callback
+  needs the vector, and `power_stage_register_def_cb()` already returns -ENOTSUP without it.
+- Dead deferred code: hidden `CONFIG_PMSM_FOC_SPLIT_DEFERRED` (y without a `pmsm,motor` or with
+  `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED`); without it the cores leave out `foc_fast_init()`, `foc_cycle_fast()`,
+  `foc_cycle_slow()` and their helpers (`FOC_NO_DEFERRED`), the motor glue its `motor_num_fast/window/slow()` and
+  the `struct foc_fast` member. motor_basic fixed split (40 kHz, `-Os`): RAM 92.6 → 89.3 % (≈ 2.1 KiB); `nm`: only
+  `foc_cycle_win` left. With `-O2`: 93.5 % (61 256 B), flash 53 %; motor_demo fixed split `-O2` 76.8 %; no
+  soft-float symbols.
+- Side effect: `slow_body()` (fixed) has one caller left; inlined, GCC's `-Wstringop-overflow` under ASan
+  (`pmsm.motor.fixed.split.sanitize`) reported `p->d` as a 2-byte region (false positive). `slow_body()` is
+  `noinline`, as it was out of line with two callers.
+- R-28 candidate: `fifo-enable` on USART2 in both split overlays (8-byte RX FIFO, 87 µs per character at 115200
+  against a window step of ≈ 40 µs above the UART). Open: whether that is the cause (bench).
+- Tests: full twister (native_sim, native_sim/native/64, nucleo_c542rc builds) passes; the five long sim split
+  scenarios timed out under the parallel load (rc −9) and pass alone (300 / 300 cases). Lint (format, checkpatch,
+  sca) clean.
+- Bench open: `ps timing` at 36 / 18 kHz `-O2` (expect ≈ 37 µs of 55.6, `late2`/`lost` 0), UART typing test,
+  N × v_h (4.5 V against ≈ 6 V; hold i_q sd, angle noise; cap vbus-min / 4).

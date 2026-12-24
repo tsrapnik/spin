@@ -559,6 +559,9 @@ struct foc_duty_q16 foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cm
 /* Left out with FOC_NO_SPLIT (CONFIG_PMSM_FOC_SPLIT=n): no SRAM for unused code. */
 #if !defined(FOC_NO_SPLIT)
 
+/* The deferred split's fast and slow paths: not with FOC_NO_DEFERRED. */
+#if !defined(FOC_NO_DEFERRED)
+
 void foc_fast_init(struct foc_fast *f, const struct foc_cycle *c)
 {
 	const struct foc_duty_q16 half = {32768U, 32768U, 32768U};
@@ -680,11 +683,16 @@ static const struct foc_pair_meta *meta_of(const struct foc_cycle *c, struct foc
 	return (t.on != 0U && t.pair != 0U && m->seq == t.pair) ? m : NULL;
 }
 
+#endif /* !FOC_NO_DEFERRED */
+
 struct win_in {
 	struct foc_ab fund;
 	struct foc_ab v;
 	struct hf_in hf;
 };
+
+/* The deferred split's fast and slow paths: not with FOC_NO_DEFERRED. */
+#if !defined(FOC_NO_DEFERRED)
 
 /*
  * The window's inputs. Approximations against a per-sample demodulation:
@@ -798,7 +806,16 @@ void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct
 	slow_body(c, cmd, &in, vbus, st, p);
 }
 
-/* After enter(): estimation, current loop, both sets of the pair, status. */
+#endif /* !FOC_NO_DEFERRED */
+
+/*
+ * After enter(): estimation, current loop, both sets of the pair, status.
+ * Not inlined: with foc_cycle_win() its only caller (FOC_NO_DEFERRED), GCC's
+ * -Wstringop-overflow under ASan misreads p->d as a 2-byte region.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static void slow_body(struct foc_cycle *c, const struct foc_cmd *cmd, const struct win_in *in,
 		      foc_q vbus, struct foc_status *st, struct foc_pair *p)
 {

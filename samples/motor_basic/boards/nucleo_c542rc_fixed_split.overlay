@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: MIT */
+
+/*
+ * Fixed-point split cycle on the nucleo (docs/PLAN.md, v7): PWM at 36 kHz,
+ * the controller and the HF injection at 18 kHz in the window callback.
+ * Add it to the nucleo overlay with -DEXTRA_DTC_OVERLAY_FILE=<this file>
+ * (instead of nucleo_c542rc_fixed.overlay, motor_basic and motor_demo), with
+ * CONFIG_PMSM_FOC_FIXED=y, CONFIG_FPU=n, CONFIG_PMSM_FOC_SPLIT=y and
+ * CONFIG_SPEED_OPTIMIZATIONS=y (-O2). 40 / 20 kHz at -Os was ~81 % CPU with
+ * tight margins; 36 / 18 kHz at -O2 is the user's choice (2026-12-24;
+ * docs/LOG.md, "S4 Cheaper fixed slow path: tried"). For motor_basic also
+ * CONFIG_PMSM_MOTOR_TRACE_SAMPLES=768 (the split code in SRAM).
+ */
+
+&ps {
+	pwm-frequency-hz = <36000>;
+	control-divider = <2>;
+	/* The 2.5 us low-side sampling window of 950 per mille at 20 kHz. */
+	max-duty-permille = <910>;
+};
+
+/*
+ * Shell UART: the window step runs about 40 us above every kernel interrupt;
+ * the 8-byte RX FIFO rides out that and the kernel's own latency (one
+ * character is 87 us at 115200 baud). Candidate fix for the dropped
+ * characters while running (docs/REVIEW_GUIDE.md R-28), to check on the bench.
+ */
+&usart2 {
+	fifo-enable;
+};

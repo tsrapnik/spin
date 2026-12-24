@@ -70,6 +70,18 @@ config PMSM_FOC_SPLIT
 	  control-divider > 1. Off otherwise, because with
 	  CONFIG_PMSM_RAM_TEXT the relocated code takes SRAM even unused.
 
+config PMSM_FOC_SPLIT_DEFERRED
+	bool
+	depends on PMSM_FOC_SPLIT
+	default y if !PMSM_MOTOR || PMSM_MOTOR_SPLIT_DEFERRED
+	help
+	  Build the deferred split cycle's foc_fast_init(), foc_cycle_fast()
+	  and foc_cycle_slow(). With a pmsm,motor only for
+	  CONFIG_PMSM_MOTOR_SPLIT_DEFERRED: the window callback uses
+	  foc_cycle_win() alone, and with CONFIG_PMSM_RAM_TEXT the unused
+	  functions would stay in SRAM (about 2.2 KiB). Always built without
+	  the motor device (the core's own tests).
+
 config PMSM_RAM_TEXT
 	bool "Per-PWM-cycle code in SRAM"
 	depends on PMSM_FOC

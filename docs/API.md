@@ -127,8 +127,8 @@ vbus-min, handover ≥ max speed, missing or round inductances for `"hfi"`, inje
 speeds out of order, too many harmonic triplets.
 
 Both power stages take `control-divider` (1..8, default 1; [pmsm-power-stage.yaml](../dts/bindings/power-stage/pmsm-power-stage.yaml)):
-PWM periods per controller step. Above 1 the cycle is split (needs `CONFIG_PMSM_FOC_SPLIT=y`; the STM32 stage also
-`interrupts`, the deferred vector and its priority). See [INTEGRATION.md](INTEGRATION.md#9-choosing-the-rates).
+PWM periods per controller step. Above 1 the cycle is split (needs `CONFIG_PMSM_FOC_SPLIT=y`; with
+`CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` the STM32 stage also `interrupts`, the deferred vector and its priority). See [INTEGRATION.md](INTEGRATION.md#9-choosing-the-rates).
 
 The STM32 power stage is a child of the timer node; it describes PWM frequency and maximum duty, the enables,
 standby and break pins, ADC channels and pin remap, the current-sense chain (shunt, gain, offset), the bus divider
@@ -144,7 +144,8 @@ and optional `aux-adc-channels` for slow inputs such as a pot. The sim power sta
 | `CONFIG_PMSM_PLANT` | selected by the sim stage | Plant model (sim only) |
 | `CONFIG_PMSM_FOC_FIXED_FAST` | y | Fixed core: DSP saturating arithmetic, products with 24 fractional bits (6–7 % faster on the C542); n: exact 28-bit products |
 | `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` | n | Split cycle with the deferred interrupt (`foc_cycle_fast/slow`) instead of the window callback; prototype switch |
-| `CONFIG_PMSM_FOC_SPLIT` | n | Split cycle: `foc_cycle_fast/slow` and their use in the motor device; required with `control-divider` > 1 (build assertion) |
+| `CONFIG_PMSM_FOC_SPLIT` | n | Split cycle: `foc_cycle_win()` (and the deferred `foc_cycle_fast/slow`) and their use in the motor device; required with `control-divider` > 1 (build assertion) |
+| `CONFIG_PMSM_FOC_SPLIT_DEFERRED` | hidden: y without `pmsm,motor` or with `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` | Builds `foc_fast_init()` / `foc_cycle_fast()` / `foc_cycle_slow()`; left out of the window build (≈ 2 KiB SRAM) |
 | `CONFIG_PMSM_RAM_TEXT` | y with the STM32 stage | Per-cycle code in SRAM (≈ 9 KiB float, ≈ 15 KiB fixed) |
 | `CONFIG_PMSM_MOTOR` | y from the devicetree | Motor devices |
 | `CONFIG_PMSM_MOTOR_PERIOD_US` | 1000 | Sequencer/speed-loop period; whole kernel ticks |

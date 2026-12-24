@@ -21,7 +21,8 @@ zephyr_library_sources(
 )
 
 # Per-PWM-cycle parts into SRAM, as lib/foc; gains.c, hfi.c (init) and the sequencer stay in flash.
-# The split cycle's functions only with CONFIG_PMSM_FOC_SPLIT (relocated code is kept even unused).
+# The split cycle's functions only with CONFIG_PMSM_FOC_SPLIT, the deferred one's only with
+# CONFIG_PMSM_FOC_SPLIT_DEFERRED (relocated code is kept even unused).
 # Global: the fast arithmetic is inline in foc_fixed.h, which applications include too.
 if(CONFIG_PMSM_FOC_FIXED_FAST)
   zephyr_compile_definitions(FOC_Q_FAST)
@@ -29,6 +30,9 @@ endif()
 
 if(NOT CONFIG_PMSM_FOC_SPLIT)
   zephyr_library_compile_definitions(FOC_NO_SPLIT)
+endif()
+if(NOT CONFIG_PMSM_FOC_SPLIT_DEFERRED)
+  zephyr_library_compile_definitions(FOC_NO_DEFERRED)
 endif()
 
 if(CONFIG_PMSM_RAM_TEXT)

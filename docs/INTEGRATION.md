@@ -212,28 +212,31 @@ Three rates follow from two devicetree properties of the power stage: `pwm-frequ
 with `CONFIG_PMSM_POWER_STAGE_STM32_TIMING` and `ps timing` (samples): `late` must stay 0, `end max` well below
 the period.
 
-**N > 1** (split cycle, `CONFIG_PMSM_FOC_SPLIT=y`): the ADC interrupt only samples, checks faults and writes the
-next of two prepared duty sets (A = v + v_h, B = v − v_h along the injection axis, alternating every period).
-Every N periods it pends a deferred interrupt, one priority below, which runs the controller over the N + 1
-samples of its window and prepares the next pair; it may take up to N periods. Use it when the controller does
-not fit one PWM period at the injection rate you want. The window must hold the slow step, the ADC interrupts that
-preempt it and its start latency: on the C542 at 40 kHz, N = 2 (50 µs), the float build needs ≤ 44 µs (slow step
-≈ 17 µs + 2 × 6.5 µs); the fixed build's slow step alone takes 37 µs and does not fit yet (LOG.md, v7 "S4 Bench").
-The slow step costs more than an unsplit step (two duty sets, the window): +49 % fixed, +25 % float.
+**N > 1** (split cycle, `CONFIG_PMSM_FOC_SPLIT=y`): the drive runs as if the controller ran at f_PWM / N. In
+periods 1..N−1 the ADC interrupt only stores the raw samples and writes the next of two prepared duty sets (A =
+v + v_h, B = v − v_h along the injection axis, alternating every period); STM32: ≈ 2 µs. At the window's end one
+callback runs `foc_cycle_win()` on the N samples (fault checks on the last one; between those the hardware break is
+the instant over-current trip) and hands the next pair to the driver. Use it when the controller does not fit one
+PWM period at the injection rate you want. The step may run past the next counter peak; that period's interrupt
+then starts late. The window must hold the step and the store-only interrupts: on the C542 the fixed build takes
+≈ 40.6 µs per window at N = 2 (LOG.md, v7 "S4 Fast fixed-point arithmetic"), too tight at 40 kHz (50 µs), so its
+overlay runs 36 / 18 kHz at `-O2` (55.6 µs); the float build fits 40 / 20 kHz (≈ 30 µs).
 
-- STM32: give the deferred interrupt a vector the application does not use, in `interrupts` on the power-stage
-  node, with a priority below the ADC interrupt's (with the zero-latency ADC interrupt, the default, priority 0
-  is right). On the C542, TIM1's capture/compare vector (39) is free. Example:
-  [samples/motor_basic/boards/nucleo_c542rc_split.overlay](../samples/motor_basic/boards/nucleo_c542rc_split.overlay).
-- `ps timing` adds the deferred run time (wall clock, preemptions included) and `over`: pends while the previous
-  step was still running, must stay 0. If the controller misses `FOC_LATE_MAX` (3) windows in a row, the motor
-  faults with `late` (`FOC_FAULT_LATE`); until then the fast path keeps writing the last pair.
+- Overlays: [nucleo_c542rc_split.overlay](../samples/motor_basic/boards/nucleo_c542rc_split.overlay) (float,
+  40 kHz) and [nucleo_c542rc_fixed_split.overlay](../samples/motor_basic/boards/nucleo_c542rc_fixed_split.overlay)
+  (fixed, 36 kHz, with `CONFIG_SPEED_OPTIMIZATIONS=y`). The window callback needs no extra interrupt vector; only
+  the deferred prototype (`CONFIG_PMSM_MOTOR_SPLIT_DEFERRED`) needs one in `interrupts` (TIM1_CC, 39, on the C542).
+- `ps timing`: `late2` (two late interrupts in a row: a duty missed its peak) and `lost` must stay 0. If the
+  controller misses `FOC_LATE_MAX` (3) windows in a row, the motor faults with `late` (`FOC_FAULT_LATE`).
+- All other interrupts (UART, timers) run below the motor and wait up to one window step. The split overlays enable
+  the console UART's RX FIFO (`fifo-enable`) against dropped characters while running (REVIEW_GUIDE R-28).
 - Costs against the same controller rate unsplit: one more PWM period of delay (the angle advance and the gains
-  take it into account), and at the same v_h half the HF current per period: per window the HF error comes from
-  2 i₁ − i₀ − i₂ instead of i₁ − i₀, √3 the angle noise in the sim. Raise `hfi-voltage-millivolts` if the
-  position or speed jitter at standstill matters more than the extra losses.
+  take it into account), and at the same v_h half the HF current step per period (v_h T_PWM / L): √2 the angle
+  noise at standstill in the sim (LOG.md, v7 "S4 Split angle bias: HF noise"). N × v_h restores it; the binding
+  caps v_h at vbus-min / 4. Raise `hfi-voltage-millivolts` if the position or speed jitter at standstill matters
+  more than the extra losses and noise.
 - Lower `max-duty-permille` as f_PWM rises: the low-side sampling window is (1 − max duty) × T_PWM; the
   nucleo overlays keep 2.5 µs (950 at 20 kHz, 910 at 36 kHz, 900 at 40 kHz).
-- The excitation (`motor_excite_*`) keeps running every PWM period in the fast interrupt.
-- With `CONFIG_PMSM_RAM_TEXT` the split code takes about 4 KiB more SRAM (motor_basic on the C542 needed a smaller
+- The excitation (`motor_excite_*`) runs once per window; its duty applies a window later than unsplit.
+- With `CONFIG_PMSM_RAM_TEXT` the split code takes about 2 KiB more SRAM (motor_basic on the C542 needs a smaller
   trace buffer).

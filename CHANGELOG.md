@@ -14,6 +14,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Fixed split example at 36 / 18 kHz, `-O2`: `samples/motor_basic/boards/nucleo_c542rc_fixed_split.overlay`
+  (motor_basic and motor_demo `fixed.split.nucleo` scenarios); `nucleo_c542rc_split.overlay` (40 / 20 kHz) is
+  for the float core. Both enable the console UART's RX FIFO.
+- Window build without the deferred split: `foc_fast_init()`, `foc_cycle_fast()` and `foc_cycle_slow()` are only
+  built with `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` when a `pmsm,motor` uses the core (hidden
+  `CONFIG_PMSM_FOC_SPLIT_DEFERRED`): about 2 KiB less SRAM. The STM32 power stage no longer requires
+  `interrupts` for `control-divider` > 1 (only the deferred callback needs it; -ENOTSUP otherwise).
 - Split cycle (`control-divider` N > 1) runs as if at f_PWM / N: new power-stage window callback
   (`power_stage_register_win_cb()`, `power_stage_set_pair()`, `struct power_stage_pair`, `POWER_STAGE_FLAG_SET_B`;
   STM32 and sim drivers) and `foc_cycle_win()` in both cores. Periods 1..N−1 only store the raw samples (STM32:

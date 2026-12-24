@@ -128,12 +128,14 @@ The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row
 ### S4 Bench
 - [~] S4.1 (bench) Fixed build at 40 / 20 / 20 kHz on nucleo_c542rc: timing, overruns, HF amplitude, acceptance "Bench".
   Window callback (LOG.md, "S4 Window callback: store-only periods, one step per window"): fixed 40 / 20 kHz runs
-  (HFI hold, 150, 400 rpm), ≈ 43 µs per 50 µs window (87 %), `late2`/`lost` 0; unsplit fixed 20 kHz 32.5 µs. Open:
-  split HF angle bias (`test_angle_map_shifts_lock`, `test_hand_snap_back` fail in the fixed split sim), UART drops
-  characters while running (R-28), dead `foc_cycle_fast/slow` in SRAM.
+  (HFI hold, 150, 400 rpm), ≈ 43 µs per 50 µs window (87 %), `late2`/`lost` 0; unsplit fixed 20 kHz 32.5 µs. Split
+  HF angle bias: HF noise, tests fixed (LOG.md, "S4 Split angle bias: HF noise"). Dead `foc_cycle_fast/slow` out of
+  the window build (2026-12-24, LOG.md "S4 Fixed split at 36 / 18 kHz, -O2"). **Rates (user, 2026-12-24): fixed
+  36 / 18 / 18 kHz at `-O2`** (`nucleo_c542rc_fixed_split.overlay`), built, not yet on the bench. Open (bench):
+  its timing, R-28 with the UART RX FIFO, N × v_h (4.5 V against e.g. 6 V; cap vbus-min / 4).
   Does not fit: slow step 5 350 cycles vs 3 581 unsplit, LATE at start (LOG.md, "S4 Bench"). Cheaper slow path
   tried: best −9 % (`-O2`), no exact rewrite above −2 % (LOG.md, "S4 Cheaper fixed slow path: tried"). Divider 3
-  (40 / 20 / 13.3 kHz) fits at ≈ 80 %; 36 / 18 / 18 with `-O2` at ≈ 85 %. Open: which (user)
+  (40 / 20 / 13.3 kHz) fits at ≈ 80 %; 36 / 18 / 18 with `-O2` at ≈ 85 % (chosen).
 - [~] S4.2 (bench, user) Float build split (e.g. 72 / 36 / 36): timing, FPU stacking cost; noise and bridge temperature for both
   Float 40 / 20 kHz done: deferred 28..30 µs, end ≤ 44 µs, over 0 when quiet; overruns while typing (UART at
   priority 0); 72 / 36, FPU stacking, bridge temperature open

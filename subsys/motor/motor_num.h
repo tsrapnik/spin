@@ -141,6 +141,7 @@ bool motor_num_cycle(struct motor_num *num, const struct power_stage_sample *s,
 /**
  * \brief Split cycle (power_stage_info.control_div > 1), per PWM cycle in
  *        the per-cycle callback: sample conversion, break, foc_cycle_fast().
+ *        Only with CONFIG_PMSM_MOTOR_SPLIT_DEFERRED.
  *
  * \param p The newest pair the slow path published.
  * \return The output; done set at a window's end, then
@@ -160,11 +161,15 @@ void motor_num_win(struct motor_num *num, const struct foc_cmd *cmd,
 		   const struct power_stage_sample *s, unsigned int n, struct foc_status *st,
 		   struct foc_pair *p);
 
-/** \brief The window of the fast path (valid at its end, until the next sample). */
+/**
+ * \brief The window of the fast path (valid at its end, until the next sample).
+ *        Only with CONFIG_PMSM_MOTOR_SPLIT_DEFERRED.
+ */
 const struct foc_win *motor_num_window(const struct motor_num *num);
 
 /**
- * \brief Split cycle, in the window (or deferred) callback: foc_cycle_slow().
+ * \brief Split cycle, in the deferred callback: foc_cycle_slow(). Only with
+ *        CONFIG_PMSM_MOTOR_SPLIT_DEFERRED.
  *
  * \param st Written with this step's status.
  * \param p Written with the next pair.

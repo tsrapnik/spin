@@ -609,6 +609,9 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 /* Left out with FOC_NO_SPLIT (CONFIG_PMSM_FOC_SPLIT=n): no SRAM for unused code. */
 #if !defined(FOC_NO_SPLIT)
 
+/* The deferred split's fast and slow paths: not with FOC_NO_DEFERRED. */
+#if !defined(FOC_NO_DEFERRED)
+
 /* NaN-aware, as check(). */
 static unsigned int fast_check(const struct foc_fast *f, struct foc_abc i, float vbus)
 {
@@ -728,6 +731,8 @@ struct foc_fast_out foc_cycle_fast(struct foc_fast *f, const struct foc_pair *p,
 	return o;
 }
 
+#endif /* !FOC_NO_DEFERRED */
+
 /* The pair that drove a period, or NULL (outputs off, or no longer known). */
 static const struct foc_pair_meta *meta_of(const struct foc_cycle *c, struct foc_tag t)
 {
@@ -827,6 +832,9 @@ static struct win_in window(const struct foc_cycle *c, const struct foc_win *w, 
 static void slow_body(struct foc_cycle *c, const struct foc_cmd *cmd, const struct win_in *in,
 		      float vbus, struct foc_status *st, struct foc_pair *p);
 
+/* The deferred split's fast and slow paths: not with FOC_NO_DEFERRED. */
+#if !defined(FOC_NO_DEFERRED)
+
 void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct foc_win *w,
 		    struct foc_status *st, struct foc_pair *p)
 {
@@ -850,6 +858,8 @@ void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct
 
 	slow_body(c, cmd, &in, vbus, st, p);
 }
+
+#endif /* !FOC_NO_DEFERRED */
 
 /* After enter(): estimation, current loop, both sets of the pair, status. */
 static void slow_body(struct foc_cycle *c, const struct foc_cmd *cmd, const struct win_in *in,

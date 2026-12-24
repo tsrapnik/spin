@@ -1403,8 +1403,6 @@ static DEVICE_API(power_stage, ps_stm32_api) = {
 		     "current sensing needs a shunt and a gain");                                    \
 	BUILD_ASSERT(I_LSB_UA(n) > 0 && VBUS_LSB_UV(n) > 0,                                          \
 		     "an ADC count is below 1 uA (current) or 1 uV (vbus-gain-permille)");           \
-	BUILD_ASSERT(DT_INST_PROP(n, control_divider) == 1 || DT_INST_IRQ_HAS_IDX(n, 0),             \
-		     "control-divider > 1 needs interrupts (the deferred callback's vector)");       \
                                                                                                      \
 	PINCTRL_DT_INST_DEFINE(n);                                                                   \
                                                                                                      \
