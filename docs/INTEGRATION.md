@@ -215,8 +215,8 @@ the period.
 **N > 1** (split cycle, `CONFIG_PMSM_FOC_SPLIT=y`): the drive runs as if the controller ran at f_PWM / N. In
 periods 1..N−1 the ADC interrupt only stores the raw samples and writes the next of two prepared duty sets (A =
 v + v_h, B = v − v_h along the injection axis, alternating every period); STM32: ≈ 2 µs. At the window's end one
-callback runs `foc_cycle_win()` on the N samples (fault checks on the last one; between those the hardware break is
-the instant over-current trip) and hands the next pair to the driver. Use it when the controller does not fit one
+callback runs `foc_cycle_win()` on the N samples (over-current checks on all N, the bus voltage on the last; between window ends the hardware
+break is the instant over-current trip) and hands the next pair to the driver. Use it when the controller does not fit one
 PWM period at the injection rate you want. The step may run past the next counter peak; that period's interrupt
 then starts late. The window must hold the step and the store-only interrupts: on the C542 the fixed build takes
 ≈ 40.6 µs per window at N = 2 (LOG.md, v7 "S4 Fast fixed-point arithmetic"), too tight at 40 kHz (50 µs), so its
@@ -227,8 +227,8 @@ overlay runs 36 / 18 kHz at `-O2`: 37.7 µs of 55.6 µs (68 %). The float build 
   40 kHz) and [nucleo_c542rc_fixed_split.overlay](../samples/motor_basic/boards/nucleo_c542rc_fixed_split.overlay)
   (fixed, 36 kHz, with `CONFIG_SPEED_OPTIMIZATIONS=y`). The window callback needs no extra interrupt vector; only
   the deferred prototype (`CONFIG_PMSM_MOTOR_SPLIT_DEFERRED`) needs one in `interrupts` (TIM1_CC, 39, on the C542).
-- `ps timing`: `late2` (two late interrupts in a row: a duty missed its peak) and `lost` must stay 0. If the
-  controller misses `FOC_LATE_MAX` (3) windows in a row, the motor faults with `late` (`FOC_FAULT_LATE`).
+- `ps timing`: `late2` (two late interrupts in a row: a duty missed its peak) and `lost` must stay 0. In the deferred
+  prototype a controller that misses `FOC_LATE_MAX` (3) windows in a row faults with `late` (`FOC_FAULT_LATE`).
 - All other interrupts (UART, timers) run below the motor and wait up to one window step. The split overlays enable
   the console UART's RX FIFO (`fifo-enable`) against dropped characters while running (REVIEW_GUIDE R-28).
 - Costs against the same controller rate unsplit: one more PWM period of delay (the angle advance and the gains

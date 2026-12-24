@@ -42,14 +42,15 @@ Most applications use only the motor device. The math core is usable on its own 
 | Context | Rate | What runs | Rules |
 |---|---|---|---|
 | Power-stage interrupt (STM32: ADC end-of-sequence, zero-latency) | every PWM period (36 kHz on the nucleo samples, 20 kHz default) | `on_sample()` → `foc_cycle_step()` (faults, observer, PLL, HF injection, current loop), bridge on/off, trace, excitation | No kernel calls (also no logging); must end before the next counter peak; shares data only through atomics and the cmd/status double buffers |
-| Deferred power-stage interrupt (split cycle only: `control-divider` N > 1; STM32: a spare vector, one priority below the ADC interrupt) | every N PWM periods | `on_deferred()` → `foc_cycle_slow()` (the controller: HF demodulation, observer, PLL, current loop, the next duty pair), status, trace. The per-period interrupt then runs only `foc_cycle_fast()` (sample, fault checks, A/B duty) and the excitation | As the per-period interrupt; may take up to N periods (preempted by the per-period interrupt); the window/pair double buffers |
+| Power-stage window callback (split cycle: `control-divider` N > 1; same interrupt as above) | every N PWM periods (the window's last; periods 1..N−1 only store the sample in the driver) | `on_window()` → `foc_cycle_win()` (checks on the window's samples, HF demodulation, observer, PLL, current loop, the next duty pair → `power_stage_set_pair()`), status, trace, excitation | As the per-period interrupt, but may run past the next counter peak: the next period then starts late (`ps timing` `late2` / `lost` must stay 0) |
+| Deferred power-stage interrupt (`CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` only; STM32: a spare vector, one priority below the ADC interrupt) | every N PWM periods | `on_deferred()` → `foc_cycle_slow()` (the controller), status, trace; the per-period interrupt runs `foc_cycle_fast()` (sample, fault checks, A/B duty) and the excitation | As the per-period interrupt; may take up to N periods (preempted by the per-period interrupt); the window/pair double buffers |
 | Motor thread (one per motor, `CONFIG_PMSM_MOTOR_THREAD_PRIORITY`) | `CONFIG_PMSM_MOTOR_PERIOD_US` (1 ms) | `foc_seq_step()` (start sequence, speed/position loops, profile, feedforwards), fault logging | Holds the device mutex while stepping |
 | API callers | any thread (not ISRs) | `motor_*()` | Take the device mutex; `motor_align_detent()` and `motor_excite_stop()` sleep |
 
 The interrupt and the thread exchange `struct foc_cmd` (thread → ISR) and `struct foc_status` (ISR → thread), each
 with a single writer, through double buffers switched by an atomic counter (no locks in the interrupt). With the
 split cycle the two interrupts exchange `struct foc_win` (fast → slow) and `struct foc_pair` (slow → fast) the same
-way. See `subsys/motor/motor.c`, "Single-writer double buffers".
+way (deferred scheme only; the window callback needs no handoff). See `subsys/motor/motor.c`, "Single-writer double buffers".
 
 ## Motor device ([motor.h](../include/pmsm/motor.h))
 

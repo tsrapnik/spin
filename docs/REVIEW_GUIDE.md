@@ -190,8 +190,13 @@ Check:
   wide margin — check for your top speed and PWM.
 - `hfi_corr()`: table interpolation of the HF angle map; the correction is limited to ±30° el.
 
-Split cycle (v7, the end of cycle.c, built with `CONFIG_PMSM_FOC_SPLIT`; THEORY.md "Split cycle"). It must: keep
-`foc_cycle_step()` bit for bit (N = 1); in `foc_cycle_fast()` switch off in the period of a fault, write A and B in
+Split cycle (v7, the end of cycle.c, built with `CONFIG_PMSM_FOC_SPLIT`; THEORY.md "Split cycle"). Window callback
+(the default): `foc_cycle_win()` must keep `foc_cycle_step()` bit for bit (N = 1), trip `FOC_FAULT_CFG` when `n` is
+not the configured divider, check the currents of all N samples (NaN-aware) and the bus of the last, and run the
+same helpers as `foc_cycle_step()` (`enter()`, `window()`, `slow_body()`). Check `tag_win()`: the driver writes
+pair Q_(w−2) in periods 0..n−2 of window w and Q_(w−1) in its last; sample k shows the write `delay` + 1 periods
+before it; with N odd the set parity runs across windows (`set0`). Deferred scheme (`FOC_NO_DEFERRED` unset, only
+with `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED` or without a `pmsm,motor`): in `foc_cycle_fast()` switch off in the period of a fault, write A and B in
 turn, take a pair only at a window's end, count it late when it does not answer the previous window, latch faults
 until a pair has seen them; in `foc_cycle_slow()` run the same helpers as `foc_cycle_step()` (`enter()`,
 `measure()`, `track_hfi()`, `track_emf()`) on the window. Check:
@@ -268,7 +273,9 @@ Check:
   dangerous combination rejected at build time? What is not checked: gains vs PWM frequency (current bandwidth ≤
   f_PWM/20), speed bandwidth vs current bandwidth, injection voltage vs bus at run time.
 - Shell: argument ranges, integer-only input (rpm, degrees), the default device.
-- Split cycle (v7, `MOTOR_SPLIT`): `on_sample_fast()` (fast path, publishes the window, pends), `on_deferred()`
+- Split cycle (v7, `MOTOR_SPLIT`), window callback: `on_window()` (one step per window, pair to
+  `power_stage_set_pair()`, status, trace; the excitation's pair while off). Deferred scheme
+  (`CONFIG_PMSM_MOTOR_SPLIT_DEFERRED`): `on_sample_fast()` (fast path, publishes the window, pends), `on_deferred()`
   (slow path: window read with retry, status and pair published, trace). The slow interrupt writes the status
   and the pair, the fast one the window: one writer each. The excitation stays in the fast path at the PWM rate.
 
@@ -375,9 +382,9 @@ LL drivers), R-16, and that the relocation list matches the files the interrupt 
 | excitation fields | thread (while off) | interrupt (while on) | `ex_on` atomic handshake |
 | trace buffer | interrupt | thread after completion | `tr_left` atomic |
 | STM32 offsets, callback pointer | thread | interrupt | NVIC mask of the ADC line |
-| `foc_win` (split) | fast interrupt | slow interrupt | double buffer + atomic counter, reader retries |
-| `foc_pair` (split) | slow interrupt | fast interrupt | double buffer + atomic counter |
-| `foc_status`, `foc_cmd` (split) | slow interrupt / thread | thread / slow interrupt | as above, the slow interrupt in place of the per-cycle one |
+| `foc_win` (split, deferred) | fast interrupt | slow interrupt | double buffer + atomic counter, reader retries |
+| `foc_pair` (split, deferred) | slow interrupt | fast interrupt | double buffer + atomic counter |
+| `foc_status`, `foc_cmd` (split, deferred) | slow interrupt / thread | thread / slow interrupt | as above, the slow interrupt in place of the per-cycle one |
 
 Budget: the interrupt must end before the next counter peak (`late` = 0) and stay below 80 % of the period
 (DESIGN.md v2). The last logged figure with the HF angle correction is 81 % at 36 kHz (R-03). The motor thread's
@@ -485,4 +492,4 @@ Found while writing this guide and the docs (2026-12-06). Status is for the revi
 | R-26 | test | `tests/sim/src/sim.c` and its five suites | Float-only (they test float building blocks directly); the fixed equivalents are covered by the shared bodies in `tests/lib/foc` and by `tests/lib/foc_fixed` (user, 2026-12-16). The fixed drive runs the other eight suites | |
 | R-27 | check | `lib/foc/cycle.c` `window()`, `lib/foc_fixed/cycle.c` | Split cycle: the slow path rebuilds what each period applied from the tags and `pm[]` (last 4 pairs). A sample whose pair has left the history (slow path more than 3 windows late, which faults anyway) counts as outputs off. Agree, or keep more history? | |
 | R-28 | timing, design | `drivers/power_stage/power_stage_stm32.c` `ps_stm32_def_isr()`; `samples/motor_basic/boards/nucleo_c542rc_split.overlay` | The deferred interrupt is a normal Zephyr ISR at priority 0 on TIM1_CC (vector 39); other priority-0 interrupts (UART, timers) delay its start but do not preempt it. Measured (LOG.md, "S4 Bench"): float running end after pend ≤ 44 µs of 50, over 0 in quiet windows, but 1..76 overruns per second while the shell receives (UART also at priority 0); fixed with HFI does not fit (slow step 37 µs). `ps timing` `end` / `over` tell. Window callback (default since 2026-12-22): the step runs above the UART, which then waits up to ≈ 42 µs; characters still dropped while typing (LOG.md, "S4 Window callback"). Cause: the load at 40 kHz (pasted lines lost characters, 4 of 62); at the chosen 36 kHz none lost, FIFO or not (LOG.md, "S4 Bench: fixed 36 / 18 kHz -O2, UART, ..."). The split overlays keep the USART2 RX FIFO | resolved |
-| R-29 | design | `subsys/motor/motor_float.c` / `motor_fixed.c` `motor_num_init()` | Split cycle: the excitation current loop keeps running every PWM period in the fast interrupt (gains from T_PWM). At 40 kHz in the fixed build its cost per period is not measured | |
+| R-29 | design | `subsys/motor/motor_float.c` / `motor_fixed.c` `motor_num_init()` | Split cycle: with the window callback (default) the excitation current loop runs once per window and its duty applies a window later than unsplit (more peaking at 2 kHz, `test_excite.c` bound 0.75 A at 0.5 A); in the deferred scheme it runs every PWM period in the fast interrupt (gains from T_PWM). Acceptable for sounds? Cost in the fixed build not measured | |

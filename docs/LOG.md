@@ -3469,3 +3469,10 @@ rate (one character every 87 µs), and checks the echo.
 motor_demo fixed split (`fixed.split.nucleo`, 36 / 18 kHz, `-O2`), user at the bench: the housing double tap
 switches applications as it should (S4.3); audible noise and bridge temperature OK (S4.2). S0.3 skipped (user):
 the per-function benchmark (LOG.md, "S4 Per-function benchmark, fixed core") covers it.
+
+### S5 Close (2026-12-24)
+
+- v7 goal, results and decisions moved to DESIGN.md ("v7 goal", "Decisions (v7)"); power-stage contract there and
+  THEORY.md "Split cycle" (diagram regenerated) describe the window callback, the deferred scheme as the prototype.
+  PLAN.md marked done and kept as the record. Open: bridge temperature numbers (judged OK by the user); the excitation
+  at T_c (FEATURES.md); the split overlay as the default fixed nucleo overlay (FEATURES.md).

@@ -202,7 +202,7 @@ The v1–v4 decisions stay binding unless a row here replaces one.
 | Unit tests (user) | One adapter header per core (`tests/lib/foc/include/foc_test_core.h`); shared test bodies; float tolerances never change for the fixed build. `tests/sim`, `tests/motor` share their sources with a fixed scenario each |
 | Applications | `samples/motor_demo` logic in integers for both builds (`demos.c`, `touch.c`, `main.c` converts at the `motor_value` boundary only). `samples/hfi_bench` float only |
 | Plant | Double precision, sim only, unchanged. The sim power stage always quantises (`current-lsb-microamps`, `vbus-lsb-microvolts`, default 1000) |
-| PWM frequency (user) | Fixed build on the nucleo at 20 kHz, max duty 950 ‰ (`samples/motor_basic/boards/nucleo_c542rc_fixed.overlay`): its ISR (35.8 µs) does not fit the 27.8 µs of 36 kHz. Float stays at 36 kHz |
+| PWM frequency (user) | Fixed build on the nucleo at 20 kHz, max duty 950 ‰ (`samples/motor_basic/boards/nucleo_c542rc_fixed.overlay`): its ISR (35.8 µs) does not fit the 27.8 µs of 36 kHz. Float stays at 36 kHz. Split cycle: see "Decisions (v7)", rates on the nucleo |
 
 Not chosen (do not re-evaluate from scratch): one `foc.h` with a switchable scalar type (the type leaked into the
 app, every core line became a helper call); Q32.32 in `int64_t` (10 k instructions per cycle, 60 KB core); bases
@@ -210,6 +210,48 @@ in Kconfig (a second place for numbers the devicetree knows); a float `motor.h` 
 float into every app); a float sequencer in the fixed build (soft float in flash, slow 1 ms step); Q15 for
 Cortex-M0 (backlog). IP: fixed-point, per-unit and table sine are textbook; no code, structure or naming from
 vendor libraries (ST MCSDK, TI IQmath, NXP RTCESL/AMMCLIB).
+
+## v7 goal (reached 2026-12-24)
+
+**PWM and HF injection at a high rate, the controller at f_PWM / N**, in both builds, chosen by the devicetree
+(`control-divider` N, default 1 = the unsplit cycle, unchanged). Reference: the fixed build on the nucleo_c542rc
+at **36 kHz PWM / 18 kHz injection / 18 kHz control, `-O2`** (user, 2026-12-24; the plan's 40 / 20 / 20 kHz runs
+at 87 % and drops UART characters), the float build at 40 / 20 / 20 kHz. Measured (LOG.md, v7, "S4 Window
+callback", "S4 Bench: fixed 36 / 18 kHz -O2, UART, HF amplitude, float 72 / 36", "S4 Bench by hand"):
+
+| Test | Result |
+|---|---|
+| Fit | Fixed 36 / 18 kHz `-O2`: 37.7 µs per 55.6 µs window (68 %), step max 36.7 µs, end max 38.5 µs, `late2` / `lost` 0 in every `ps timing` window (motor_basic and motor_demo). Fixed 40 / 20 kHz `-Os`: ≈ 43 µs per 50 µs (87 %). Float 40 / 20 kHz: end ≤ 34.5 µs of 50. Float 72 / 36 kHz does not fit (every window lost) |
+| Signal | At 36 kHz the HF current step equals the float build's at 36 kHz (Δi = v_h·T_PWM / L, same v_h 4.5 V). Angle noise at hold 0.88° el split against 0.78° unsplit 20 kHz (≈ 13 %; 5.0 V gives 0.78°) |
+| Bench | Fixed split: HFI hold (polarity 0.924), 150 and 400 rpm held, back to 0; motor_demo position application holds; the housing double tap switches applications (user, by hand: fixes the v6 known issue in this build) |
+| Noise, losses | Injection not audible and bridge temperature OK in both builds (user, 2026-12-24); no temperature numbers |
+| UART | No characters lost at 36 kHz, typed or pasted (at 40 kHz `-Os`: 4 of 62 pasted lines) |
+| Tests | Every unsplit scenario unchanged; split scenarios (`*.split*`) in `tests/lib/foc*`, `tests/sim`, `tests/motor`, motor_basic / motor_demo `fixed.split.nucleo` builds, on native_sim and native_sim/native/64 (ASan/UBSan) |
+
+## Decisions (v7: split-rate cycle)
+
+The v1–v4 and v6 decisions stay binding unless a row here replaces one.
+
+| Topic | Decision |
+|---|---|
+| Divider (user) | General N ≥ 1 (1..8), one controller step every N PWM periods; DT property `control-divider` on the power stage (default 1), in `power_stage_info.control_div`; compile-time constant for the scales (`BUILD_ASSERT`s at T_c = N·T_PWM). Injection stays at f_PWM / 2 for every N; the step demodulates all N consecutive-sample differences of its window (the sample before it kept), so N need not be even |
+| Window callback (user, 2026-12-22) | **As if the controller ran at f_PWM / N.** In periods 1..N−1 the driver only stores the raw ADC values and writes the next set of the pair it holds (no conversion, no software checks; the hardware break is the instant backup). At the window's end one callback (`power_stage_register_win_cb()`, in the ADC interrupt, above every kernel interrupt) runs `foc_cycle_win()`: one step on the N samples, current checks on all of them, the pair to the driver (`power_stage_set_pair()`, taken at the next window's end). The step may run past the next peak; that period starts late (`ps timing` `late2` / `lost` must stay 0). All other interrupts run below the motor. Replaces the deferred interrupt of 2026-12-16 as the default: no fast path, no tags, one ≈ 2 µs interrupt per extra period |
+| Deferred scheme (kept, prototype) | `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED`: fast path every period (`foc_cycle_fast()`: tagged sample, fault checks, A/B write), controller in a deferred interrupt one priority below (`foc_cycle_slow()`; STM32: `interrupts` on the node, e.g. TIM1_CC 39 on the C542, `NVIC_SetPendingIRQ()`); pair taken only at a window's end; `FOC_LATE_MAX` = 3 late windows → `FOC_FAULT_LATE`; tags + `FOC_PAIR_HIST` = 4 pairs rebuild the applied voltage. Built only with that option (hidden `CONFIG_PMSM_FOC_SPLIT_DEFERRED`, ≈ 2 KiB SRAM) |
+| Where the split lives (Claude) | Numerics in the cores (`foc_cycle_win()`, both cores, testable on the host), the interrupt mechanism in the power stage (window callback, store-only periods), wiring in `motor.c` (`on_window()`). `foc_cycle_step()` stays for N = 1, bit for bit |
+| Build switch (Claude) | `CONFIG_PMSM_FOC_SPLIT` (default n; a `BUILD_ASSERT` asks for it with `control-divider` > 1): the split code costs SRAM under `CONFIG_PMSM_RAM_TEXT` even unused |
+| Delay (Claude) | A pair from window w is written from the end of window w + 1; angle advance (1.5 N + delay)·T_PWM, one period more than unsplit at the same controller rate. The pair and set behind each sample follow from that pipeline |
+| HF signal (user) | v_h unchanged (4.5 V on the nucleo): Δi per period is 1/N of the unsplit one at T_c; on the bench ≈ 13 % more angle noise at 36 / 18 kHz. N × v_h not allowed (build assertion v_h ≤ vbus-min / 4) |
+| Excitation (Claude) | Window callback: `motor_excite_*` runs once per window (duty a window later; REVIEW_GUIDE R-29). Deferred: every period in the fast interrupt (gains from T_PWM) |
+| Fixed-point-only MCUs (user, 2026-12-23) | A fixed-point-only MCU must run N = 2 at an inaudible rate at a cost near the unsplit 20 kHz cycle; a little accuracy may be given for it: `CONFIG_PMSM_FOC_FIXED_FAST` defaults to y (24-bit products, DSP saturation, −6..7 %; n keeps the exact 28-bit products, `*.exact` scenarios). The symmetric range (no `INT32_MIN`) stays |
+| Rates on the nucleo (user, 2026-12-24) | Fixed: 36 / 18 / 18 kHz, app at `-O2` (`CONFIG_SPEED_OPTIMIZATIONS`), max duty 910 ‰ (`samples/motor_basic/boards/nucleo_c542rc_fixed_split.overlay`); replaces the v6 20 kHz row as the split reference (`nucleo_c542rc_fixed.overlay` stays for unsplit). Float split: 40 / 20 kHz (`nucleo_c542rc_split.overlay`); float unsplit stays at 36 kHz. Both split overlays enable the console UART's RX FIFO |
+
+Not chosen (do not re-evaluate from scratch): 20 kHz PWM with sampling and duty update at peak and valley (with
+low-side shunts the high sides conduct at the valley: no current to sample); the controller inside the ADC ISR
+every second period (must then fit one PWM period); the deferred interrupt as the default (tag work per period,
+the UART at the same kernel priority delays it, LOG.md "S4 Bench"); a batch fast path over the N samples (no
+gain); cheaper exact rewrites of the fixed step (≤ −2 %, LOG.md "S4 Cheaper fixed slow path: tried"); allowing
+`INT32_MIN` in the fast arithmetic (the core negates raw values; UBSan); fixed 40 / 20 kHz as the reference (87 %,
+UART drops); float 72 / 36 kHz (does not fit); N × v_h (above vbus-min / 4).
 
 ## IP / patents
 
@@ -318,7 +360,7 @@ samples/common/sound/           # square-wave synth used as excitation source (m
 samples/power_stage_pwm/        # M5.1 scope check: fixed duties, debug pin per cycle (nucleo_c542rc)
 samples/hfi_bench/              # v2/v3 bench: AS5600 reference (enc), HF sweeps (hfi), zero-speed starts/profiles,
                                 # position tests, inertia, HF angle map and detent identification (zs)
-scripts/                        # lint.sh, motor_trace.py, gen_timing_svg.py, gen_hfi_svg.py (docs/img), gen_demo_pdf.py
+scripts/                        # lint.sh, motor_trace.py, gen_timing_svg.py, gen_split_svg.py, gen_hfi_svg.py (docs/img), gen_demo_pdf.py
 docs/                           # PLAN.md (current phase) DESIGN.md LOG.md FEATURES.md HARDWARE.md BRINGUP.md
                                 # THEORY.md API.md INTEGRATION.md EXAMPLE_BOARD.md CONTRIBUTING.md REVIEW_GUIDE.md Doxyfile
 ```
@@ -337,11 +379,17 @@ docs/                           # PLAN.md (current phase) DESIGN.md LOG.md FEATU
 - `power_stage_get_info(dev)` — `ts_ns`, `dead_time_ns`, `current_lsb_ua`, `vbus_lsb_uv` (value of one count),
   `max_duty` (Q16, sampling window), `duty_delay`, `control_div` (v7: DT `control-divider`, PWM periods per
   controller step). Count values as integer constant expressions from the DT: `include/pmsm/power_stage_scale.h`
-- v7 split cycle: `power_stage_register_deferred(dev, fn(dev, user), user)` (`-ENOTSUP` without a vector) and
-  `power_stage_pend_deferred(dev)` from the per-cycle callback. The deferred callback runs in interrupt context
-  one priority below the per-cycle one, right after it, preempted by it; a pend while pending is merged. The
-  driver owns the vector and priority (STM32: `interrupts` on the node, `NVIC_SetPendingIRQ`; sim: called after
-  the per-cycle callback in the same context, `power_stage_sim_deferred_delay()` for overrun tests)
+- v7 split cycle (`control_div` N > 1), window callback: `power_stage_register_win_cb(dev, fn(dev, const struct
+  power_stage_sample *s, unsigned int n, user), user)` and `power_stage_set_pair(dev, &pair)` (`struct
+  power_stage_pair`: sets A and B, Q16 per phase). In periods 1..N−1 the driver stores the raw sample and writes the
+  next set of the pair it holds; at the window's end it takes the pair last given, writes the duty, converts the N
+  samples and calls the callback (oldest first; `POWER_STAGE_FLAG_SET_B` per sample says which set its period
+  wrote). The callback may run past the next update event; the driver tolerates a late start of about one period
+  (STM32 timing `late2`, `lost`). `-ENOTSUP` with N = 1. Deferred scheme (prototype):
+  `power_stage_register_deferred(dev, fn(dev, user), user)` (`-ENOTSUP` without a vector) and
+  `power_stage_pend_deferred(dev)` from the per-cycle callback; runs one priority below it, preempted by it; a pend
+  while pending is merged (STM32: `interrupts` on the node, `NVIC_SetPendingIRQ`; sim: after the per-cycle callback,
+  `power_stage_sim_deferred_delay()` for overrun tests)
 
 STM32 impl: TIM1 centre-aligned, CH1–3 PWM mode 1 with preload, RCR = 1 so the update (and the
 callback) falls on the counter peak = centre of the low-side window, duty_delay 1. No complementary
@@ -352,8 +400,8 @@ BIF, drops ENx and reports the break once; `enable` returns `-EIO` while BIF is 
 
 ### Core algorithm per cycle (ISR)
 
-(Split cycle, v7: the fault checks and the A/B duty write are the per-period part, `foc_cycle_fast()`; the rest
-below runs once per window of N periods in `foc_cycle_slow()`, see THEORY.md "Split cycle".)
+(Split cycle, v7: the driver stores the samples and writes the A/B sets every period; the chain below runs once per
+window of N periods in `foc_cycle_win()`, with the current checks on all N samples, see THEORY.md "Split cycle".)
 
 sample → fault checks (raw samples) → Clarke → observer update (applied v_αβ) → PLL → angle select (forced /
 observer per state) → Park (sin/cos once) → PI d/q with anti-windup → voltage circle limit → inverse Park →
@@ -375,5 +423,6 @@ for the sequencer.
 - Fixed build (v6): the `*.fixed*` scenarios; the nucleo fixed build links no soft-float routine (`nm` on
   `zephyr.elf`: no `__aeabi_f*`, `__aeabi_d*`, `__addsf3` …).
 - On target: shell commands; ISR ends before the next peak (`late` = 0) and runs < 80 % of the PWM period (`ps timing`).
+  Split cycle (v7): `late2` = 0 and `lost` = 0, the window step within the window.
 - v2 on target, against the AS5600 (`samples/hfi_bench`): `zs pol 72` (polarity right at every start position,
   motion before RUN < 5° mech), `zs prof` through zero and the blend region, hold at 0 by hand.

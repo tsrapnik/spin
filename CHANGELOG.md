@@ -24,7 +24,7 @@ All notable changes to this project are documented here. The format follows
 - Split cycle (`control-divider` N > 1) runs as if at f_PWM / N: new power-stage window callback
   (`power_stage_register_win_cb()`, `power_stage_set_pair()`, `struct power_stage_pair`, `POWER_STAGE_FLAG_SET_B`;
   STM32 and sim drivers) and `foc_cycle_win()` in both cores. Periods 1..N−1 only store the raw samples (STM32:
-  2 µs); checks on the window's last sample. Fixed 40 / 20 kHz runs on the nucleo (≈ 87 % CPU). The deferred scheme
+  2 µs); current checks on all N samples, the bus on the last. Fixed 40 / 20 kHz runs on the nucleo (≈ 87 % CPU). The deferred scheme
   stays behind `CONFIG_PMSM_MOTOR_SPLIT_DEFERRED`. `ps timing` gains `late2` and `lost`. Fixed core:
   `foc_svpwm_hf()`, `foc_pair_meta.d` removed.
 - Faster per-cycle code (v8, LOG.md "v8"): `foc_cycle_step` at 150 rpm (HF injection) on the nucleo 4 197 → 3 581
@@ -61,7 +61,8 @@ All notable changes to this project are documented here. The format follows
   `FOC_FAULT_LATE` (the controller missed 3 windows in a row). Power stage: `power_stage_register_deferred()`,
   `power_stage_pend_deferred()`, `power_stage_info.control_div`; STM32 timing `def_*` (shown by `ps timing`);
   sim `power_stage_sim_deferred_delay()`. Example `samples/motor_basic/boards/nucleo_c542rc_split.overlay`
-  (40 kHz / 20 kHz: float runs on the bench; fixed with HF injection does not fit yet, LOG.md "S4 Bench"). N = 1 behaves as before.
+  (40 kHz / 20 kHz, float). N = 1 behaves as before. The window callback (Changed) replaced the deferred interrupt as
+  the default; fixed reference 36 / 18 kHz (`nucleo_c542rc_fixed_split.overlay`).
 - Fixed-point build (v6): Kconfig choice `CONFIG_PMSM_FOC_FIXED` for Cortex-M without FPU. A second
   core (`include/pmsm/foc_fixed.h`, `lib/foc_fixed/`, per-unit Q3.28 on bases derived from the devicetree);
   `motor.h` keeps its functions with `motor_value` = `int32_t` milli-SI units (torque µNm). `motor_basic` and

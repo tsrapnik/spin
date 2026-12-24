@@ -1,5 +1,9 @@
 # Split-rate cycle — plan (v7)
 
+**Done 2026-12-24** (rates changed by the user: fixed 36 / 18 / 18 kHz at `-O2` in place of 40 / 20 / 20; no
+bridge temperature numbers, judged OK by the user). Goal, results, decisions and the not-chosen list are in
+[DESIGN.md](DESIGN.md), "v7"; this file stays as the record until the next plan replaces it.
+
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[-]` skipped (user) · `[!]` blocked/needs decision.
 
 Living documents: this plan (current phase), [DESIGN.md](DESIGN.md) (binding decisions of v1–v4 and v6, module
@@ -146,5 +150,8 @@ The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row
   hand"): retest, may fix the v6 known issue
 
 ### S5 Docs and close
-- [~] S5.1 (done but for the bench numbers and the move of the decisions into DESIGN.md at the close) THEORY.md (timing diagram), API.md, INTEGRATION.md (choosing the rates), DESIGN.md (power-stage
+- [x] S5.1 Done (2026-12-24): THEORY.md "Split cycle" and `timing-split.svg` (`scripts/gen_split_svg.py`) on the
+  window callback, API.md contexts, REVIEW_GUIDE.md (step 5 and 8, R-29), FEATURES.md, INTEGRATION.md §9 (rates and
+  bench numbers), DESIGN.md (v7 goal, results, decisions, power-stage contract), CHANGELOG.md, README.md status.
+  Original item: THEORY.md (timing diagram), API.md, INTEGRATION.md (choosing the rates), DESIGN.md (power-stage
   contract, v7 decisions), REVIEW_GUIDE.md, CHANGELOG.md, README.md status; lint clean

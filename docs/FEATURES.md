@@ -203,15 +203,17 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 
 ## Split cycle: beyond v7
 
-- Excitation (`motor_excite_*`) in the slow path at T_c: today its current loop runs every PWM period in the fast
-  interrupt, which may cost too much at 40 kHz in the fixed build (REVIEW_GUIDE R-29)
+- Excitation (`motor_excite_*`) in the split cycle: with the window callback its current loop runs once per window
+  and its duty applies a window later (more peaking at 2 kHz); gains and delay for T_c, if sounds need it
+  (REVIEW_GUIDE R-29)
 - Fixed core at odd N: N = 3 misses the speed target in `test_reversal_and_blend` (tests/sim); not a reference
   configuration, no scenario (LOG.md, v7 "S3 Sim and motor glue")
 - Lower the HF noise of the split: v_h scaled with N, or a demodulation that weighs the window's differences by
   their noise (√3 at N = 2 today)
 - Slow path in the ADC interrupt's place on MCUs where a spare vector is scarce (e.g. a PendSV-like scheme or the
   timer's own interrupt), and a deferred callback for the sim's timer mode at a lower priority than the cycles
-- Make the split the default of the fixed nucleo overlays once the bench (PLAN.md S4) confirms it
+- Make the split (36 / 18 kHz, `nucleo_c542rc_fixed_split.overlay`) the default fixed nucleo overlay in place of the
+  unsplit 20 kHz `nucleo_c542rc_fixed.overlay` (bench confirmed, v7; user's call)
 
 ## Hardware
 - **Housing touch, real implementation** (PLAN.md v4, user 2026-12-08): the demo prototype has R_m 22 kΩ since

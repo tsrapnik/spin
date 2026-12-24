@@ -170,29 +170,37 @@ Z5.3).
 
 ![Split cycle, N = 2](img/timing-split.svg)
 
-When the controller does not fit one PWM period, it runs once every N periods in a second interrupt one priority
-below the ADC interrupt, while sampling, the fault checks and the HF injection keep the PWM rate:
+When the controller does not fit one PWM period, it runs once every N periods, as if at f_PWM / N, while the
+sampling and the HF injection keep the PWM rate (power-stage window callback, `foc_cycle_win()`):
 
-- **Fast path** (`foc_cycle_fast()`, ADC interrupt, every period): store the sample with a tag of what drove its
-  period (pair, set A or B, outputs on), check over-current and the bus voltage, write the next set of the
-  current pair. A = v + v_h·d̂, B = v − v_h·d̂: the square wave stays at f_PWM / 2. At the end of a window
-  of N periods it takes the newest pair from the slow path and pends it.
-- **Slow path** (`foc_cycle_slow()`, deferred interrupt): the controller of the unsplit cycle over the window's
-  N + 1 samples (the last of the previous window kept). Per period m the HF response is the sign-weighted
-  difference s·(i_m − i_{m−1}), demodulated in the axis of the pair that drove that period; the sums go to the
-  angle error and the polarity measurement (both ratios). The fundamental is the last sample, or the mean of the
-  last two while injecting (the triangle cancels). The observer gets the mean applied voltage of the window
-  minus the mean injection. The current loop, observer and PLL run at T_c = N·T_PWM; HF thresholds use T_PWM.
+- **Store-only periods** (1..N−1 of a window, ADC interrupt, ≈ 2 µs on the C542): the driver stores the raw sample
+  and writes the next set of the pair it holds. A = v + v_h·d̂, B = v − v_h·d̂: the square wave stays at f_PWM / 2.
+  No conversion and no software checks; the hardware break stays the instant over-current backup.
+- **Window step** (the window's last period, same interrupt, above every kernel interrupt): the driver takes the
+  newest pair, writes its set, converts the N samples and calls the window callback. `foc_cycle_win()` checks the
+  currents of all N samples and the bus voltage of the last, then runs the controller of the unsplit cycle once on
+  the window's N + 1 samples (the last of the previous window kept). Per period m the HF response is the
+  sign-weighted difference s·(i_m − i_{m−1}); the steps are summed in abc and demodulated once, in the mean axis
+  of the pairs behind them. The fundamental is the last sample, or the mean of the last two while injecting (the
+  triangle cancels). The observer gets the mean applied voltage of the window minus the mean injection. The current
+  loop, observer and PLL run at T_c = N·T_PWM; HF thresholds use T_PWM. The step may run past the next peak: that
+  period's store starts late, which the driver tolerates up to about one more period (`ps timing` `late2` / `lost`
+  must stay 0).
 - **Delay**: a pair computed from window w is taken at the end of window w + 1 and acts `delay` periods later
   over N periods, so the inverse Park advances by (1.5 N + delay)·T_PWM: one PWM period more than the unsplit
-  cycle at the same controller rate.
-- **Faults**: detected in the fast path in the period they occur: the outputs go off at once and the fault is
-  reported in the window until a pair answering that window acknowledges it; the slow path enters FAULT.
-  Without a fresh pair the fast path keeps alternating the old one and counts it late; `FOC_LATE_MAX` (3) late
-  windows in a row are a fault (`FOC_FAULT_LATE`).
+  cycle at the same controller rate. Which pair and set drove each sample follows from this pipeline.
+- **Other interrupts** (UART, timers) run below the motor and wait up to one step (fixed core at 36 / 18 kHz:
+  ≈ 37 µs).
 - **HF noise**: at the same v_h the per-period Δi is 1/N of the unsplit one at T_c. Per window of N = 2 the error
   comes from 2i₁ − i₀ − i₂ (noise √6 σ) for the signal one unsplit difference i₁ − i₀ (√2 σ) gives: √3 the
-  angle noise (sim: 0.071 against 0.042 rad rms at standstill). The mean is unbiased.
+  angle noise (sim: 0.071 against 0.042 rad rms at standstill). The mean is unbiased. On the bench (fixed,
+  36 / 18 kHz, v_h 4.5 V) the angle noise is only ≈ 13 % above unsplit 20 kHz, because the current-sense noise is
+  shared (LOG.md, v7 "S4 Bench: fixed 36 / 18 kHz -O2, ...").
+- **Deferred scheme** (`CONFIG_PMSM_MOTOR_SPLIT_DEFERRED`, kept for comparison): a fast path every period
+  (`foc_cycle_fast()`: sample with a tag, fault checks, A/B write) and the controller in a deferred interrupt one
+  priority below (`foc_cycle_slow()`), preempted by the fast path; without a fresh pair the old one goes on and
+  `FOC_LATE_MAX` (3) late windows in a row are a fault (`FOC_FAULT_LATE`). It costs more per period (tags) and lets
+  the UART, at the same kernel priority, delay the controller.
 - N = 1 is the unsplit cycle: `foc_cycle_step()` unchanged, bit for bit (tests/sim output identical).
 
 ## Gains
