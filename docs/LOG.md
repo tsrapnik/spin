@@ -3421,3 +3421,51 @@ Not yet on the bench: no debug probe was visible (`pyocd list`: none).
   sca) clean.
 - Bench open: `ps timing` at 36 / 18 kHz `-O2` (expect ≈ 37 µs of 55.6, `late2`/`lost` 0), UART typing test,
   N × v_h (4.5 V against ≈ 6 V; hold i_q sd, angle noise; cap vbus-min / 4).
+
+### S4 Bench: fixed 36 / 18 kHz -O2, UART, HF amplitude, float 72 / 36 (2026-12-24)
+
+nucleo_c542rc + IHM16M1 + FIT1036, 24.2 V, unloaded, motor_basic unless noted; `ps timing` over ≈ 2 s windows.
+The shell is driven by a scratch script that types one character every 3 ms, or pastes a whole line at the line
+rate (one character every 87 µs), and checks the echo.
+
+- **Fixed split 36 / 18 kHz, `-O2`** (`nucleo_c542rc_fixed_split.overlay`): run mean 18.9 µs per period (hold,
+  150 rpm; 17.5 at 400 rpm), so ≈ 37.7 µs per 55.6 µs window (68 %); step max 36.7 µs, end max 38.5 µs;
+  `late2` 0, `lost` 0 in every window. HFI hold (polarity 0.924), 148.7 / 399.8 rpm held, back to 0. Status
+  `late` (motor thread) 6 since boot, not growing while typing. motor_demo fixed split: position app holds,
+  18.0 µs per period, end max 36.7 µs, `late2` / `lost` 0.
+- **UART (R-28): the cause was the CPU load at 40 kHz, not missing a FIFO.**
+
+  | Build (fixed), shell typing while running at 150 rpm | 3 ms per character | pasted lines |
+  |---|---|---|
+  | 40 / 20 kHz `-Os`, no FIFO | 0 of 52 commands lose characters | 4 of 62 (`ps iming`, `motor gins`) |
+  | 40 / 20 kHz `-Os`, RX FIFO | — | 0 of 124, but `lost` 1 in two timing windows |
+  | 36 / 18 kHz `-O2`, no FIFO | 0 of 52 | 0 of 124 |
+  | 36 / 18 kHz `-O2`, RX FIFO (committed overlay) | 0 of 52 | 0 of 124 |
+  | unsplit 20 kHz (reference) | 0 of 42 | 0 of 124 |
+
+  At 40 kHz the window step and the store-only interrupt leave gaps of ≈ 7 µs per 50 µs; a pasted burst then
+  overruns the 1-byte RX register. At 36 kHz the gaps are ≈ 18 µs. The FIFO stays in both split overlays (free).
+- **HF amplitude at N = 2.** N × v_h (9 V) is not allowed: the build asserts v_h ≤ vbus-min / 4 = 5.0 V. 1 kHz
+  traces (`motor trace 18`, unsplit `20`), three per point, standard deviations:
+
+  | Build (fixed) | v_h | hold i_q | hold hf_eps | hold ω_f | 150 rpm i_q | 150 rpm hf_eps |
+  |---|---|---|---|---|---|---|
+  | unsplit 20 kHz | 4.5 V | 4.1 mA | 0.78° el | 1.29 rad/s | 40.4 mA | 1.40° el |
+  | split 36 / 18 kHz | 4.5 V | 2.8 mA | 0.88° el | 0.94 rad/s | 40.8 mA | 1.47° el |
+  | split 36 / 18 kHz | 5.0 V | 2.1 mA | 0.78° el | 0.75 rad/s | 40.3 mA | 1.40° el |
+
+  The bench split costs ≈ 13 % angle noise at 4.5 V, not the √2 of the sim (the sim has no other noise sources;
+  on the bench the current-sense noise is shared). Hold i_q is lower split (the controller runs at 18 kHz against
+  20, and the 1 kHz trace sees less aliasing). 5.0 V gives the unsplit angle noise; 150 rpm is the same in all
+  three. Kept 4.5 V (product default): 5.0 V sits on the vbus-min / 4 limit and was not checked by ear.
+- **Float split** (`nucleo_c542rc_split.overlay`, window callback): 40 / 20 kHz end max 34.5 µs of 50 µs (hold,
+  ±150 rpm; 33.0 at 400 rpm), `late2` / `lost` 0; was 43.2 µs with the deferred interrupt. **72 / 36 kHz does not
+  fit** (temporary overlay, max duty 820 ‰): stopped already 13.6 µs of the 13.9 µs period, running every window
+  `lost`, −150 rpm not held (−222 rpm). 40 / 20 stays the float example. FPU stacking is inside these numbers
+  (the window step runs at zero latency over float threads); not separated.
+
+### S4 Bench by hand, fixed split 36 / 18 kHz (2026-12-24)
+
+motor_demo fixed split (`fixed.split.nucleo`, 36 / 18 kHz, `-O2`), user at the bench: the housing double tap
+switches applications as it should (S4.3); audible noise and bridge temperature OK (S4.2). S0.3 skipped (user):
+the per-function benchmark (LOG.md, "S4 Per-function benchmark, fixed core") covers it.

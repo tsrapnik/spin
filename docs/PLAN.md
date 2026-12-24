@@ -106,7 +106,7 @@ The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row
 - [x] S0.1 This plan (user, 2026-12-16); LOG.md section v7
 - [x] S0.2 Decided (user, 2026-12-16): general N by DT, numerics in the cores and trigger in the power stage
   (Decisions). Vector TIM1_CC, overrun threshold 3 windows (Claude, 2026-12-17)
-- [ ] S0.3 (bench, user) Baseline: fixed build at 20 kHz, the fast and slow parts' cycle counts measured separately in today's
+- [-] S0.3 (skipped, user, 2026-12-24; covered by LOG.md "S4 Per-function benchmark, fixed core") Baseline: fixed build at 20 kHz, the fast and slow parts' cycle counts measured separately in today's
   ISR; float build the same. Record in LOG.md
 
 ### S1 Power stage
@@ -126,20 +126,23 @@ The v1–v4 and v6 decisions in [DESIGN.md](DESIGN.md) stay binding unless a row
   start, speed and position in the sim, against unsplit
 
 ### S4 Bench
-- [~] S4.1 (bench) Fixed build at 40 / 20 / 20 kHz on nucleo_c542rc: timing, overruns, HF amplitude, acceptance "Bench".
+- [x] S4.1 (bench) Fixed build at 40 / 20 / 20 kHz on nucleo_c542rc: timing, overruns, HF amplitude, acceptance "Bench".
   Window callback (LOG.md, "S4 Window callback: store-only periods, one step per window"): fixed 40 / 20 kHz runs
   (HFI hold, 150, 400 rpm), ≈ 43 µs per 50 µs window (87 %), `late2`/`lost` 0; unsplit fixed 20 kHz 32.5 µs. Split
   HF angle bias: HF noise, tests fixed (LOG.md, "S4 Split angle bias: HF noise"). Dead `foc_cycle_fast/slow` out of
   the window build (2026-12-24, LOG.md "S4 Fixed split at 36 / 18 kHz, -O2"). **Rates (user, 2026-12-24): fixed
-  36 / 18 / 18 kHz at `-O2`** (`nucleo_c542rc_fixed_split.overlay`), built, not yet on the bench. Open (bench):
-  its timing, R-28 with the UART RX FIFO, N × v_h (4.5 V against e.g. 6 V; cap vbus-min / 4).
+  36 / 18 / 18 kHz at `-O2`** (`nucleo_c542rc_fixed_split.overlay`): 37.7 µs per 55.6 µs window (68 %), `late2` /
+  `lost` 0, motor_basic and motor_demo run; UART drops (R-28) gone at 36 kHz; v_h kept 4.5 V (5.0 V = the cap
+  gives the unsplit angle noise) (LOG.md, "S4 Bench: fixed 36 / 18 kHz -O2, UART, HF amplitude, float 72 / 36").
   Does not fit: slow step 5 350 cycles vs 3 581 unsplit, LATE at start (LOG.md, "S4 Bench"). Cheaper slow path
   tried: best −9 % (`-O2`), no exact rewrite above −2 % (LOG.md, "S4 Cheaper fixed slow path: tried"). Divider 3
   (40 / 20 / 13.3 kHz) fits at ≈ 80 %; 36 / 18 / 18 with `-O2` at ≈ 85 % (chosen).
-- [~] S4.2 (bench, user) Float build split (e.g. 72 / 36 / 36): timing, FPU stacking cost; noise and bridge temperature for both
+- [x] S4.2 (bench, user) Float build split (e.g. 72 / 36 / 36): timing, FPU stacking cost; noise and bridge temperature for both
   Float 40 / 20 kHz done: deferred 28..30 µs, end ≤ 44 µs, over 0 when quiet; overruns while typing (UART at
-  priority 0); 72 / 36, FPU stacking, bridge temperature open
-- [ ] S4.3 (bench, user) Housing touch in the fixed build at 40 kHz (the pump output scales with f_PWM, LOG.md "F9.2 Double tap by
+  priority 0). Window callback: end ≤ 34.5 µs. 72 / 36 does not fit (every window lost, LOG.md "S4 Bench: fixed
+  36 / 18 kHz ..."). Noise and bridge temperature OK (user, 2026-12-24)
+- [x] S4.3 (bench, user) Housing touch in the fixed split build (now 36 kHz; motor_demo `fixed.split.nucleo`):
+  works (user, 2026-12-24) (the pump output scales with f_PWM, LOG.md "F9.2 Double tap by
   hand"): retest, may fix the v6 known issue
 
 ### S5 Docs and close

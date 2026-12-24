@@ -220,7 +220,8 @@ the instant over-current trip) and hands the next pair to the driver. Use it whe
 PWM period at the injection rate you want. The step may run past the next counter peak; that period's interrupt
 then starts late. The window must hold the step and the store-only interrupts: on the C542 the fixed build takes
 ≈ 40.6 µs per window at N = 2 (LOG.md, v7 "S4 Fast fixed-point arithmetic"), too tight at 40 kHz (50 µs), so its
-overlay runs 36 / 18 kHz at `-O2` (55.6 µs); the float build fits 40 / 20 kHz (≈ 30 µs).
+overlay runs 36 / 18 kHz at `-O2`: 37.7 µs of 55.6 µs (68 %). The float build fits 40 / 20 kHz (end ≤ 34.5 µs of
+50), not 72 / 36 (LOG.md, v7 "S4 Bench: fixed 36 / 18 kHz -O2, UART, HF amplitude, float 72 / 36").
 
 - Overlays: [nucleo_c542rc_split.overlay](../samples/motor_basic/boards/nucleo_c542rc_split.overlay) (float,
   40 kHz) and [nucleo_c542rc_fixed_split.overlay](../samples/motor_basic/boards/nucleo_c542rc_fixed_split.overlay)
@@ -232,8 +233,9 @@ overlay runs 36 / 18 kHz at `-O2` (55.6 µs); the float build fits 40 / 20 kHz (
   the console UART's RX FIFO (`fifo-enable`) against dropped characters while running (REVIEW_GUIDE R-28).
 - Costs against the same controller rate unsplit: one more PWM period of delay (the angle advance and the gains
   take it into account), and at the same v_h half the HF current step per period (v_h T_PWM / L): √2 the angle
-  noise at standstill in the sim (LOG.md, v7 "S4 Split angle bias: HF noise"). N × v_h restores it; the binding
-  caps v_h at vbus-min / 4. Raise `hfi-voltage-millivolts` if the position or speed jitter at standstill matters
+  noise at standstill in the sim (LOG.md, v7 "S4 Split angle bias: HF noise"), ≈ 13 % more on the bench at 36 / 18
+  kHz, where 4.5 → 5.0 V restores the unsplit noise. N × v_h restores it in the sim; the binding caps v_h at
+  vbus-min / 4. Raise `hfi-voltage-millivolts` if the position or speed jitter at standstill matters
   more than the extra losses and noise.
 - Lower `max-duty-permille` as f_PWM rises: the low-side sampling window is (1 − max duty) × T_PWM; the
   nucleo overlays keep 2.5 µs (950 at 20 kHz, 910 at 36 kHz, 900 at 40 kHz).

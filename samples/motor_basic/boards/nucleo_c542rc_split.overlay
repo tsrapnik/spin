@@ -27,10 +27,9 @@
 };
 
 /*
- * Shell UART: the window step runs about 40 us above every kernel interrupt;
- * the 8-byte RX FIFO rides out that and the kernel's own latency (one
- * character is 87 us at 115200 baud). Candidate fix for the dropped
- * characters while running (docs/REVIEW_GUIDE.md R-28), to check on the bench.
+ * Shell UART: the window step runs about 40 us above every kernel interrupt.
+ * Pasted lines lost characters at the fixed 40 kHz (CPU gaps of about 7 us);
+ * the 8-byte RX FIFO is a free margin on top (docs/REVIEW_GUIDE.md R-28).
  */
 &usart2 {
 	fifo-enable;
