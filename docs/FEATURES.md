@@ -212,11 +212,11 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   (REVIEW_GUIDE R-29)
 - Fixed core at odd N: N = 3 misses the speed target in `test_reversal_and_blend` (tests/sim); not a reference
   configuration, no scenario (LOG.md, v7 "S3 Sim and motor glue")
-- `pmsm.sim.split3` fails in `sim_hot_motor` (v5 W2.2, `tests/sim/src/test_hot_motor.c`): `test_emf_angle`,
-  `test_if_handover` and `test_schedule_under_load` miss their limits at N = 3 (found 2026-12-24 with W3.1; the same
-  on the commit before it, so from the rebase of v5 onto v7: the W2.2 tests never ran split). Check whether the
-  limits or the split cycle at N = 3 are at fault; the other scenarios pass. The `split` scenarios also run close to
-  the 900 s timeout under load (`-j 8`)
+- The split scenarios fail in `sim_hot_motor` (v5 W2.2, `tests/sim/src/test_hot_motor.c`): `test_if_handover` and
+  `test_schedule_under_load` at N = 2 (`pmsm.sim.split`, `.split.sanitize`), plus `test_emf_angle` at N = 3
+  (`pmsm.sim.split3`). Found 2026-12-24 with W3.1; `split3` fails the same on the commit before it, so from the
+  rebase of v5 onto v7: the W2.2 tests never ran split. Check whether the limits or the split cycle are at fault. The
+  split scenarios also run close to their 900 s timeout (≈ 800 s each at `-j 8`; killed when the machine is loaded)
 - Lower the HF noise of the split: v_h scaled with N, or a demodulation that weighs the window's differences by
   their noise (√3 at N = 2 today)
 - Slow path in the ADC interrupt's place on MCUs where a spare vector is scarce (e.g. a PendSV-like scheme or the
