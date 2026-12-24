@@ -245,6 +245,13 @@ Read: `struct foc_harm`, `struct foc_harm_fit` in foc.h, [harm.c](../lib/foc/har
 Check: the Fourier coefficients are exact only over whole periods sampled evenly; identification runs must respect
 that (bench procedure). R-10 (float accumulation).
 
+Resistance estimator (v5, W3.2): `struct foc_resist` in foc.h, [resist.c](../lib/foc/resist.c). Check: the flux
+term uses θ₀ and θ₀ + ω̂·T_s (not the noisy next PLL angle), the projection the mid angle; the bridge model's
+voltage is added (it is what the bridge does not deliver, negative along i); the random walk runs on every closed
+block, gated or not; `bound()` keeps P positive semi-definite (|p_rp| ≤ √(p_rr·p_pp)) and the state in its span.
+Open point: the block noise is the spread of z over the count, which counts the HF's alternating errors as noise
+(conservative, slower). Tests: [test_resist.c](../tests/sim/src/test_resist.c) on the closed-loop drive.
+
 Bridge model (v5, W3.1): `struct foc_bridge` in foc.h, [bridge.c](../lib/foc/bridge.c). Check: the edge rules
 match `step_switched()` in [plant.c](../lib/plant/plant.c) (rise at (1 − d)/2, delays ½(1 ± g)·t_d, the eaten pulse);
 `walk()` resolves the edges in time order and the not-yet-resolved ones read as "never"; `axis_vf()`'s denominator

@@ -3607,3 +3607,44 @@ the per-function benchmark (LOG.md, "S4 Per-function benchmark, fixed core") cov
   time (the maximum duty prevents it). The plant still has one t_d and one bridge resistance for all legs; per-leg
   values and the duty-dependent drop are checked by algebra only. Cost: two walks of ≤ 6 edges, 14 evaluations of the
   node flux (no sincos); thread only.
+
+#### W3.2 R estimator
+
+- 2026-12-24 (W3.2, decisions, Claude; user to review): one estimator for both angle sources, on the fundamental
+  voltage balance per PWM period, `foc_resist_period()` (`lib/foc/resist.c`). Per period: the voltage at the motor =
+  Clarke(d)·V_bus + `foc_bridge_dead_time()` + `foc_bridge_drop()`, minus the flux change of the inductances
+  (L_d / L_q at θ̂₀ for i₀ and at θ̂₀ + ω̂·T_s for i₁: the next PLL angle carries 0.8° of HF noise, estimated ≈ 84 mV per period
+  through (L_q − L_d)·i), rotated to the mid angle: z_d = R·i_d, z_q = R·i_q + ωψ. R is then the winding and leads
+  only (the bridge has its own tempco, T_pcb). Blocks of n_block periods (block means are exact for a model linear in
+  i and ω); a block passes four gates (half its periods usable, |ī| ≥ i_min, range of |i| ≤ di_max, range of ω ≤
+  dw_max) and updates a Kalman filter on (R, ψ), random walks. "RLS with forgetting" of the plan, as a Kalman filter
+  with additive process noise: an unobservable direction (ψ at standstill) grows linearly to its prior instead of
+  exponentially (no wind-up), and the variance is the output the plan asks for. No affine bias term (IP table, SKF).
+- Input meant to come from the ISR as two consecutive periods per thread step (W4.2: a store of ≈ 12 words, the
+  rest in the thread). Pairs, because an L error turns the ±2.6 V of the HF square wave into an error of alternating
+  sign that a pair cancels.
+- Sim (`tests/sim/src/test_resist.c`): closed-loop drive, 24 V, 36 kHz, HF 2.59 V, 160 ns dead time with i_dead 20 mA
+  in plant and model, saturating L_d / L_q in the plant (the model linear), 2 mA sample noise, controller with the
+  cold R, two periods per ms, 20 ms blocks, prior R = cold winding ± 0.2 Ω, ψ ± 5 %. Error as temperature,
+  (R̂ − R_w) / (R_w0·α):
+
+  | Case (0.5 A on q, stiff rotor) | Error | σ (filter) |
+  |---|---|---|
+  | Hold, cold / +30 K, 2 s | −0.11 / −0.14 K | 0.75 K |
+  | +30 K, 0.5 s hold, then 100 rpm (HF blend), 2 s | +0.50 K | 1.39 K |
+  | +30 K, 0.5 s hold, then 300 rpm (EMF observer), 2 s | −0.40 K | 1.47 K |
+  | +30 K, ψ −3 %, 300 rpm without a hold | −30.3 K (ψ̂ +3.5 %) | 22.6 K |
+  | the same, then i_q steps 0.25 / 0.5 A every 0.5 s | −1.33 K (ψ̂ +0.10 %) | 1.20 K |
+  | +30 K, ψ −3 %, 1 s hold, then 300 rpm | +0.47 K (ψ̂ −0.07 %) | 1.08 K |
+
+- Observability, as expected: at one (i_q, ω) point only R·i_q + ωψ is seen; started cold at speed, the filter splits
+  the 30 K error between R and ψ by their prior variances (−30 K, ψ̂ +3.5 %). A hold (ω = 0) or a change of i_q / ω
+  separates them; every start has the HF lock at standstill, and a load or speed change at speed does it too. For
+  W1.1 / W4.3: score the speed runs after a hold under load, or with a load step.
+- Gates: no current → every block "low current", R̂ unchanged, its variance grows; a ramp to 300 rpm in 0.1 s (69 rad/s
+  el per block against dw_max 30) → those blocks "unsteady", R̂ unchanged (−0.01 K). A slower ramp (23 rad/s per
+  block) passes the gate and stays within 0.6 K: the per-period flux term covers the transients the gate lets
+  through.
+- Not yet: the self-heating track (needs W3.3), a dead-time mismatch (t_d, i_dead) against the K budget (W1.2 values
+  first), the hard-sign case (i_dead = 0), the fixed core (W3.5). Cost per period: one bridge-model call (two edge
+  walks), two Park pairs, two sincos (the ω̂·T_s and ω̂·T_s / 2 turns); at two periods per ms negligible in the thread.

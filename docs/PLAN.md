@@ -147,8 +147,10 @@ estimator gains an injection, a joint VSI/R identification, or a speed-dependent
   bridge model"; `lib/foc/bridge.c`, `tests/sim/src/test_bridge.c`): matches the switched plant within 2 mV per 2 ms
   block with i_dead = 20 mA, holding and at 100 / 300 rpm, with and without HF. Open: the bench values from W1.2 (t_d per
   leg, i_dead, R_DS(on) per side against T_pcb), and the period triple (i0, i1, duties) from the ISR (W3.2/W4.2)
-- [ ] W3.2 R estimator under HFI (both axes) and on the EMF observer (RLS for R, ψ on the q equation); steady-state
-  and excitation gates, variance output
+- [~] W3.2 R estimator under HFI (both axes) and on the EMF observer (RLS for R, ψ on the q equation); steady-state
+  and excitation gates, variance output. Float core done (2026-12-24, LOG.md "W3.2 R estimator"; `lib/foc/resist.c`,
+  `tests/sim/src/test_resist.c`): ≤ 0.5 K in the sim, holding and at 100 / 300 rpm after a hold. Open: the self-heating
+  track (with W3.3) and the period records from the ISR (W4.2)
 - [ ] W3.3 Thermal model + scalar Kalman; T̂_w, T̂_amb
 - [~] W3.4 `test_nonfinite.c` cases for every new API function (bridge model: done)
 - [ ] W3.5 Port of W3.1–W3.3 to the fixed core (before W4.2): shared test bodies, `test_extreme.c`

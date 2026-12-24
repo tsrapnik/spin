@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Winding resistance estimator in the float core (v5, W3.2): `foc_resist_period()` takes single PWM periods (duties,
+  samples at both ends, angle, speed, V_bus, board temperature), corrects the voltage with the bridge model, removes
+  the inductance flux, averages blocks and updates a two-state Kalman filter on R and ψ (random walks) from the
+  q equation, and from the d equation when the angle does not depend on R (HF weight 1). Gates: usable periods, mean
+  current, steady current and speed. Passive: no excitation of its own. Not wired into the motor subsystem yet.
 - Bridge model in the float core (v5, W3.1): `foc_bridge_dead_time()` gives the dead-time voltage of one PWM period
   per leg from the leg current at each edge (switching pattern, edge delays, HF and PWM ripple, L_d / L_q, first-order
   R), from the samples at both ends of the period; `foc_bridge_drop()` the on-resistance and shunt drop with a board

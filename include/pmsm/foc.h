@@ -1237,6 +1237,134 @@ struct foc_ab foc_bridge_drop(const struct foc_bridge *b, struct foc_ab i, struc
 			      float t_pcb);
 
 /**
+ * \brief Winding resistance and flux linkage from the fundamental voltage
+ *        balance while the drive runs (v5, W3.2). Passive: no excitation of
+ *        its own, only the operating current.
+ *
+ * Input: single PWM periods (best in runs of two or more consecutive ones,
+ * so the HF injection's alternating errors cancel), from any state: the
+ * duties applied, the samples at both ends, the drive's angle and smoothed
+ * speed, the bus voltage and the board temperature. Per period, with the
+ * voltage at the motor from the bridge model (foc_bridge_dead_time(),
+ * foc_bridge_drop()) and the flux of the inductances
+ * lambda(theta, i) = L_d i_d + j L_q i_q in the rotor frame (theta1 =
+ * theta0 + omega ts):
+ *
+ *   z = park(v - (lambda(theta1, i1) - lambda(theta0, i0)) / ts, theta_mid)
+ *   z_d = R i_d,   z_q = R i_q + omega psi       (i = (i0 + i1) / 2)
+ *
+ * The periods are averaged over blocks of n_block; a block passes the gates
+ * (enough usable periods, |i| >= i_min, the ranges of |i| and omega within
+ * di_max and dw_max: steady state) and updates a Kalman filter on
+ * x = (R, psi), both random walks: the q equation always, the d equation
+ * only from periods flagged #FOC_RESIST_D (an angle that does not depend
+ * on R: HF weight 1) with |i_d| >= i_min. On the back-EMF observer the PLL
+ * sets the d equation itself, so only the q one carries information. The
+ * noise of a block mean is the spread of z within the block over its
+ * count, plus v_floor squared (model error).
+ *
+ * Observability: at one operating point (i_q, omega) only R i_q + omega psi
+ * is seen. At standstill that is R alone; at speed R and psi separate once
+ * the ratio i_q / omega changes (a hold, a load or speed change); until
+ * then the filter keeps the split it had. Without updates the variances
+ * grow with the random walks, at most to the prior ones.
+ *
+ * R is what the bridge model leaves: the winding and its leads.
+ */
+struct foc_resist_params {
+	float r0;         /**< Prior winding resistance, ohm. */
+	float psi0;       /**< Prior flux linkage, Wb. */
+	float r_sigma0;   /**< Prior standard deviation of R, ohm; also the cap of its variance. */
+	float psi_sigma0; /**< Prior standard deviation of psi, Wb; also its cap. */
+	float r_rate;     /**< Random walk of R, ohm/sqrt(s). */
+	float psi_rate;   /**< Random walk of psi, Wb/sqrt(s). */
+	float v_floor;    /**< Model error of a block mean, V. */
+	float i_min;      /**< Smallest mean |i| of a block, A. */
+	float di_max;     /**< Largest range of |i| within a block, A. */
+	float dw_max;     /**< Largest range of omega within a block, rad/s electrical. */
+	float t_block;    /**< Time one block spans, s (for the random walks). */
+	unsigned int n_block; /**< Periods per block, 2 .. #FOC_RESIST_N_MAX. */
+	float ld;             /**< d inductance for the flux, H. */
+	float lq;             /**< q inductance for the flux, H. */
+	float ts;             /**< PWM period, s. */
+};
+
+/** \brief Largest foc_resist_params.n_block. */
+#define FOC_RESIST_N_MAX    100000U
+/** \brief Largest prior resistance foc_resist_init() accepts, ohm. */
+#define FOC_RESIST_R_MAX    1000.0f
+/** \brief Largest prior flux linkage foc_resist_init() accepts, Wb. */
+#define FOC_RESIST_PSI_MAX  10.0f
+/** \brief R stays within this factor of r0 (both ways). */
+#define FOC_RESIST_R_SPAN   2.0f
+/** \brief psi stays within [1 / span, span] of psi0. */
+#define FOC_RESIST_PSI_SPAN 1.5f
+
+/** \brief foc_resist_period.use: the q equation holds (closed loop, RUN). */
+#define FOC_RESIST_Q 1U
+/** \brief foc_resist_period.use: the d equation too (the angle does not depend on R). */
+#define FOC_RESIST_D 2U
+
+/** \brief One PWM period, the input of foc_resist_period(). */
+struct foc_resist_period {
+	/** Duties, samples at both ends, sin/cos of the angle at i0, vbus. */
+	struct foc_bridge_period b;
+	float omega;       /**< Smoothed electrical speed, rad/s. */
+	float t_pcb;       /**< Board temperature, deg C (bridge drop). */
+	unsigned char use; /**< #FOC_RESIST_Q, #FOC_RESIST_D; 0: counts as time only. */
+};
+
+/** \brief What the last closed block did. */
+enum foc_resist_gate {
+	FOC_RESIST_OPEN = 0, /**< No block closed by this period. */
+	FOC_RESIST_UPDATED,  /**< Gates passed, the filter took the block. */
+	FOC_RESIST_FEW,      /**< Fewer than half the periods usable. */
+	FOC_RESIST_LOW_I,    /**< Mean current below i_min. */
+	FOC_RESIST_UNSTEADY, /**< Current or speed changed within the block. */
+};
+
+/** \brief State of the estimator; read r, psi, p_rr, p_pp, updates. */
+struct foc_resist {
+	float r;                   /**< Winding resistance estimate, ohm. */
+	float psi;                 /**< Flux linkage estimate, Wb. */
+	float p_rr;                /**< Variance of r, ohm^2. */
+	float p_rp;                /**< Covariance, ohm Wb. */
+	float p_pp;                /**< Variance of psi, Wb^2. */
+	uint32_t updates;          /**< Blocks taken. */
+	enum foc_resist_gate gate; /**< Result of the last closed block. */
+	struct foc_bridge br;
+	struct foc_resist_params p;
+	float q_rr, q_pp; /**< Random-walk variance per block. */
+	/* Block sums. */
+	unsigned int n, nq, nd;
+	float zq, zq2, iq, w, id_q, zd, zd2, id;
+	float i_lo, i_hi, w_lo, w_hi;
+};
+
+/**
+ * \brief Set the estimator to its prior; \p br is the bridge model (copied).
+ *
+ * \return true if every parameter is finite and in range (positive r0,
+ *         psi0, sigmas, ld, lq, ts; non-negative rates, v_floor, i_min,
+ *         di_max, dw_max, t_block; n_block in range); otherwise the
+ *         estimator holds r = psi = 0, never updates, and false is returned.
+ */
+bool foc_resist_init(struct foc_resist *e, const struct foc_resist_params *p,
+		     const struct foc_bridge *br);
+
+/**
+ * \brief Add one period; every n_block periods the block closes and, if it
+ *        passes the gates, updates the estimate.
+ *
+ * A period with a non-finite input (currents, angle, speed, vbus, board
+ * temperature) counts as time only. The estimate stays finite and within
+ * #FOC_RESIST_R_SPAN of r0 and #FOC_RESIST_PSI_SPAN of psi0.
+ *
+ * \return #FOC_RESIST_OPEN, or the gate result of the block it closed.
+ */
+enum foc_resist_gate foc_resist_period(struct foc_resist *e, const struct foc_resist_period *in);
+
+/**
  * \brief Drive state, shared by the per-cycle controller and the sequencer.
  *
  * STOP: PWM off. ALIGN: current on d at the forced angle 0. IF: current on

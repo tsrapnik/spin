@@ -1744,4 +1744,137 @@ ZTEST(foc_nonfinite, test_bridge_drop)
 	zassert_within((double)a.alpha, -(double)FIT1036_R_BRIDGE, 1e-6);
 }
 
+static struct foc_resist_params resist_params(void)
+{
+	return (struct foc_resist_params){
+		.r0 = FIT1036_RW,
+		.psi0 = FIT1036_PSI,
+		.r_sigma0 = 0.2f,
+		.psi_sigma0 = 0.05f * FIT1036_PSI,
+		.r_rate = 2e-3f,
+		.psi_rate = 1e-6f,
+		.v_floor = 2e-3f,
+		.i_min = 0.1f,
+		.di_max = 0.1f,
+		.dw_max = 30.0f,
+		.t_block = 0.002f,
+		.n_block = 4U,
+		.ld = FIT1036_LD,
+		.lq = FIT1036_LQ,
+		.ts = 1.0f / 36000.0f,
+	};
+}
+
+static bool resist_ok(const struct foc_resist *e, const struct foc_resist_params *p)
+{
+	return in_range(e->r, p->r0 / FOC_RESIST_R_SPAN, p->r0 * FOC_RESIST_R_SPAN) &&
+	       in_range(e->psi, p->psi0 / FOC_RESIST_PSI_SPAN, p->psi0 * FOC_RESIST_PSI_SPAN) &&
+	       in_range(e->p_rr, 0.0f, p->r_sigma0 * p->r_sigma0) &&
+	       in_range(e->p_pp, 0.0f, p->psi_sigma0 * p->psi_sigma0) && isfinite(e->p_rp);
+}
+
+/* A loaded hold period: 0.5 A along alpha, the voltage R i plus the dead time. */
+static struct foc_resist_period resist_in(void)
+{
+	return (struct foc_resist_period){
+		.b = {.duty = {0.56f, 0.47f, 0.47f},
+		      .i0 = {0.5f, 0.0f},
+		      .i1 = {0.5f, 0.0f},
+		      .sc = {.sin = 0.0f, .cos = 1.0f},
+		      .vbus = 24.0f},
+		.omega = 0.0f,
+		.t_pcb = 25.0f,
+		.use = FOC_RESIST_Q | FOC_RESIST_D,
+	};
+}
+
+/* Every parameter alone: rejected, and the estimator never updates. */
+ZTEST(foc_nonfinite, test_resist_init)
+{
+	struct foc_bridge_params bp = bridge_params();
+	struct foc_bridge b;
+	struct foc_resist e;
+	const struct foc_resist_period in = resist_in();
+
+	zassert_true(foc_bridge_init(&b, &bp));
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f < 14U; f++) {
+			struct foc_resist_params p = resist_params();
+			float *fields[14] = {
+				&p.r0,       &p.psi0,    &p.r_sigma0, &p.psi_sigma0, &p.r_rate,
+				&p.psi_rate, &p.v_floor, &p.i_min,    &p.di_max,     &p.dw_max,
+				&p.t_block,  &p.ld,      &p.lq,       &p.ts,
+			};
+
+			*fields[f] = bad[i];
+
+			bool ok = foc_resist_init(&e, &p, &b);
+
+			for (int k = 0; k < 8; k++) {
+				(void)foc_resist_period(&e, &in);
+			}
+			if (ok) {
+				zassert_true(resist_ok(&e, &p), "field %u x %e", f, (double)bad[i]);
+			} else {
+				zassert_true(e.r == 0.0f && e.psi == 0.0f && e.updates == 0U);
+			}
+		}
+	}
+
+	struct foc_resist_params p = resist_params();
+
+	p.n_block = 1U;
+	zassert_false(foc_resist_init(&e, &p, &b));
+	p.n_block = FOC_RESIST_N_MAX + 1U;
+	zassert_false(foc_resist_init(&e, &p, &b));
+}
+
+/* Each input alone and all at once, also as whole blocks: the estimate stays finite and in span. */
+ZTEST(foc_nonfinite, test_resist_period)
+{
+	struct foc_bridge_params bp = bridge_params();
+	struct foc_resist_params p = resist_params();
+	struct foc_bridge b;
+	struct foc_resist e;
+
+	zassert_true(foc_bridge_init(&b, &bp));
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f <= 12U; f++) {
+			zassert_true(foc_resist_init(&e, &p, &b));
+			for (int k = 0; k < 12; k++) {
+				struct foc_resist_period in = resist_in();
+				float *fields[12] = {
+					&in.b.duty.a,   &in.b.duty.b,  &in.b.duty.c,
+					&in.b.i0.alpha, &in.b.i0.beta, &in.b.i1.alpha,
+					&in.b.i1.beta,  &in.b.sc.sin,  &in.b.sc.cos,
+					&in.b.vbus,     &in.omega,     &in.t_pcb,
+				};
+
+				/* Alternate bad and good periods, then whole bad blocks. */
+				bool hit = k % 2 == 0 || k >= 8;
+
+				for (unsigned int n = 0U; hit && n < 12U; n++) {
+					if (f == 12U || f == n) {
+						*fields[n] = bad[i];
+					}
+				}
+				(void)foc_resist_period(&e, &in);
+				zassert_true(resist_ok(&e, &p), "field %u x %e k %d: r %e psi %e",
+					     f, (double)bad[i], k, (double)e.r, (double)e.psi);
+			}
+		}
+	}
+
+	/* Good periods only: blocks are taken. */
+	zassert_true(foc_resist_init(&e, &p, &b));
+	for (int k = 0; k < 40; k++) {
+		struct foc_resist_period in = resist_in();
+
+		(void)foc_resist_period(&e, &in);
+	}
+	zassert_equal(e.updates, 10U);
+	zassert_equal(e.gate, FOC_RESIST_UPDATED);
+	zassert_true(resist_ok(&e, &p));
+}
+
 ZTEST_SUITE(foc_nonfinite, NULL, NULL, NULL, NULL, NULL);
