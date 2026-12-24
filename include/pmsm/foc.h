@@ -1087,6 +1087,156 @@ FOC_INLINE struct foc_ab foc_hfi_inject(struct foc_hfi *h, float theta, struct f
 }
 
 /**
+ * \brief Model of the voltage the bridge does not deliver (v5, W3.1): dead
+ *        time per leg from the leg current at its two edges, and the drop
+ *        across the on-resistances and the shunt.
+ *
+ * The voltage at the motor is
+ *
+ *   v = Clarke(d) vbus + foc_bridge_dead_time() + foc_bridge_drop()
+ *
+ * Use it to correct the voltage an estimator sees (the resistance estimator
+ * of v5); the drive does not compensate its duties with it.
+ *
+ * Timing as on the hardware and in the plant: the period starts at the
+ * current sample in the middle of the all-low time; leg x rises at
+ * (1 - d_x) / 2 and falls at (1 + d_x) / 2 of the period. While both
+ * switches of a leg are off the current picks the node: a current out of
+ * the leg delays the rise by t_dead, a current into the leg delays the fall,
+ * linearly in between within +-i_dead. The leg so loses
+ *
+ *   vbus t_dead / ts (g(i_rise) + g(i_fall)) / 2,   g(i) = clamp(i / i_dead, -1, 1)
+ *
+ * and the whole pulse if it is shorter than the rise delay. The currents at
+ * the edges follow from the samples at the start and the end of the period
+ * and the switching pattern: within the period the flux changes by the
+ * instantaneous phase voltage, with the nodes as they switched (delays
+ * included), minus R i and the EMF: e + R i0 is taken constant over the
+ * period and set so the current ends at the second sample, R (i - i0)
+ * enters to first order. The flux goes to currents through L_d and L_q in
+ * the rotor frame. The edges are walked
+ * in time order, twice: the second pass has this period's dead-time
+ * voltage in the balance. Near zero current the HF and PWM ripple put the
+ * two edges of a leg on opposite sides, and the loss fades: the dead time
+ * then looks like a resistance. The leg with the lowest duty switches
+ * around the all-high zero vector, where the current is flat: its edges
+ * see the same current, so it gets no smoothing from the ripple, only
+ * from i_dead.
+ *
+ * Not modelled: the EMF changing within the period, the saturation of L_d
+ * and L_q, a low-side pulse shorter than the dead time (duty near 1; the
+ * maximum duty prevents it).
+ */
+struct foc_bridge {
+	float k[3];       /**< t_dead / ts per leg. */
+	float t_dead[3];  /**< Dead time per leg, s. */
+	float inv_i_dead; /**< 1 / i_dead, 1/A; 0 = hard sign. */
+	float r_hs[3];    /**< High-side on-resistance per leg at t_ref, ohm. */
+	float r_ls[3];    /**< Low-side on-resistance per leg at t_ref, ohm. */
+	float r_sh[3];    /**< Shunt per leg, ohm. */
+	float alpha;      /**< Temperature coefficient of the on-resistances, 1/K. */
+	float t_ref;      /**< Board temperature of r_hs and r_ls, deg C. */
+	float rs;         /**< Phase resistance (winding and bridge) for the ripple, ohm. */
+	float inv_ld;     /**< 1 / L_d, 1/H; 0 = ideal bridge. */
+	float inv_lq;     /**< 1 / L_q, 1/H. */
+	float ts;         /**< PWM period, s. */
+};
+
+/** \brief Parameters of foc_bridge_init(), SI units. */
+struct foc_bridge_params {
+	/** Effective dead time per edge of legs a, b, c, s; 0 .. ts / 10. */
+	float t_dead[3];
+	/**
+	 * Leg current up to which the node only partly follows the current
+	 * during the dead time (node capacitance), A; 0 = hard sign.
+	 */
+	float i_dead;
+	float r_hs[3];    /**< High-side on-resistance per leg at t_ref, ohm. */
+	float r_ls[3];    /**< Low-side on-resistance per leg at t_ref, ohm. */
+	float r_shunt[3]; /**< Low-side shunt per leg, ohm (no temperature coefficient). */
+	float alpha;      /**< Temperature coefficient of r_hs and r_ls, 1/K; |alpha| <= 0.1. */
+	float t_ref;      /**< Board temperature at which r_hs and r_ls hold, deg C. */
+	float ld;         /**< Incremental d inductance for the ripple, H. */
+	float lq;         /**< Incremental q inductance for the ripple, H. */
+	/**
+	 * Phase resistance, winding and bridge, for the ripple, ohm (the
+	 * nominal value; 0 = ignore). rs ts < min(ld, lq) / 2.
+	 */
+	float rs;
+	float ts; /**< PWM period, s; #FOC_BRIDGE_TS_MIN .. #FOC_BRIDGE_TS_MAX. */
+};
+
+/** \brief PWM period range foc_bridge_init() accepts, s. */
+#define FOC_BRIDGE_TS_MIN   1e-7f
+/** \brief See #FOC_BRIDGE_TS_MIN. */
+#define FOC_BRIDGE_TS_MAX   1e-2f
+/** \brief Largest resistance foc_bridge_init() accepts, ohm. */
+#define FOC_BRIDGE_R_MAX    1000.0f
+/** \brief Smallest inductance foc_bridge_init() accepts, H. */
+#define FOC_BRIDGE_L_MIN    1e-7f
+/** \brief Bus voltage limit of the bridge model, V; larger values saturate. */
+#define FOC_BRIDGE_VBUS_MAX 1000.0f
+/** \brief Current limit of the bridge model, A; larger values saturate. */
+#define FOC_BRIDGE_I_MAX    1000.0f
+/** \brief Board temperature range of foc_bridge_drop(), deg C; outside saturates. */
+#define FOC_BRIDGE_T_MIN    (-60.0f)
+/** \brief See #FOC_BRIDGE_T_MIN. */
+#define FOC_BRIDGE_T_MAX    200.0f
+
+/**
+ * \brief Set the bridge model from its parameters.
+ *
+ * \return true if every parameter is finite and in range; otherwise the
+ *         model is set to an ideal bridge (both functions return 0) and
+ *         false is returned.
+ */
+bool foc_bridge_init(struct foc_bridge *b, const struct foc_bridge_params *p);
+
+/** \brief One PWM period, the input of foc_bridge_dead_time(). */
+struct foc_bridge_period {
+	struct foc_abc duty;  /**< Duties applied during the period, 0..1. */
+	struct foc_ab i0;     /**< Current at the start of the period (its sample), A. */
+	struct foc_ab i1;     /**< Current at the end of the period (the next sample), A. */
+	struct foc_sincos sc; /**< sin/cos of the rotor d axis (for L_d, L_q). */
+	float vbus;           /**< Bus voltage, V. */
+};
+
+/**
+ * \brief Mean voltage the dead time adds during one period, alpha/beta.
+ *
+ * Always finite: NaN currents and voltages count as 0, a NaN duty as a
+ * leg that does not switch, +-Inf saturates (#FOC_BRIDGE_I_MAX,
+ * #FOC_BRIDGE_VBUS_MAX); sin/cos out of [-1, 1] count as the axis at 0.
+ * Each leg contributes at most vbus t_dead / ts, or its pulse.
+ *
+ * \return The voltage to add to Clarke(d) vbus, V (opposes the current).
+ */
+struct foc_ab foc_bridge_dead_time(const struct foc_bridge *b, const struct foc_bridge_period *in);
+
+/**
+ * \brief Mean voltage the on-resistances and shunts add, alpha/beta.
+ *
+ * Leg x conducts through its high side for d_x of the period and through
+ * its low side and shunt for the rest:
+ *
+ *   -i_x (d_x r_hs (1 + alpha dT) + (1 - d_x) (r_ls (1 + alpha dT) + r_shunt))
+ *
+ * with dT = t_pcb - t_ref. With equal legs and one resistance r this is
+ * -r i, whatever the duties.
+ *
+ * Always finite: a NaN current counts as 0, a NaN duty as 0.5, a NaN
+ * temperature as t_ref; larger values saturate (#FOC_BRIDGE_I_MAX,
+ * #FOC_BRIDGE_T_MIN, #FOC_BRIDGE_T_MAX).
+ *
+ * \param i Mean current of the period, A.
+ * \param duty Duties of the period.
+ * \param t_pcb Board temperature, deg C.
+ * \return The voltage to add to Clarke(d) vbus, V.
+ */
+struct foc_ab foc_bridge_drop(const struct foc_bridge *b, struct foc_ab i, struct foc_abc duty,
+			      float t_pcb);
+
+/**
  * \brief Drive state, shared by the per-cycle controller and the sequencer.
  *
  * STOP: PWM off. ALIGN: current on d at the forced angle 0. IF: current on

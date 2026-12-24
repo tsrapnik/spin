@@ -149,6 +149,12 @@ Resistance in the plant: *R_s = R_w·(1 + α·(T_w − T_ref)) + R_bridge*, with
 *C·dT_w/dt = 1.5·R_w·|i|² − (T_w − T_amb)/R_th*. With dead time each loaded leg loses *sgn(i_x)·V_bus·t_d/T_s*; when
 the ripple flips the current between the two edges of a leg, the loss cancels (plant only, `t_dead`).
 
+Bridge model for the estimator (`foc_bridge_dead_time()`, v5): each leg loses *V_bus·t_d/T_s·(g(i_rise) + g(i_fall))/2*,
+*g* the leg current's sign, linear within ±i_dead (node capacitance), with the current at each edge rebuilt from the
+samples at both ends of the period and the switching pattern (*L·di/dt = v_node − (e + R·i_0) − R·(i − i_0)*, edges
+walked in time order with their delays). The leg with the lowest duty switches around the all-high zero vector, where
+the current is flat: both its edges see the DC value, so the HF ripple does not smooth it, only i_dead does.
+
 Inverter: *v_x = (d_x − mean(d))·V_bus*. SVPWM adds min/max zero-sequence injection; linear up to
 |v| = (2·d_max − 1)·V_bus/√3.
 

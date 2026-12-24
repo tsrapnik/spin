@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Bridge model in the float core (v5, W3.1): `foc_bridge_dead_time()` gives the dead-time voltage of one PWM period
+  per leg from the leg current at each edge (switching pattern, edge delays, HF and PWM ripple, L_d / L_q, first-order
+  R), from the samples at both ends of the period; `foc_bridge_drop()` the on-resistance and shunt drop with a board
+  temperature coefficient. For the resistance estimator; the drive's duties are unchanged. Not in the fixed core yet.
+
 - Plant model (sim): dead time per leg, bridge resistance apart from the winding, winding resistance over temperature
   with a thermal node (`plant_params.t_dead`, `.r_bridge`, `.alpha`, `.c_th`, `.r_th` ..., `plant_rw()`). The default is
   the ideal inverter at constant resistance, as before. `dead-time-ns` of `pmsm,sim-power-stage` is now simulated,

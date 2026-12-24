@@ -3568,3 +3568,42 @@ the per-function benchmark (LOG.md, "S4 Per-function benchmark, fixed core") cov
   is the angle's rate and exact in steady state (< 0.01 %).
 - Recommendation: R̂ and T̂_w stay a measurement, W4.1 dropped until a use of i_d ≠ 0 (field weakening) or a motor with
   I/f start needs it. Decided (user, 2026-12-15): R̂ for the temperature only, not for the angle; W4.1 dropped.
+
+#### W3.1 bridge model
+
+- 2026-12-24 (W3.1, decisions): the compensation corrects only the voltage the R estimator sees, in the 1 ms thread;
+  duties, observer and ISR unchanged (user). Float core first, fixed-core port before W4.2 (user; PLAN.md W3.5).
+- 2026-12-24 (W3.1): `foc_bridge_dead_time()` (`lib/foc/bridge.c`): the dead-time voltage of one PWM period from the
+  samples at both ends (i0, i1), the duties, the rotor axis and V_bus. Per leg: loss = V_bus·t_d/T_s·(g(i_rise) +
+  g(i_fall))/2, g = clamp(i/i_dead) (node capacitance; 0 = hard sign), the whole pulse if shorter than the rise
+  delay; the same edge rules as the plant. The current at each edge is rebuilt from the node waveforms: L·di/dt =
+  v_node − (e + R·i0) − R·(i − i0), e + R·i0 constant over the period and solved so the current ends at i1, R to first
+  order, L_d / L_q in the rotor frame, the edges walked in time order with their delays, two passes.
+  `foc_bridge_drop()`: per-leg d·R_hs + (1 − d)·(R_ls + R_shunt), on-resistances with a board-temperature coefficient.
+- Check against the switched plant (`tests/sim/src/test_bridge.c`): 24 V, 36 kHz, 160 ns, L_d / L_q 472 / 807 µH
+  (linear), HF 2.59 V along d where used. Residual = plant's applied voltage minus Clarke(d)·V_bus minus the model,
+  per period, per 72-period (2 ms) block, and along the current (what R sees). Naive = full V_dt with the sign of each
+  leg's mean current. V_dt = 138 mV per leg.
+
+  | Case (i_dead 20 mA) | Per period max | 2 ms blocks max | Naive blocks max | Along i: plant / model |
+  |---|---|---|---|---|
+  | Hold 0.5 A, 48 angles, no HF | 0.8 mV | 0.84 mV | 84.4 mV | −173.83 / −173.82 mV |
+  | Hold, HF, DC swept −0.3 … +0.3 A on 12 axes | 3.7 mV | 1.75 mV | 179 mV | −128.99 / −128.78 mV |
+  | 100 rpm, 0.5 A on q / with HF | 0.9 / 2.2 mV | 0.30 / 0.36 mV | 30 / 47 mV | −173.87 / −173.87, −173.27 / −173.26 mV |
+  | 300 rpm, 0.5 A on q / with HF | 1.4 / 3.4 mV | 0.24 / 0.22 mV | 16 / 17 mV | −173.85 / −173.85, −173.18 / −173.17 mV |
+  | 3 mA rms noise on i0, i1: 300 rpm HF / 100 rpm | 41 / 22 mV | 1.46 / 2.20 mV | | unchanged |
+
+- Steps that got there (hold with HF, i_dead 20 mA, 2 ms block max): ripple from the switching pattern alone 9.1 mV;
+  edges in time order with their delays and a second pass 8.5 mV; the R·i drop with the ±76 mA HF ripple inside the
+  period (≈ 3 mA at the edges) 1.75 mV. Without HF the edge delays did most of it (9.3 → 0.9 mV). An earlier form
+  took the HF voltage as input instead of i1; it cannot know that the period's own dead-time voltage alternates
+  between the two HF half-periods, i1 does.
+- **Hard sign (i_dead = 0)** stays chaotic near zero, in the plant as in the model: the leg with the lowest duty
+  switches around the all-high zero vector, where the current is flat, so both its edges see the DC value and the
+  ripple does not smooth it; a fraction of a mA decides the sign. 2 ms blocks up to 92 mV (one leg), the mean along
+  i within 2.6 mV (1.9 % of V_dt, hold with HF). How soft the real edges are (i_dead) is a W1.2 measurement; if they
+  are hard, the estimator has to gate out operating points where a leg's DC current is within the ripple of zero.
+- Not modelled: the EMF changing within a period, saturation of L_d / L_q, a low-side pulse shorter than the dead
+  time (the maximum duty prevents it). The plant still has one t_d and one bridge resistance for all legs; per-leg
+  values and the duty-dependent drop are checked by algebra only. Cost: two walks of ≤ 6 edges, 14 evaluations of the
+  node flux (no sincos); thread only.

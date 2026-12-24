@@ -55,6 +55,8 @@ The v1–v4, v6 and v7 decisions in [DESIGN.md](DESIGN.md) stay binding.
 | Estimator principle (Q2, 2026-12-11) | **Passive regression on the fundamental voltage balance**, low-passed (≤ 10 Hz, steady state only), in the estimated dq frame: v̄_d = R·ī_d − ωL_q·ī_q + u_dt,d; v̄_q = R·ī_q + ωL_d·ī_d + ωψ + u_dt,q (u_dt: dead-time/bridge drop after compensation). Under HFI (w = 1, angle independent of R): both axes, R = projection of (v̄ − jωLī − jωψ − u_dt) on ī. On the EMF observer (PLL forces ê_d = 0): only the q equation, ê_q = ωψ + ΔR·i_q; R and ψ by recursive least squares over the (ω, i_q) points the application visits, with forgetting and a covariance/excitation gate; frozen when the gate is closed. ψ̂ (magnet temperature) comes free. **No injected excitation by default**; a one-sign i_d excitation stays an option only if W4.3 shows gaps in coverage |
 | Sensorless benefit (Q3, 2026-12-11) | Expected to be **modest** on this motor; the main payoff is temperature. With i_d = 0 on the EMF observer ΔR·i_q lies along q with ωψ: no steady-state angle error, only a speed error ΔR·i_q/ψ. Cases where R does matter, to be quantified in W2.2 before wiring R̂ into the control: (1) the HFI schedule uses min(\|ω̂_f\|, \|ê\|/ψ): a hot motor holding 1 A (ΔR ≈ 0.3 Ω at +40 K) shows \|ê\| ≈ 0.3 V, i.e. ≈ 31 rad/s el (≈ 27 rpm mech) of false speed, which can push the blend towards an absent EMF; (2) any i_d ≠ 0 (POLARITY, a future −i_d) turns ΔR·i_d into an EMF angle error; (3) the I/f handover of non-HFI motors (ΔR·i_d reads as EMF, THEORY.md); (4) the observer's current prediction and the current-PI Ki: negligible |
 | Dead-time / bridge voltage error (user, 2026-12-11: part of v5) | Required: without it the targets are out of reach (3 % at 0.5 A). Per-leg compensation from the leg current (smooth around zero, width set by the HF ripple, which makes the dead time look like extra resistance at small currents), characteristic measured in W1.2; this also fixes the observer's 5th/7th error (LOG.md). Phase voltages through the IHM16M1 BEMF dividers (PC0/PC3/PC5) stay a backup: the injected sequence is full and the dividers are meant for 6-step |
+| Where the compensation acts (user, 2026-12-24) | **Estimate only**: the bridge model corrects the voltage the R estimator sees, in the 1 ms thread; the duties, the observer and the ISR stay as they are (meets "ISR unchanged" and "Cost to the drive"). So the observer's 5th/7th error stays (FEATURES.md). Duty feedforward and an observer-input correction in the ISR were the alternatives |
+| Cores (user, 2026-12-24) | **Float first**, then a port to the fixed core before W4.2 (W3.5), shared test bodies through the adapter header |
 | Bridge share (user, 2026-12-11) | ≈ 24 % of R is bridge, with its own tempco (R_DS(on) +0.4…0.7 %/K, shunt ≈ 0). R_br(T_pcb) from the IHM16M1 PCB NTC (PC4, ADC1_IN2, needs the `in2` pin remap; shared with user-USB VBUS detection: check), characteristic from W1.2 |
 | Calibration | One point per unit: R_0 at T_0 = ambient after a long rest (power-up with T_pcb ≈ ambient), α_Cu = 0.393 %/K fixed and checked once in the chamber (W1C.1). Factory 4-wire value in DT as the alternative |
 | Temperature output | Thermal model C·dT/dt = P − (T − T_amb)/R_th (P from R̂·\|i\|², plus speed-dependent iron/friction loss), updated by R̂ through a scalar Kalman filter; T_amb as a slow random walk. One node first; a second (stator iron / housing) only if W1.3 needs it. Motor thread |
@@ -103,7 +105,7 @@ or a **flux parameter from the winding temperature** (Konica Minolta). The rules
 | US12395106B2 (Zhejiang Univ., 2020) | RLS on the αβ voltage equations with the **angle and speed from a sensor**, R_s, L_d, L_q and ψ_f jointly, under MTPA | Active to ~2041 | R̂ uses the sensorless angle only (the AS5600 stays bench-only); the RLS estimates R and ψ on the q equation, **no joint L_d/L_q identification** |
 | US11962258B2 (SKF, 2021) | Magnetic-bearing coil: adaptive filter / RLS (affine with bias) for coil resistance from terminal v and i, activation thresholds, last valid value held; T via Matthiessen's rule | Active to ~2042 | Different field (magnetic bearing coil, no rotor EMF). Our gate/freeze is generic; still: no affine bias term in the R regression (the dead-time comp is a separate, characterised model), and note it in the FTO |
 | US8487575B2 (GM, 2009) | **Above a speed threshold**, winding temperature from a thermal impedance to the **coolant** (measured coolant temperature) and copper + core loss; a second independent claim adds torque derating | Active to ~2031 | Thermal model runs at every speed, **no speed gate**, T_amb is estimated (random walk), no coolant temperature input; derating limits the current magnitude |
-| US11097772B2 (NSK, 2017) | Dead-time compensation **computed from the motor angle**, scaled by an inverter-voltage gain, a current-command gain and a temperature coefficient | Active to ~2038 | Dead-time compensation from the **measured leg current** (W3.1), never from the angle; the board NTC enters the bridge-resistance model, not an angle-derived compensation |
+| US11097772B2 (NSK, 2017) | Dead-time compensation **computed from the motor angle**, scaled by an inverter-voltage gain, a current-command gain and a temperature coefficient | Active to ~2038 | Dead-time compensation from the **measured leg current** (W3.1), never from the angle; the board NTC enters the bridge-resistance model, not an angle-derived compensation. W3.1 as built: the sign at each edge comes from the leg current rebuilt from the two samples and the switching pattern; the rotor angle only rotates L_d / L_q for the ripple shape |
 | US9929686B2 (Konica Minolta, 2016) | Sensorless estimator's flux parameter corrected from the winding temperature and a **fixed winding-to-magnet temperature ratio** | Active to ~2037 | ψ̂ comes from the RLS (measured), **never derived from T̂_w**; if ψ̂ is ever fed to the observer, from the estimate itself |
 | US9724997B2 (Ford, 2012) | i_d raised with temperature at given speed, torque and bus voltage | Active to ~2034 | Derating lowers the current limit only; no temperature-dependent i_d |
 | Papers: d-axis −1 A injection (Energies 2018, 11(8):2033); RLS with VSI nonlinearity (IEEE 9889693); position-error compensation (IEEE 9709131) | Online R / temperature with injection or joint VSI identification | Literature | Prior art; nothing to avoid beyond the rules above |
@@ -141,11 +143,15 @@ estimator gains an injection, a joint VSI/R identification, or a speed-dependent
   with i_d = 0; R̂ for the temperature only (user, 2026-12-15)
 
 ### W3 Estimator (plain C, host-tested)
-- [ ] W3.1 Dead-time / bridge-drop compensation per leg
+- [~] W3.1 Dead-time / bridge-drop compensation per leg. Model done in the float core (2026-12-24, LOG.md "W3.1
+  bridge model"; `lib/foc/bridge.c`, `tests/sim/src/test_bridge.c`): matches the switched plant within 2 mV per 2 ms
+  block with i_dead = 20 mA, holding and at 100 / 300 rpm, with and without HF. Open: the bench values from W1.2 (t_d per
+  leg, i_dead, R_DS(on) per side against T_pcb), and the period triple (i0, i1, duties) from the ISR (W3.2/W4.2)
 - [ ] W3.2 R estimator under HFI (both axes) and on the EMF observer (RLS for R, ψ on the q equation); steady-state
   and excitation gates, variance output
 - [ ] W3.3 Thermal model + scalar Kalman; T̂_w, T̂_amb
-- [ ] W3.4 `test_nonfinite.c` cases for every new API function
+- [~] W3.4 `test_nonfinite.c` cases for every new API function (bridge model: done)
+- [ ] W3.5 Port of W3.1–W3.3 to the fixed core (before W4.2): shared test bodies, `test_extreme.c`
 
 ### W4 Integration
 - [-] W4.1 Dropped (user, 2026-12-15): R̂ is used for the temperature only, not for the angle (W2.2: no gain with
@@ -163,6 +169,5 @@ estimator gains an injection, a joint VSI/R identification, or a speed-dependent
 ## Verification
 
 As in [DESIGN.md](DESIGN.md#verification) (twister on native_sim, native_sim/native/64 with ASan + UBSan,
-nucleo_c542rc builds; `scripts/lint.sh`), plus on target: the acceptance table above and the ISR budget. Note: this
-plan lives in the worktree `/workdir/spin-v5` (branch `v5-winding-resistance`); the west manifest points at
-`/workdir/spin`, so builds of this branch need `-DZEPHYR_EXTRA_MODULES=/workdir/spin-v5` or a switched manifest path.
+nucleo_c542rc builds; `scripts/lint.sh`), plus on target: the acceptance table above and the ISR budget. Branch `v5-winding-resistance`, checked out in
+`/workdir/spin` (the manifest repo) since the rebase on main (2026-12-24).

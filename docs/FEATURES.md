@@ -51,6 +51,10 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
 - Offset calibration at `motor start` holds the motor lock ≈ 7 ms: the 1 ms thread misses ≈ 6 periods (motor
   status `late`). Calibrate before taking the lock, or at init
 - Measure phase voltages (resistor dividers) → better observer at low speed, dead-time-free voltage
+- Dead-time compensation in the drive (duty feedforward or the observer's voltage input) with the v5 bridge model
+  (`foc_bridge_dead_time()`): would remove part of the observer's 5th/7th error and the dead-time share of the I/f
+  handover error (LOG.md, W2.2). v5 uses the model for the R estimator only (PLAN.md v5, "Where the compensation
+  acts"); in the ISR it costs two pattern walks per cycle, so a cheaper per-cycle form first
 - Current-loop decoupling feed-forward (−ωL·iq on d, +ω(L·id + ψ) on q): faster disturbance rejection at
   high speed; v1 relies on the PI integrators
 - Half-period duty latch: TIM1 update at both peak and valley (RCR = 0), duty from ISR k latched at the
@@ -208,6 +212,11 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   (REVIEW_GUIDE R-29)
 - Fixed core at odd N: N = 3 misses the speed target in `test_reversal_and_blend` (tests/sim); not a reference
   configuration, no scenario (LOG.md, v7 "S3 Sim and motor glue")
+- `pmsm.sim.split3` fails in `sim_hot_motor` (v5 W2.2, `tests/sim/src/test_hot_motor.c`): `test_emf_angle`,
+  `test_if_handover` and `test_schedule_under_load` miss their limits at N = 3 (found 2026-12-24 with W3.1; the same
+  on the commit before it, so from the rebase of v5 onto v7: the W2.2 tests never ran split). Check whether the
+  limits or the split cycle at N = 3 are at fault; the other scenarios pass. The `split` scenarios also run close to
+  the 900 s timeout under load (`-j 8`)
 - Lower the HF noise of the split: v_h scaled with N, or a demodulation that weighs the window's differences by
   their noise (√3 at N = 2 today)
 - Slow path in the ADC interrupt's place on MCUs where a spare vector is scarce (e.g. a PendSV-like scheme or the

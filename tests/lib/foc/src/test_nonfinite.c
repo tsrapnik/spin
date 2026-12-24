@@ -12,6 +12,7 @@
 #include <string.h>
 #include <zephyr/ztest.h>
 #include <pmsm/foc.h>
+#include <pmsm/motors/fit1036.h>
 
 /* NaN, Inf, overflow when squared or scaled, outside the sincos range, and
  * underflow: smallest normal and subnormal numbers.
@@ -1603,6 +1604,144 @@ ZTEST(foc_nonfinite, test_cycle_slow_window)
 			}
 		}
 	}
+}
+
+static struct foc_bridge_params bridge_params(void)
+{
+	return (struct foc_bridge_params){
+		.t_dead = {FIT1036_T_DEAD, FIT1036_T_DEAD, FIT1036_T_DEAD},
+		.i_dead = 0.02f,
+		.r_hs = {FIT1036_R_BRIDGE, FIT1036_R_BRIDGE, FIT1036_R_BRIDGE},
+		.r_ls = {FIT1036_R_BRIDGE, FIT1036_R_BRIDGE, FIT1036_R_BRIDGE},
+		.alpha = 0.005f,
+		.t_ref = 25.0f,
+		.ld = FIT1036_LD,
+		.lq = FIT1036_LQ,
+		.rs = FIT1036_RS,
+		.ts = 1.0f / 36000.0f,
+	};
+}
+
+/* Every parameter alone: rejected, and the model stays an ideal bridge. */
+ZTEST(foc_nonfinite, test_bridge_init)
+{
+	const struct foc_bridge_period in = {
+		.duty = {0.6f, 0.45f, 0.45f},
+		.i0 = {1.0f, 0.0f},
+		.i1 = {1.0f, 0.0f},
+		.sc = {.sin = 0.0f, .cos = 1.0f},
+		.vbus = 24.0f,
+	};
+	struct foc_bridge b;
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f < 18U; f++) {
+			struct foc_bridge_params p = bridge_params();
+			float *fields[18] = {
+				&p.t_dead[0],  &p.t_dead[1],  &p.t_dead[2],  &p.i_dead,  &p.r_hs[0],
+				&p.r_hs[1],    &p.r_hs[2],    &p.r_ls[0],    &p.r_ls[1], &p.r_ls[2],
+				&p.r_shunt[0], &p.r_shunt[1], &p.r_shunt[2], &p.alpha,   &p.t_ref,
+				&p.ld,         &p.lq,         &p.ts,
+			};
+
+			*fields[f] = bad[i];
+
+			bool ok = foc_bridge_init(&b, &p);
+			struct foc_ab e = foc_bridge_dead_time(&b, &in);
+			struct foc_ab r = foc_bridge_drop(&b, in.i0, in.duty, 30.0f);
+
+			zassert_true(in_range(e.alpha, -24.0f, 24.0f) &&
+					     in_range(e.beta, -24.0f, 24.0f),
+				     "field %u x %e", f, (double)bad[i]);
+			zassert_true(isfinite(r.alpha) && isfinite(r.beta), "field %u x %e", f,
+				     (double)bad[i]);
+			if (!ok) {
+				zassert_true(e.alpha == 0.0f && e.beta == 0.0f && r.alpha == 0.0f &&
+					     r.beta == 0.0f);
+			}
+		}
+	}
+
+	struct foc_bridge_params p = bridge_params();
+
+	zassert_true(foc_bridge_init(&b, &p));
+	p.rs = 1e3f; /* R ts against L: the first-order R term would not hold. */
+	zassert_false(foc_bridge_init(&b, &p));
+}
+
+/* Each input alone and all at once: finite, at most vbus (or its limit) per leg. */
+ZTEST(foc_nonfinite, test_bridge_dead_time)
+{
+	struct foc_bridge_params p = bridge_params();
+	struct foc_bridge b;
+
+	zassert_true(foc_bridge_init(&b, &p));
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f <= 10U; f++) {
+			struct foc_bridge_period in = {
+				.duty = {0.6f, 0.45f, 0.45f},
+				.i0 = {0.01f, -0.02f},
+				.i1 = {0.03f, 0.01f},
+				.sc = foc_sincos(0.3f),
+				.vbus = 24.0f,
+			};
+			float *fields[10] = {
+				&in.duty.a,   &in.duty.b,  &in.duty.c, &in.i0.alpha, &in.i0.beta,
+				&in.i1.alpha, &in.i1.beta, &in.sc.sin, &in.sc.cos,   &in.vbus,
+			};
+
+			if (f < 10U) {
+				*fields[f] = bad[i];
+			} else {
+				for (unsigned int k = 0U; k < 10U; k++) {
+					*fields[k] = bad[i];
+				}
+			}
+
+			struct foc_ab e = foc_bridge_dead_time(&b, &in);
+			float lim = (f == 9U || f == 10U) ? FOC_BRIDGE_VBUS_MAX : 24.0f;
+
+			zassert_true(in_range(e.alpha, -lim, lim) && in_range(e.beta, -lim, lim),
+				     "field %u x %e -> %e %e", f, (double)bad[i], (double)e.alpha,
+				     (double)e.beta);
+		}
+	}
+}
+
+ZTEST(foc_nonfinite, test_bridge_drop)
+{
+	struct foc_bridge_params p = bridge_params();
+	struct foc_bridge b;
+
+	zassert_true(foc_bridge_init(&b, &p));
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f <= 6U; f++) {
+			struct foc_ab cur = {0.5f, -0.2f};
+			struct foc_abc d = {0.6f, 0.45f, 0.45f};
+			float t = 40.0f;
+			float *fields[6] = {&cur.alpha, &cur.beta, &d.a, &d.b, &d.c, &t};
+
+			if (f < 6U) {
+				*fields[f] = bad[i];
+			} else {
+				for (unsigned int k = 0U; k < 6U; k++) {
+					*fields[k] = bad[i];
+				}
+			}
+
+			struct foc_ab r = foc_bridge_drop(&b, cur, d, t);
+			/* |i_x| <= 2 I_MAX, r <= 2 r_bridge (1 + alpha (T_MAX - t_ref)). */
+			float lim = 4.0f * FOC_BRIDGE_I_MAX * FIT1036_R_BRIDGE * 2.0f;
+
+			zassert_true(in_range(r.alpha, -lim, lim) && in_range(r.beta, -lim, lim),
+				     "field %u x %e", f, (double)bad[i]);
+		}
+	}
+	/* NaN temperature counts as t_ref. */
+	struct foc_ab a = foc_bridge_drop(&b, (struct foc_ab){1.0f, 0.0f},
+					  (struct foc_abc){0.5f, 0.5f, 0.5f}, NAN);
+
+	zassert_within((double)a.alpha, -(double)FIT1036_R_BRIDGE, 1e-6);
 }
 
 ZTEST_SUITE(foc_nonfinite, NULL, NULL, NULL, NULL, NULL);

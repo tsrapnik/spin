@@ -245,6 +245,12 @@ Read: `struct foc_harm`, `struct foc_harm_fit` in foc.h, [harm.c](../lib/foc/har
 Check: the Fourier coefficients are exact only over whole periods sampled evenly; identification runs must respect
 that (bench procedure). R-10 (float accumulation).
 
+Bridge model (v5, W3.1): `struct foc_bridge` in foc.h, [bridge.c](../lib/foc/bridge.c). Check: the edge rules
+match `step_switched()` in [plant.c](../lib/plant/plant.c) (rise at (1 − d)/2, delays ½(1 ± g)·t_d, the eaten pulse);
+`walk()` resolves the edges in time order and the not-yet-resolved ones read as "never"; `axis_vf()`'s denominator
+stays positive because init requires R·T_s < min(L)/2. Tests: [test_bridge.c](../tests/sim/src/test_bridge.c)
+against the plant, per period and per 2 ms block.
+
 ## Step 8: The motor device
 
 Read: [motor.h](../include/pmsm/motor.h) completely, then [motor.c](../subsys/motor/motor.c):
