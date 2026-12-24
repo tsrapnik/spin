@@ -1332,6 +1332,17 @@ struct foc_resist {
 	float p_pp;                /**< Variance of psi, Wb^2. */
 	uint32_t updates;          /**< Blocks taken. */
 	enum foc_resist_gate gate; /**< Result of the last closed block. */
+	/**
+	 * What the last closed block alone says about R, ohm: the measurement
+	 * that, as a scalar update of the prior marginal of R, gives the
+	 * posterior one. Independent of earlier blocks (the filter's own prior
+	 * is taken out), so a second filter can take it as a measurement
+	 * (foc_thermal_update()). Exact at standstill (the q equation then
+	 * sees R alone); at speed it is the marginal of R, psi integrated out.
+	 */
+	float r_meas;
+	/** Variance of r_meas, ohm^2; 0 = the block brought no information on R. */
+	float r_meas_var;
 	struct foc_bridge br;
 	struct foc_resist_params p;
 	float q_rr, q_pp; /**< Random-walk variance per block. */
@@ -1363,6 +1374,106 @@ bool foc_resist_init(struct foc_resist *e, const struct foc_resist_params *p,
  * \return #FOC_RESIST_OPEN, or the gate result of the block it closed.
  */
 enum foc_resist_gate foc_resist_period(struct foc_resist *e, const struct foc_resist_period *in);
+
+/**
+ * \brief Winding temperature from a one-node thermal model, corrected by
+ *        resistance measurements (v5, W3.3). Thread, any step length.
+ *
+ * Model, one node for the winding and an ambient that drifts:
+ *
+ *   c_th dT_w/dt = P - (T_w - T_amb) / r_th
+ *   P = 1.5 R(T_w) |i|^2 + p_w1 |omega| + p_w2 omega^2
+ *   R(T) = r_ref (1 + alpha (T - t_ref))
+ *
+ * (|i| amplitude-invariant, so 1.5 |i|^2 is the three phases' i^2 sum over
+ * two). Kalman filter on x = (T_w, T_amb): the prediction integrates the
+ * model exactly over the step with P held, plus random walks (w_rate on
+ * T_w for the model error, amb_rate on T_amb); the update takes a winding
+ * resistance with its variance, as T = t_ref + (R / r_ref - 1) / alpha.
+ * Between updates T_w follows the model; when no estimate is possible
+ * little current flows, so the copper loss the model may get wrong is
+ * small.
+ *
+ * Start soaked (motor off long enough): T_w = T_amb = t0, both with
+ * t_sigma0 and fully correlated, so the first measurement fixes both.
+ * T_amb then separates through the dynamics (the winding rises above it
+ * with the loss).
+ *
+ * The measurements must be independent of each other: feed the per-block
+ * foc_resist.r_meas / r_meas_var, not foc_resist.r (a filtered value whose
+ * errors are correlated from block to block).
+ */
+struct foc_thermal_params {
+	float r_ref;    /**< Winding resistance at t_ref, ohm (calibration, R_0). */
+	float t_ref;    /**< Temperature of r_ref, deg C (T_0). */
+	float alpha;    /**< Temperature coefficient of the winding, 1/K (copper 3.93e-3). */
+	float c_th;     /**< Heat capacity of the node, J/K. */
+	float r_th;     /**< Node to ambient, K/W. */
+	float p_w1;     /**< Speed-proportional loss (friction), W s/rad electrical; 0 = none. */
+	float p_w2;     /**< Loss rising with the square of speed (iron), W s^2/rad^2; 0 = none. */
+	float t0;       /**< Start temperature of winding and ambient, deg C (soaked). */
+	float t_sigma0; /**< Its standard deviation, K. */
+	float w_rate;   /**< Random walk of T_w (model error), K/sqrt(s). */
+	float amb_rate; /**< Random walk of T_amb, K/sqrt(s). */
+};
+
+/** \brief Temperature range of the estimates, deg C; they saturate there. */
+#define FOC_THERMAL_T_MIN     (-60.0f)
+/** \brief Upper end of the estimates' range, deg C. */
+#define FOC_THERMAL_T_MAX     250.0f
+/** \brief Cap of the temperature variances, K^2 (100 K standard deviation). */
+#define FOC_THERMAL_VAR_MAX   1e4f
+/** \brief Largest current foc_thermal_predict() takes, A; larger saturates. */
+#define FOC_THERMAL_I_MAX     1e3f
+/** \brief Largest speed foc_thermal_predict() takes, rad/s; larger saturates. */
+#define FOC_THERMAL_OMEGA_MAX 1e5f
+
+/** \brief State of the thermal model; read tw, tamb, p_ww, p_aa, updates. */
+struct foc_thermal {
+	float tw;         /**< Winding temperature estimate, deg C. */
+	float tamb;       /**< Ambient temperature estimate, deg C. */
+	float p_ww;       /**< Variance of tw, K^2. */
+	float p_wa;       /**< Covariance, K^2. */
+	float p_aa;       /**< Variance of tamb, K^2. */
+	float p_loss;     /**< Loss of the last prediction step, W. */
+	uint32_t updates; /**< Measurements taken. */
+	struct foc_thermal_params p;
+};
+
+/**
+ * \brief Set the model to its soaked start.
+ *
+ * \return true if every parameter is finite and in range (positive r_ref,
+ *         alpha, c_th, r_th, t_sigma0; non-negative p_w1, p_w2, w_rate,
+ *         amb_rate; t_ref and t0 within the temperature range); otherwise
+ *         the model holds tw = tamb = 0 with the variance cap, never
+ *         changes, and false is returned.
+ */
+bool foc_thermal_init(struct foc_thermal *t, const struct foc_thermal_params *p);
+
+/**
+ * \brief Advance the model by \p dt.
+ *
+ * \param i2 Mean of |i|^2 over the step (d/q or alpha/beta, amplitude
+ *           invariant), A^2. Use the mean of the square, not the square of
+ *           the mean, so ripple counts.
+ * \param omega Mean electrical speed, rad/s.
+ *
+ * A non-finite or negative \p dt does nothing. A non-finite \p i2 or
+ * \p omega counts as the largest one (#FOC_THERMAL_I_MAX,
+ * #FOC_THERMAL_OMEGA_MAX: the pessimistic side for a temperature limit);
+ * a negative \p i2 as 0. The estimates stay finite and in range.
+ */
+void foc_thermal_predict(struct foc_thermal *t, float dt, float i2, float omega);
+
+/**
+ * \brief Take a winding resistance measurement \p r (ohm) with variance
+ *        \p r_var (ohm^2), e.g. foc_resist.r_meas / r_meas_var.
+ *
+ * \return true if taken; false for a non-finite or non-positive \p r or
+ *         \p r_var (0: no information), or an uninitialised model.
+ */
+bool foc_thermal_update(struct foc_thermal *t, float r, float r_var);
 
 /**
  * \brief Drive state, shared by the per-cycle controller and the sequencer.

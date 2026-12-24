@@ -3657,3 +3657,43 @@ the per-function benchmark (LOG.md, "S4 Per-function benchmark, fixed core") cov
   The test now scales t_d by 1 / N, so every scenario sees the 20 kHz dead-time voltage the table in "W2.2 hot motor" is about.
   The `*.split.sanitize` scenarios ran into the 900 s twister timeout in a full run (native split 790–890 s):
   `tests/sim` timeout 1800 s.
+
+#### W3.3 thermal model
+
+- 2026-12-24 (W3.3, decisions, Claude; user to review): `foc_thermal_predict()` / `foc_thermal_update()`
+  (`lib/foc/thermal.c`). One node, C·dT_w/dt = P − (T_w − T_amb)/R_th, P = 1.5·R(T̂_w)·|i|² + p_w1·|ω| + p_w2·ω²;
+  Kalman filter on (T_w, T_amb), the prediction exact for P held over the step, random walks on both (T_w: model
+  error, T_amb: drift). Soaked start: T_w = T_amb = t0 with one fully correlated variance, so the first R measurement
+  sets both. No speed gate, T_amb estimated, no coolant input (IP table, GM US8487575). ψ̂ not used.
+- Input: **each block's own R measurement**, not R̂. R̂ is a random-walk filter: its errors are correlated from block to
+  block and it lags (in the self-heating sim below R̂ is 5.4 K behind the winding at the end). `foc_resist` now gives
+  `r_meas` / `r_meas_var`: the scalar measurement that takes the prior marginal of R to the posterior one
+  (k = 1 − P_post/P_pri, z = R_pri + (R_post − R_pri)/k, var = P_pri·P_post/(P_pri − P_post)), independent of earlier
+  blocks. Exact at standstill (the q equation then sees R alone), the marginal of R at speed. Nothing else in the
+  estimator changes (the W3.2 numbers are the same).
+- Synthetic (`tests/lib/foc/src/test_thermal.c`; reference node in double, C 10 J/K, R_th 20 K/W, τ 200 s: a guess for
+  the FIT1036 until W1.3; measurements with 2 K noise every 20 ms or every 2 s while |i| ≥ 0.3 A; max error from 1 s
+  after the first measurement):
+
+  | Case | Heat (0.8 A, 300 s, +32 K) max | Cool (600 s, no measurements) max |
+  |---|---|---|
+  | Model right, every 20 ms | 0.40 K | 0.15 K |
+  | Every 2 s, C ×1.2 / R_th ×0.8 | 2.15 K | 2.27 K |
+  | C ×0.8 / R_th ×1.2 | 1.99 K | 3.70 K |
+  | C ×1.2 / ×0.8 | 2.14 / 1.99 K | 2.80 / 4.26 K |
+  | R_th ×1.2 / ×0.8 | 2.05 / 2.05 K | 1.73 / 1.93 K |
+  | C ×0.8 and R_th ×0.8 (τ −36 %) | | 5.83 K (out of the 5 K target) |
+
+  Ambient +10 K over 40 min, 0.6 A on/off every 2 min: T_w within 1.5 K, T̂_amb 2.2 K behind (amb_rate 0.05 K/√s;
+  0.02 left it 4.6 K behind). Soaked 6 K above the start guess: one measurement (0.5 K) moves T_w and T_amb to
+  within 0.3 K.
+- Reading: with measurements, the model constants hardly matter (≤ 2.2 K, mostly the 2 s gaps); without, the
+  cool-down error is set by τ = C·R_th. W1.3 has to get τ within ≈ 25 %, or the target fails between estimates.
+- Closed loop (`test_self_heat` in `tests/sim/src/test_resist.c`): drive as in W3.2, hold 0.8 A, plant node 0.5 J/K
+  / 20 K/W (τ 10 s so 4 s of sim heat it 12.6 K), the model with the same constants, mean |i|² of the two samples
+  per ms. T̂_w within 0.22 K of the plant from 0.5 s on, σ 0.48 K. The 199 block measurements: mean −0.08 K, sd 2.23 K,
+  but the stated σ is ≈ 3× that (rms z 0.34): the block noise (spread of z within a block) counts the HF's
+  alternating errors, which the block mean cancels. Conservative, so the filters are slower than they could be,
+  not wrong; a pair-wise spread would fix it (open).
+- Not yet: the over-temperature derating and the wiring (W4.2), the fixed core (W3.5), the real C, R_th and speed
+  loss (W1.3).

@@ -1770,7 +1770,8 @@ static bool resist_ok(const struct foc_resist *e, const struct foc_resist_params
 	return in_range(e->r, p->r0 / FOC_RESIST_R_SPAN, p->r0 * FOC_RESIST_R_SPAN) &&
 	       in_range(e->psi, p->psi0 / FOC_RESIST_PSI_SPAN, p->psi0 * FOC_RESIST_PSI_SPAN) &&
 	       in_range(e->p_rr, 0.0f, p->r_sigma0 * p->r_sigma0) &&
-	       in_range(e->p_pp, 0.0f, p->psi_sigma0 * p->psi_sigma0) && isfinite(e->p_rp);
+	       in_range(e->p_pp, 0.0f, p->psi_sigma0 * p->psi_sigma0) && isfinite(e->p_rp) &&
+	       isfinite(e->r_meas) && in_range(e->r_meas_var, 0.0f, FLT_MAX);
 }
 
 /* A loaded hold period: 0.5 A along alpha, the voltage R i plus the dead time. */
@@ -1875,6 +1876,117 @@ ZTEST(foc_nonfinite, test_resist_period)
 	zassert_equal(e.updates, 10U);
 	zassert_equal(e.gate, FOC_RESIST_UPDATED);
 	zassert_true(resist_ok(&e, &p));
+}
+
+static struct foc_thermal_params thermal_params(void)
+{
+	return (struct foc_thermal_params){
+		.r_ref = FIT1036_RW,
+		.t_ref = 20.0f,
+		.alpha = FIT1036_ALPHA,
+		.c_th = 10.0f,
+		.r_th = 20.0f,
+		.p_w1 = 1e-4f,
+		.p_w2 = 1e-7f,
+		.t0 = 25.0f,
+		.t_sigma0 = 5.0f,
+		.w_rate = 0.1f,
+		.amb_rate = 0.05f,
+	};
+}
+
+static bool thermal_ok(const struct foc_thermal *t)
+{
+	float c = sqrtf(t->p_ww * t->p_aa);
+
+	return in_range(t->tw, FOC_THERMAL_T_MIN, FOC_THERMAL_T_MAX) &&
+	       in_range(t->tamb, FOC_THERMAL_T_MIN, FOC_THERMAL_T_MAX) &&
+	       in_range(t->p_ww, 0.0f, FOC_THERMAL_VAR_MAX) &&
+	       in_range(t->p_aa, 0.0f, FOC_THERMAL_VAR_MAX) && in_range(t->p_wa, -c, c) &&
+	       isfinite(t->p_loss);
+}
+
+/* Every parameter alone: rejected, and the model never changes. */
+ZTEST(foc_nonfinite, test_thermal_init)
+{
+	struct foc_thermal t;
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f < 11U; f++) {
+			struct foc_thermal_params p = thermal_params();
+			float *fields[11] = {
+				&p.r_ref, &p.t_ref, &p.alpha,    &p.c_th,   &p.r_th,     &p.p_w1,
+				&p.p_w2,  &p.t0,    &p.t_sigma0, &p.w_rate, &p.amb_rate,
+			};
+
+			*fields[f] = bad[i];
+
+			bool ok = foc_thermal_init(&t, &p);
+
+			foc_thermal_predict(&t, 1.0f, 1.0f, 100.0f);
+			(void)foc_thermal_update(&t, FIT1036_RW, 1e-4f);
+			zassert_true(thermal_ok(&t), "field %u x %e", f, (double)bad[i]);
+			if (!ok) {
+				zassert_true(t.tw == 0.0f && t.tamb == 0.0f && t.updates == 0U);
+			}
+		}
+	}
+}
+
+/* Each input alone and all at once, repeated: finite and in range. */
+ZTEST(foc_nonfinite, test_thermal_predict)
+{
+	struct foc_thermal_params p = thermal_params();
+	struct foc_thermal t;
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f <= 3U; f++) {
+			float in[3] = {1e-3f, 0.25f, 100.0f};
+
+			for (unsigned int n = 0U; n < 3U; n++) {
+				if (f == 3U || f == n) {
+					in[n] = bad[i];
+				}
+			}
+			zassert_true(foc_thermal_init(&t, &p));
+			for (int k = 0; k < 4; k++) {
+				foc_thermal_predict(&t, in[0], in[1], in[2]);
+				(void)foc_thermal_update(&t, FIT1036_RW * 1.1f, 1e-4f);
+				zassert_true(thermal_ok(&t), "field %u x %e: tw %e", f,
+					     (double)bad[i], (double)t.tw);
+			}
+		}
+	}
+
+	/* A NaN current heats like the largest one: the safe side for a limit. */
+	zassert_true(foc_thermal_init(&t, &p));
+	foc_thermal_predict(&t, 1.0f, NAN, 0.0f);
+	zassert_equal(t.tw, FOC_THERMAL_T_MAX);
+}
+
+ZTEST(foc_nonfinite, test_thermal_update)
+{
+	struct foc_thermal_params p = thermal_params();
+	struct foc_thermal t;
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f <= 2U; f++) {
+			float in[2] = {FIT1036_RW * 1.1f, 1e-4f};
+
+			for (unsigned int n = 0U; n < 2U; n++) {
+				if (f == 2U || f == n) {
+					in[n] = bad[i];
+				}
+			}
+			zassert_true(foc_thermal_init(&t, &p));
+			for (int k = 0; k < 4; k++) {
+				foc_thermal_predict(&t, 1e-3f, 0.25f, 0.0f);
+				(void)foc_thermal_update(&t, in[0], in[1]);
+				zassert_true(thermal_ok(&t), "field %u x %e: tw %e", f,
+					     (double)bad[i], (double)t.tw);
+			}
+		}
+	}
 }
 
 ZTEST_SUITE(foc_nonfinite, NULL, NULL, NULL, NULL, NULL);

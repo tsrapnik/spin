@@ -250,7 +250,15 @@ term uses θ₀ and θ₀ + ω̂·T_s (not the noisy next PLL angle), the projec
 voltage is added (it is what the bridge does not deliver, negative along i); the random walk runs on every closed
 block, gated or not; `bound()` keeps P positive semi-definite (|p_rp| ≤ √(p_rr·p_pp)) and the state in its span.
 Open point: the block noise is the spread of z over the count, which counts the HF's alternating errors as noise
-(conservative, slower). Tests: [test_resist.c](../tests/sim/src/test_resist.c) on the closed-loop drive.
+(conservative, slower; in the self-heating sim the block measurements scatter 0.34 of their stated σ). `block_meas()`:
+the block's own R measurement from the prior and posterior marginal of R (gain k ≥ 1e-4, else none). Tests:
+[test_resist.c](../tests/sim/src/test_resist.c) on the closed-loop drive.
+
+Thermal model (v5, W3.3): `struct foc_thermal` in foc.h, [thermal.c](../lib/foc/thermal.c). Check: the prediction
+is exact for P held over the step (F = [a, 1 − a; 0, 1], a = e^(−dt/τ)); the loss uses R at T̂_w; the start
+covariance is fully correlated (soaked); the update order in `foc_thermal_update()` uses the old p_wa / p_ww; a NaN
+current heats like the largest (safe side for a limit). Feed `r_meas`, never `foc_resist.r` (correlated, lags).
+Tests: [test_thermal.c](../tests/lib/foc/src/test_thermal.c) (synthetic), `test_self_heat` in test_resist.c.
 
 Bridge model (v5, W3.1): `struct foc_bridge` in foc.h, [bridge.c](../lib/foc/bridge.c). Check: the edge rules
 match `step_switched()` in [plant.c](../lib/plant/plant.c) (rise at (1 − d)/2, delays ½(1 ± g)·t_d, the eaten pulse);

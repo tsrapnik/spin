@@ -29,8 +29,14 @@
 struct run {
 	struct drive d;
 	struct foc_resist e;
+	struct foc_thermal t; /* Fed when therm is set. */
+	bool therm;
+	bool fresh; /* A block measurement not yet given to the thermal model. */
 	uint32_t rng;
 	unsigned int gates[5];
+	/* Block measurements against the plant, K: count, sum, sum of squares, of z / sigma. */
+	unsigned int nm;
+	double m_sum, m_sq, m_z2;
 };
 
 static struct foc_bridge bridge(void)
@@ -103,6 +109,10 @@ static void start(struct run *x, float dt, float psi_k)
 	x->d.cmd = (struct foc_cmd){.state = FOC_STATE_RUN};
 	zassert_true(foc_resist_init(&x->e, &ep, &br));
 	x->rng = 0x9e3779b9U;
+	x->therm = false;
+	x->fresh = false;
+	x->nm = 0U;
+	x->m_sum = x->m_sq = x->m_z2 = 0.0;
 	for (size_t k = 0; k < ARRAY_SIZE(x->gates); k++) {
 		x->gates[k] = 0U;
 	}
@@ -160,7 +170,33 @@ static void run(struct run *x, float t, double wm, float t_ramp)
 		if (d->c.hfi_w >= 1.0f) {
 			in.use |= FOC_RESIST_D;
 		}
-		x->gates[foc_resist_period(&x->e, &in)]++;
+
+		enum foc_resist_gate g = foc_resist_period(&x->e, &in);
+
+		x->gates[g]++;
+		if (g == FOC_RESIST_UPDATED && x->e.r_meas_var > 0.0f) {
+			double ek = ((double)x->e.r_meas - plant_rw(&d->p)) * K_PER_R;
+
+			x->nm++;
+			x->m_sum += ek;
+			x->m_sq += ek * ek;
+			x->m_z2 += ek * ek / ((double)x->e.r_meas_var * K_PER_R * K_PER_R);
+			x->fresh = true;
+		}
+		if (!x->therm || d->k % PER_MS != 1U) {
+			continue;
+		}
+
+		/* Once per ms, after the second period: the mean |i|^2 of the two. */
+		const struct foc_bridge_period *b = &in.b;
+		float i2 = 0.5f * (b->i0.alpha * b->i0.alpha + b->i0.beta * b->i0.beta +
+				   b->i1.alpha * b->i1.alpha + b->i1.beta * b->i1.beta);
+
+		foc_thermal_predict(&x->t, 1e-3f, i2, d->st.omega_f);
+		if (x->fresh) {
+			(void)foc_thermal_update(&x->t, x->e.r_meas, x->e.r_meas_var);
+			x->fresh = false;
+		}
 	}
 }
 
@@ -286,6 +322,60 @@ ZTEST(sim_resist, test_gates)
 	report("ramp to 300 rpm in 0.1 s", &x);
 	zassert_true(x.gates[FOC_RESIST_UNSTEADY] >= us + 4U);
 	zassert_true(fabs(err_k(&x)) < 2.0, "error %.2f K", err_k(&x));
+}
+
+/*
+ * Self-heating under load, the thermal model fed by the block measurements:
+ * a fast node in the plant (0.5 J/K, 20 K/W: tau 10 s, so a few seconds of
+ * sim heat it by > 10 K), the model with the same constants. Also checks
+ * that the block measurements are unbiased and their variance honest.
+ */
+ZTEST(sim_resist, test_self_heat)
+{
+	static struct run x;
+	struct foc_thermal_params tp = {
+		.r_ref = FIT1036_RW,
+		.t_ref = T_REF,
+		.alpha = FIT1036_ALPHA,
+		.c_th = 0.5f,
+		.r_th = 20.0f,
+		.t0 = T_REF,
+		.t_sigma0 = 5.0f,
+		.w_rate = 0.1f,
+		.amb_rate = 0.05f,
+	};
+
+	start(&x, 0.0f, 1.0f);
+	x.d.p.c_th = 0.5;
+	x.d.p.r_th = 20.0;
+	x.d.p.tw = x.d.p.t_amb = (double)T_REF;
+	zassert_true(foc_thermal_init(&x.t, &tp));
+	x.therm = true;
+	x.d.cmd.i_ref.q = 0.8f;
+
+	double e_max = 0.0;
+
+	for (int s = 0; s < 8; s++) {
+		run(&x, 0.5f, 0.0, 0.0f);
+		if (s >= 1) {
+			e_max = fmax(e_max, fabs((double)x.t.tw - x.d.p.tw));
+		}
+	}
+
+	double n = (double)x.nm, mean = x.m_sum / n;
+
+	printf("self-heat 0.8 A 4 s: Tw %.2f C (plant %.2f), error %+.2f K (max %.2f from 0.5 s), "
+	       "sigma %.2f K, R error %+.2f K; block measurements %u: mean %+.2f K, sd %.2f K, "
+	       "rms z %.2f\n",
+	       (double)x.t.tw, x.d.p.tw, (double)x.t.tw - x.d.p.tw, e_max, sqrt((double)x.t.p_ww),
+	       err_k(&x), x.nm, mean, sqrt(x.m_sq / n - mean * mean), sqrt(x.m_z2 / n));
+	zassert_true(x.d.p.tw - (double)T_REF > 10.0, "rise %.1f K", x.d.p.tw - (double)T_REF);
+	zassert_true(e_max < 2.0, "max %.2f K", e_max);
+	zassert_true(fabs(mean) < 0.5);
+	zassert_true(fabs((double)x.t.tw - x.d.p.tw) < 3.0 * sqrt((double)x.t.p_ww));
+	/* Not over-confident; the block variance is conservative (LOG.md, W3.3). */
+	zassert_true(x.m_z2 / n < 1.5);
+	zassert_true(x.t.updates + 1U >= x.nm); /* The last one may wait for the next ms. */
 }
 
 ZTEST_SUITE(sim_resist, NULL, NULL, NULL, NULL, NULL);

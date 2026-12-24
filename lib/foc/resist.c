@@ -184,6 +184,30 @@ static void bound(struct foc_resist *e)
 	e->p_rp = (e->p_rp == e->p_rp) ? foc_clampf(e->p_rp, -c, c) : 0.0f;
 }
 
+/*
+ * The block's own measurement of R: the scalar update that takes the prior
+ * marginal (r_pri, p_pri) to the posterior one has the gain k = 1 - P / p_pri,
+ * so z = r_pri + (r - r_pri) / k with variance p_pri P / (p_pri - P). Below a
+ * gain of 1e-4 the block says nothing usable (z would amplify rounding).
+ */
+static void block_meas(struct foc_resist *e, float r_pri, float p_pri)
+{
+	float dp = p_pri - e->p_rr;
+
+	if (!(dp >= 1e-4f * p_pri && p_pri > 0.0f)) {
+		return;
+	}
+
+	float k = dp / p_pri;
+	float z = r_pri + (e->r - r_pri) / k;
+	float v = p_pri * e->p_rr / dp;
+
+	if (finite(z) && finite(v) && v > 0.0f) {
+		e->r_meas = z;
+		e->r_meas_var = v;
+	}
+}
+
 static enum foc_resist_gate block_close(struct foc_resist *e)
 {
 	const struct foc_resist_params *p = &e->p;
@@ -193,6 +217,7 @@ static enum foc_resist_gate block_close(struct foc_resist *e)
 	e->p_rr += e->q_rr;
 	e->p_pp += e->q_pp;
 	bound(e);
+	e->r_meas_var = 0.0f;
 
 	if (2U * e->nq < p->n_block) {
 		return FOC_RESIST_FEW;
@@ -208,6 +233,8 @@ static enum foc_resist_gate block_close(struct foc_resist *e)
 		return FOC_RESIST_UNSTEADY;
 	}
 
+	float r_pri = e->r, p_pri = e->p_rr;
+
 	update(e, e->zq, iq, w, e->zq2 / (nq * (nq - 1.0f + 1e-6f)) + fl);
 	bound(e);
 	if (2U * e->nd >= p->n_block) {
@@ -219,6 +246,7 @@ static enum foc_resist_gate block_close(struct foc_resist *e)
 			bound(e);
 		}
 	}
+	block_meas(e, r_pri, p_pri);
 	e->updates++;
 	return FOC_RESIST_UPDATED;
 }

@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Winding temperature in the float core (v5, W3.3): `foc_thermal_predict()` / `foc_thermal_update()`, a one-node
+  thermal model (copper loss from R(T̂_w)·|i|², optional speed-dependent loss) with a Kalman filter on winding and
+  ambient temperature, updated from a resistance measurement; soaked start. `foc_resist` now also gives each block's
+  own R measurement (`r_meas`, `r_meas_var`), independent of earlier blocks, as the thermal model's input. Not wired
+  into the motor subsystem yet.
 - Winding resistance estimator in the float core (v5, W3.2): `foc_resist_period()` takes single PWM periods (duties,
   samples at both ends, angle, speed, V_bus, board temperature), corrects the voltage with the bridge model, removes
   the inductance flux, averages blocks and updates a two-state Kalman filter on R and ψ (random walks) from the
