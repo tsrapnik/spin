@@ -3648,3 +3648,12 @@ the per-function benchmark (LOG.md, "S4 Per-function benchmark, fixed core") cov
 - Not yet: the self-heating track (needs W3.3), a dead-time mismatch (t_d, i_dead) against the K budget (W1.2 values
   first), the hard-sign case (i_dead = 0), the fixed core (W3.5). Cost per period: one bridge-model call (two edge
   walks), two Park pairs, two sincos (the ω̂·T_s and ω̂·T_s / 2 turns); at two periods per ms negligible in the thread.
+
+#### W2.2 test in the split scenarios
+
+- 2026-12-24 (W2.2, split scenarios): `test_hot_motor.c` failed in `pmsm.sim.split` / `split3` (I/f handover 27.8°
+  against < 20°, hold false EMF 52.8 rad/s against < 50, EMF angle with i_d = +0.5 A −6.9°). Not the split cycle: the
+  PWM runs N times faster with the same 160 ns, so the dead-time voltage V_bus·t_d/T_PWM is N times the 20 kHz one.
+  The test now scales t_d by 1 / N, so every scenario sees the 20 kHz dead-time voltage the table in "W2.2 hot motor" is about.
+  The `*.split.sanitize` scenarios ran into the 900 s twister timeout in a full run (native split 790–890 s):
+  `tests/sim` timeout 1800 s.

@@ -34,7 +34,12 @@ static const struct variant variants[] = {
 	{"hot R,  dead time", true, true},
 };
 
-/* Winding T_RISE above the temperature of rs, bridge apart. */
+/*
+ * Winding T_RISE above the temperature of rs, bridge apart. The dead time
+ * is scaled by 1 / DRIVE_SPLIT: the split cycle runs the PWM that much
+ * faster, which would scale the dead-time voltage vbus t_dead / T_PWM with
+ * it; so every scenario sees the 20 kHz one the W2.2 numbers are about.
+ */
 static struct plant_params hot(struct plant_params p, const struct variant *v)
 {
 	p.rs = FIT1036_RW;
@@ -42,7 +47,7 @@ static struct plant_params hot(struct plant_params p, const struct variant *v)
 	p.alpha = FIT1036_ALPHA;
 	p.t_ref = 20.0f;
 	p.t_amb = 20.0f + T_RISE;
-	p.t_dead = v->t_dead ? FIT1036_T_DEAD : 0.0f;
+	p.t_dead = v->t_dead ? FIT1036_T_DEAD / (float)DRIVE_SPLIT : 0.0f;
 	return p;
 }
 
