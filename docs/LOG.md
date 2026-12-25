@@ -3697,3 +3697,39 @@ the per-function benchmark (LOG.md, "S4 Per-function benchmark, fixed core") cov
   not wrong; a pair-wise spread would fix it (open).
 - Not yet: the over-temperature derating and the wiring (W4.2), the fixed core (W3.5), the real C, R_th and speed
   loss (W1.3).
+
+#### W3.5 fixed core
+
+- 2026-12-24 (W3.5, decision, user): the v5 estimators in the fixed core use **int64 in the thread** (PLAN.md,
+  decisions): Q3.28 for the states, int64 with 56 fractional bits for the variances (σ_R ≈ 1 mΩ is a 1e-8 pu²
+  variance: 270 LSB in Q3.28), int64 µ°C for temperatures. The v6 rule against Q32.32 stays for the per-cycle path.
+- 2026-12-24 (W3.5): `lib/foc_fixed/bridge.c`, `resist.c`, `thermal.c`, the float files' structure. Choices:
+  - Bridge model: times within the period as fractions of it, the flux as ts / L (current per voltage and period)
+    and R ts / L, so every intermediate stays inside ±8 pu; init rejects ts / L > 4. The board temperature in
+    milli-°C, the coefficient in ppm/K. Q16 duties cannot say 1: a leg at 65535 switches (test case adapted).
+  - Kalman products Q56 × Q28 need 128 bits: `foc_i64_muldiv()` (`q.c`, 32-bit halves and a 64-step division,
+    rounded, saturating), checked against the host's `__int128` on native/64 (200 000 random and edge triples) and
+    exactly on 32-bit native_sim where the product fits 63 bits. `foc_i64_add_sat()` where a term can saturate.
+  - Block spread relative to the block's first value, squares clamped to ±0.5 pu and shifted by 10, so 1e5 periods
+    fit int64. Products by an exact `m28()`: `foc_q_mul()` keeps 24 fractional bits under `FOC_Q_FAST`.
+  - A first version took L / ts as a stored gain (≤ 8 pu); the `test_extreme.c` bases (L_q / ts = 12 pu) showed the
+    limit; the flux difference now goes through int64 and is divided by ts.
+- Tests: `tests/sim/src/est.h` (SI view; `est_float.c` passes through, `est_fixed.c` converts on the drive's test
+  bases), so `test_bridge.c`, `test_resist.c` and `test_thermal.c` (moved from `tests/lib/foc`) run in
+  `pmsm.sim` and `pmsm.sim.fixed` (and their sanitize scenarios). `test_bridge.c` uses its own SI helpers (Clarke,
+  SVPWM by min/max injection): the numbers of the W3.1 table are unchanged in the float build. Fixed against float:
+
+  | Suite | Largest difference |
+  |---|---|
+  | Bridge model, all 16 scenario lines | 0.01 mV (means along i), 0.13 mV rms per period (hard sign, chaotic) |
+  | R estimator, 9 cases (hold, 100 / 300 rpm, ψ unknown, gates) | 0.05 K (100 rpm: +0.54 against +0.50 K) |
+  | Self-heating closed loop | 0.01 K (−0.09 against −0.08 K) |
+  | Thermal model, 16 lines | 0.06 K (C ×0.8 / R_th ×1.2 cool-down: −3.76 against −3.70 K) |
+
+  The drop case with a duty of 1 needs 5 µV in the fixed build (24-bit FAST Clarke: 2⁻²⁴ · 30 V = 1.8 µV).
+- `test_extreme.c`: every parameter and input of the three alone and all at once over the extreme set, under UBSan
+  (native and native/64). Found two overflows before the fix: an int64 sum with a saturated variance (thermal) and
+  the test's own `2 · psi0` in int.
+- nucleo_c542rc, `motor_basic` fixed with `CONFIG_FPU=n`: the three objects reference no soft-float routine
+  (`__aeabi_ldivmod` only, 64-bit integer division, thread). Text 2692 / 4122 / 1740 B (bridge / resist / thermal);
+  not linked until W4.2 wires them. Not measured: cycles per call on the target.

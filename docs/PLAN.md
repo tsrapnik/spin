@@ -57,6 +57,7 @@ The v1–v4, v6 and v7 decisions in [DESIGN.md](DESIGN.md) stay binding.
 | Dead-time / bridge voltage error (user, 2026-12-11: part of v5) | Required: without it the targets are out of reach (3 % at 0.5 A). Per-leg compensation from the leg current (smooth around zero, width set by the HF ripple, which makes the dead time look like extra resistance at small currents), characteristic measured in W1.2; this also fixes the observer's 5th/7th error (LOG.md). Phase voltages through the IHM16M1 BEMF dividers (PC0/PC3/PC5) stay a backup: the injected sequence is full and the dividers are meant for 6-step |
 | Where the compensation acts (user, 2026-12-24) | **Estimate only**: the bridge model corrects the voltage the R estimator sees, in the 1 ms thread; the duties, the observer and the ISR stay as they are (meets "ISR unchanged" and "Cost to the drive"). So the observer's 5th/7th error stays (FEATURES.md). Duty feedforward and an observer-input correction in the ISR were the alternatives |
 | Cores (user, 2026-12-24) | **Float first**, then a port to the fixed core before W4.2 (W3.5), shared test bodies through the adapter header |
+| Fixed-core number format (user, 2026-12-24) | **int64 in the thread** for the bridge model, R estimator and thermal model: states and sums in int64 with a fixed binary point per quantity (Q32.32-like), variances in int64 with their own shifts, temperatures in milli-K. They run only in the thread (2 PWM periods per ms), so the v6 "no Q32.32" rule (a per-cycle cost argument) stays for the per-cycle path only. Alternatives: Q3.28 states with hand-scaled int32 variances (cheaper, resolution risk when a variance collapses); deferring the port |
 | Bridge share (user, 2026-12-11) | ≈ 24 % of R is bridge, with its own tempco (R_DS(on) +0.4…0.7 %/K, shunt ≈ 0). R_br(T_pcb) from the IHM16M1 PCB NTC (PC4, ADC1_IN2, needs the `in2` pin remap; shared with user-USB VBUS detection: check), characteristic from W1.2 |
 | Calibration | One point per unit: R_0 at T_0 = ambient after a long rest (power-up with T_pcb ≈ ambient), α_Cu = 0.393 %/K fixed and checked once in the chamber (W1C.1). Factory 4-wire value in DT as the alternative |
 | Temperature output | Thermal model C·dT/dt = P − (T − T_amb)/R_th (P from R̂·\|i\|², plus speed-dependent iron/friction loss), updated by R̂ through a scalar Kalman filter; T_amb as a slow random walk. One node first; a second (stator iron / housing) only if W1.3 needs it. Motor thread |
@@ -152,12 +153,15 @@ estimator gains an injection, a joint VSI/R identification, or a speed-dependent
   `tests/sim/src/test_resist.c`): ≤ 0.5 K in the sim, holding and at 100 / 300 rpm after a hold. Open: the self-heating
   track (with W3.3) and the period records from the ISR (W4.2)
 - [~] W3.3 Thermal model + Kalman on (T̂_w, T̂_amb). Float core done (2026-12-24, LOG.md "W3.3 thermal model";
-  `lib/foc/thermal.c`, `tests/lib/foc/src/test_thermal.c`, `test_self_heat` in `test_resist.c`): fed by each
+  `lib/foc/thermal.c`, `tests/sim/src/test_thermal.c`, `test_self_heat` in `test_resist.c`): fed by each
   block's own R measurement (`foc_resist.r_meas`); +30 K self-heating and cool-down within 0.4 K with the model
   right, ≤ 4.3 K with C or R_th 20 % off and an estimate only every 2 s. Open: C, R_th, the iron/friction loss
   from W1.3; the thermal model needs τ within ≈ 25 %
 - [~] W3.4 `test_nonfinite.c` cases for every new API function (bridge model, R estimator, thermal model: done)
-- [ ] W3.5 Port of W3.1–W3.3 to the fixed core (before W4.2): shared test bodies, `test_extreme.c`
+- [x] W3.5 Port of W3.1–W3.3 to the fixed core (2026-12-24, LOG.md "W3.5 fixed core"; `lib/foc_fixed/bridge.c`,
+  `resist.c`, `thermal.c`; SI adapter `tests/sim/src/est.h`, so `test_bridge.c`, `test_resist.c`, `test_thermal.c`
+  run on both cores; `test_extreme.c`): within 0.01 mV, 0.05 K and 0.06 K of the float core. Open: cycles per call on
+  the target (with W4.2)
 
 ### W4 Integration
 - [-] W4.1 Dropped (user, 2026-12-15): R̂ is used for the temperature only, not for the angle (W2.2: no gain with

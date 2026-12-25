@@ -32,9 +32,15 @@ else()
   )
 endif()
 
-# The bridge model does not use the drive: only in the unsplit scenarios (the split ones run near the timeout).
-if(NOT CONFIG_PMSM_FOC_FIXED AND CONFIG_TEST_DRIVE_DIV EQUAL 1)
-  target_sources(app PRIVATE src/test_bridge.c src/test_resist.c)
+# v5 estimators through the SI adapter est.h (either core). Only in the unsplit scenarios (the split ones
+# run near the timeout, and the estimators do not depend on the split).
+if(CONFIG_TEST_DRIVE_DIV EQUAL 1)
+  if(CONFIG_PMSM_FOC_FIXED)
+    target_sources(app PRIVATE src/est_fixed.c)
+  else()
+    target_sources(app PRIVATE src/est_float.c)
+  endif()
+  target_sources(app PRIVATE src/test_bridge.c src/test_resist.c src/test_thermal.c)
 endif()
 
 # UBSan only reports and continues by default; make every finding abort the test.

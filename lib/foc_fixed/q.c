@@ -37,6 +37,55 @@ foc_q foc_q_div(foc_q a, foc_q b)
 	return signed_sat(((ua << FOC_Q_FRAC) + (ub >> 1)) / ub, neg);
 }
 
+int64_t foc_i64_muldiv(int64_t a, int64_t b, int64_t c)
+{
+	bool neg = (a < 0) != (b < 0);
+	uint64_t ua = mag64(a), ub = mag64(b), uc = mag64(c);
+
+	if (c < 0) {
+		neg = !neg;
+	}
+	if (ua == 0U || ub == 0U) {
+		return 0;
+	}
+	if (uc == 0U) {
+		return neg ? INT64_MIN + 1 : INT64_MAX;
+	}
+
+	/* 128-bit product from 32-bit halves. */
+	uint64_t al = ua & 0xffffffffU, ah = ua >> 32, bl = ub & 0xffffffffU, bh = ub >> 32;
+	uint64_t ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
+	uint64_t mid = (ll >> 32) + (lh & 0xffffffffU) + (hl & 0xffffffffU);
+	uint64_t lo = (ll & 0xffffffffU) | (mid << 32);
+	uint64_t hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+
+	if (hi >= uc) {
+		return neg ? INT64_MIN + 1 : INT64_MAX; /* The quotient needs more than 64 bits. */
+	}
+
+	/* Restoring division of hi:lo by uc, remainder kept below uc (hi < uc). */
+	uint64_t q = 0U, r = hi;
+
+	for (int k = 63; k >= 0; k--) {
+		bool top = (r >> 63) != 0U;
+
+		r = (r << 1) | ((lo >> k) & 1U);
+		q <<= 1;
+		if (top || r >= uc) {
+			r -= uc;
+			q |= 1U;
+		}
+	}
+	/* Round to nearest: r >= uc / 2, without overflowing 2 r. */
+	if (r >= uc - r) {
+		q++;
+	}
+	if (q > (uint64_t)INT64_MAX) {
+		return neg ? INT64_MIN + 1 : INT64_MAX;
+	}
+	return neg ? -(int64_t)q : (int64_t)q;
+}
+
 /* 1 / sqrt(x) at the middle of [k / 8, (k + 1) / 8), k = 8..31, Q2.30. */
 static const uint32_t rsqrt_tab[24] = {
 	1041682578U, 985333074U, 937238702U, 895562589U, 858993459U, 826566842U,
@@ -103,6 +152,11 @@ static uint64_t isqrt64(uint64_t v)
 		y++;
 	}
 	return y;
+}
+
+uint64_t foc_i64_sqrt(int64_t x)
+{
+	return (x > 0) ? isqrt64((uint64_t)x) : 0U;
 }
 
 foc_q foc_q_sqrt(foc_q x)

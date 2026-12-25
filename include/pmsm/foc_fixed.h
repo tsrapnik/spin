@@ -302,6 +302,29 @@ foc_q foc_q_sqrt_approx(foc_q x);
  */
 foc_q foc_q_mag(foc_q a, foc_q b);
 
+/**
+ * \brief a b / c rounded to nearest, with a 128-bit intermediate, saturating
+ *        to +-INT64_MAX (symmetric); c == 0 saturates by the sign of a b.
+ *
+ * For the thread-side estimators (v5): their variances are int64 with 56
+ * fractional bits. A 64-step division loop: not for the per-cycle path.
+ */
+int64_t foc_i64_muldiv(int64_t a, int64_t b, int64_t c);
+
+/** \brief a + b saturated to +-INT64_MAX (symmetric). */
+FOC_INLINE int64_t foc_i64_add_sat(int64_t a, int64_t b)
+{
+	int64_t r;
+
+	if (__builtin_add_overflow(a, b, &r)) {
+		return (b > 0) ? INT64_MAX : -INT64_MAX;
+	}
+	return (r == INT64_MIN) ? -INT64_MAX : r;
+}
+
+/** \brief Square root of \p x, truncated; 0 for x <= 0 (thread-side estimators). */
+uint64_t foc_i64_sqrt(int64_t x);
+
 /** \} */
 
 /**
@@ -1750,6 +1773,258 @@ FOC_INLINE void foc_seq_stop(struct foc_seq *s)
 
 /** \brief Run one sequencer step on the latest status and write the command. */
 const struct foc_cmd *foc_seq_step(struct foc_seq *s, const struct foc_status *st);
+
+/** \} */
+
+/**
+ * \name Bridge model (v5, W3.1; thread only)
+ *
+ * As in pmsm/foc.h (struct foc_bridge there documents the model), per
+ * unit: times, resistances and inductances of the derived bases, board
+ * temperatures in milli-degrees C, the temperature coefficient in ppm/K.
+ * Inside, times are fractions of the PWM period and the flux enters
+ * through ts / L, so nothing leaves +-8 per unit for any motor that
+ * foc_bridge_init() accepts. Uses 64-bit division: thread, not the
+ * per-cycle path.
+ * \{
+ */
+
+/** \brief Model state; set by foc_bridge_init(). */
+struct foc_bridge {
+	foc_q k[3];        /**< t_dead / ts per leg. */
+	foc_q i_dead;      /**< Soft-sign width, per unit; 0 = hard sign. */
+	foc_q r_hs[3];     /**< High-side on-resistance per leg at t_ref. */
+	foc_q r_ls[3];     /**< Low-side on-resistance per leg at t_ref. */
+	foc_q r_sh[3];     /**< Shunt per leg. */
+	int32_t alpha_ppm; /**< Temperature coefficient of r_hs, r_ls, ppm/K. */
+	int32_t t_ref_mc;  /**< Board temperature of r_hs, r_ls, milli-deg C. */
+	foc_q g_d;         /**< ts / L_d: current per voltage and period; 0 = ideal bridge. */
+	foc_q g_q;         /**< ts / L_q. */
+	foc_q rho_d;       /**< rs ts / L_d (< 1/2). */
+	foc_q rho_q;       /**< rs ts / L_q. */
+};
+
+/** \brief Parameters of foc_bridge_init(), per unit. */
+struct foc_bridge_params {
+	foc_q t_dead[3];   /**< Effective dead time per edge, legs a, b, c; 0 .. ts / 10. */
+	foc_q i_dead;      /**< Soft-sign width (node capacitance); 0 = hard sign. */
+	foc_q r_hs[3];     /**< High-side on-resistance per leg at t_ref. */
+	foc_q r_ls[3];     /**< Low-side on-resistance per leg at t_ref. */
+	foc_q r_shunt[3];  /**< Low-side shunt per leg (no temperature coefficient). */
+	int32_t alpha_ppm; /**< Temperature coefficient of r_hs and r_ls, ppm/K; |.| <= 100000. */
+	int32_t t_ref_mc;  /**< Board temperature at which r_hs and r_ls hold, milli-deg C. */
+	foc_q ld;          /**< Incremental d inductance for the ripple. */
+	foc_q lq;          /**< Incremental q inductance for the ripple. */
+	foc_q rs;          /**< Phase resistance for the ripple (0 = ignore); rs ts < min(L) / 2. */
+	foc_q ts;          /**< PWM period, > 0; ts / L <= 4 on both axes. */
+};
+
+/** \brief Board temperature range of foc_bridge_drop(), milli-deg C; outside saturates. */
+#define FOC_BRIDGE_T_MIN_MC (-60000)
+/** \brief See #FOC_BRIDGE_T_MIN_MC. */
+#define FOC_BRIDGE_T_MAX_MC 200000
+
+/**
+ * \brief Set the bridge model from its parameters.
+ *
+ * \return true if every parameter is in range; otherwise the model is an
+ *         ideal bridge (both functions return 0) and false is returned.
+ */
+bool foc_bridge_init(struct foc_bridge *b, const struct foc_bridge_params *p);
+
+/** \brief One PWM period, the input of foc_bridge_dead_time(). */
+struct foc_bridge_period {
+	struct foc_duty_q16 duty; /**< Duties applied during the period. */
+	struct foc_ab i0;         /**< Current at the start of the period (its sample). */
+	struct foc_ab i1;         /**< Current at the end of the period (the next sample). */
+	struct foc_q_sincos sc;   /**< sin/cos of the rotor d axis (for L_d, L_q). */
+	foc_q vbus;               /**< Bus voltage; negative counts as 0. */
+};
+
+/**
+ * \brief Mean voltage the dead time adds during one period, alpha/beta.
+ *
+ * sin/cos outside [-1, 1] count as the axis at 0. Each leg contributes at
+ * most vbus t_dead / ts, or its pulse.
+ */
+struct foc_ab foc_bridge_dead_time(const struct foc_bridge *b, const struct foc_bridge_period *in);
+
+/**
+ * \brief Mean voltage the on-resistances and shunts add, alpha/beta; as in
+ *        pmsm/foc.h, \p t_pcb_mc saturating to the board range.
+ */
+struct foc_ab foc_bridge_drop(const struct foc_bridge *b, struct foc_ab i, struct foc_duty_q16 duty,
+			      int32_t t_pcb_mc);
+
+/** \} */
+
+/**
+ * \name Resistance estimator (v5, W3.2; thread only)
+ *
+ * As in pmsm/foc.h (struct foc_resist_params there documents the method),
+ * per unit: states Q3.28, variances int64 with #FOC_VAR_FRAC fractional
+ * bits (per unit squared), block sums int64. Uses foc_i64_muldiv() and
+ * 64-bit division: thread, not the per-cycle path.
+ * \{
+ */
+
+/** \brief Fractional bits of the estimator variances (int64, per unit squared). */
+#define FOC_VAR_FRAC 56
+/** \brief 1.0 per unit squared as a variance. */
+#define FOC_VAR_ONE  ((int64_t)1 << FOC_VAR_FRAC)
+
+/** \brief Parameters of foc_resist_init(), per unit. */
+struct foc_resist_params {
+	foc_q r0;             /**< Prior winding resistance, (0, 4). */
+	foc_q psi0;           /**< Prior flux linkage, (0, 5). */
+	foc_q r_sigma0;       /**< Prior standard deviation of R, (0, r0]; also its cap. */
+	foc_q psi_sigma0;     /**< Prior standard deviation of psi, (0, psi0]. */
+	foc_q r_rate;         /**< Random walk of R per sqrt(s), [0, r0]. */
+	foc_q psi_rate;       /**< Random walk of psi per sqrt(s), [0, psi0]. */
+	foc_q v_floor;        /**< Model error of a block mean, voltage. */
+	foc_q i_min;          /**< Smallest mean |i| of a block. */
+	foc_q di_max;         /**< Largest range of |i| within a block. */
+	foc_q dw_max;         /**< Largest range of omega within a block. */
+	uint32_t t_block_us;  /**< Time one block spans, microseconds. */
+	unsigned int n_block; /**< Periods per block, 2 .. #FOC_RESIST_N_MAX. */
+	foc_q ld;             /**< d inductance for the flux, > 0. */
+	foc_q lq;             /**< q inductance for the flux, > 0. */
+	foc_q ts;             /**< PWM period. */
+};
+
+/** \brief Largest foc_resist_params.n_block. */
+#define FOC_RESIST_N_MAX 100000U
+
+/** \brief foc_resist_period.use: the q equation holds (closed loop, RUN). */
+#define FOC_RESIST_Q 1U
+/** \brief foc_resist_period.use: the d equation too (the angle does not depend on R). */
+#define FOC_RESIST_D 2U
+
+/** \brief One PWM period, the input of foc_resist_period(). */
+struct foc_resist_period {
+	struct foc_bridge_period b; /**< Duties, samples at both ends, sin/cos at i0, vbus. */
+	foc_q omega;                /**< Smoothed electrical speed. */
+	int32_t t_pcb_mc;           /**< Board temperature, milli-deg C (bridge drop). */
+	unsigned char use;          /**< #FOC_RESIST_Q, #FOC_RESIST_D; 0: counts as time only. */
+};
+
+/** \brief What the last closed block did; as in pmsm/foc.h. */
+enum foc_resist_gate {
+	FOC_RESIST_OPEN = 0,
+	FOC_RESIST_UPDATED,
+	FOC_RESIST_FEW,
+	FOC_RESIST_LOW_I,
+	FOC_RESIST_UNSTEADY,
+};
+
+/** \brief State of the estimator; read r, psi, p_rr, p_pp, updates, r_meas, r_meas_var. */
+struct foc_resist {
+	foc_q r;                   /**< Winding resistance estimate. */
+	foc_q psi;                 /**< Flux linkage estimate. */
+	int64_t p_rr;              /**< Variance of r, #FOC_VAR_FRAC. */
+	int64_t p_rp;              /**< Covariance. */
+	int64_t p_pp;              /**< Variance of psi. */
+	uint32_t updates;          /**< Blocks taken. */
+	enum foc_resist_gate gate; /**< Result of the last closed block. */
+	foc_q r_meas;              /**< The last block's own R measurement; as in pmsm/foc.h. */
+	int64_t r_meas_var;        /**< Its variance, #FOC_VAR_FRAC; 0 = none. */
+	struct foc_bridge br;
+	struct foc_resist_params p;
+	int64_t q_rr, q_pp;     /**< Random-walk variance per block. */
+	int64_t var_r0, var_p0; /**< Prior variances (caps). */
+	/* Block sums: z relative to its first value, squares >> 10. */
+	unsigned int n, nq, nd;
+	foc_q zq_ref, zd_ref;
+	int64_t zq, zq2, iq, w, id_q, zd, zd2, id;
+	foc_q i_lo, i_hi, w_lo, w_hi;
+};
+
+/**
+ * \brief Set the estimator to its prior; \p br is the bridge model (copied).
+ *
+ * \return true if every parameter is in range; otherwise the estimator
+ *         holds r = psi = 0, never updates, and false is returned.
+ */
+bool foc_resist_init(struct foc_resist *e, const struct foc_resist_params *p,
+		     const struct foc_bridge *br);
+
+/**
+ * \brief Add one period; every n_block periods the block closes and, if it
+ *        passes the gates, updates the estimate. The estimate stays within
+ *        [r0 / 2, 2 r0] and [psi0 / 1.5, 1.5 psi0].
+ *
+ * \return #FOC_RESIST_OPEN, or the gate result of the block it closed.
+ */
+enum foc_resist_gate foc_resist_period(struct foc_resist *e, const struct foc_resist_period *in);
+
+/** \} */
+
+/**
+ * \name Thermal model (v5, W3.3; thread only)
+ *
+ * As in pmsm/foc.h (struct foc_thermal_params there documents the model).
+ * Temperatures int64 in micro-degrees C, their variances in micro-K
+ * squared, the loss per unit of power (voltage base x current base).
+ * \{
+ */
+
+/** \brief Parameters of foc_thermal_init(). */
+struct foc_thermal_params {
+	foc_q r_ref;         /**< Winding resistance at t_ref, per unit (calibration, R_0). */
+	int32_t t_ref_mc;    /**< Temperature of r_ref, milli-deg C. */
+	int32_t alpha_ppm;   /**< Temperature coefficient of the winding, ppm/K, 1 .. 20000. */
+	uint32_t tau_ms;     /**< c_th r_th, milliseconds, > 0. */
+	int32_t r_th_mk;     /**< Node to ambient, milli-K per unit of power, > 0. */
+	foc_q p_w1;          /**< Loss per unit of |omega|, power; 0 = none. */
+	foc_q p_w2;          /**< Loss per unit of omega^2, power; 0 = none. */
+	int32_t t0_mc;       /**< Start temperature of winding and ambient (soaked), milli-deg C. */
+	int32_t t_sigma0_mk; /**< Its standard deviation, milli-K, > 0. */
+	int32_t w_rate_mk;   /**< Random walk of T_w, milli-K per sqrt(s), >= 0. */
+	int32_t amb_rate_mk; /**< Random walk of T_amb, milli-K per sqrt(s), >= 0. */
+};
+
+/** \brief Temperature range of the estimates, micro-deg C; they saturate there. */
+#define FOC_THERMAL_T_MIN_UC (-60000000LL)
+/** \brief Upper end of the estimates' range, micro-deg C. */
+#define FOC_THERMAL_T_MAX_UC 250000000LL
+/** \brief Cap of the temperature variances, micro-K^2 (100 K standard deviation). */
+#define FOC_THERMAL_VAR_MAX  10000000000000000LL
+
+/** \brief State of the thermal model; read tw_uc, tamb_uc, p_ww, p_aa, updates. */
+struct foc_thermal {
+	int64_t tw_uc;    /**< Winding temperature estimate, micro-deg C. */
+	int64_t tamb_uc;  /**< Ambient temperature estimate, micro-deg C. */
+	int64_t p_ww;     /**< Variance of tw, micro-K^2. */
+	int64_t p_wa;     /**< Covariance. */
+	int64_t p_aa;     /**< Variance of tamb. */
+	foc_q p_loss;     /**< Loss of the last prediction step, per unit power. */
+	uint32_t updates; /**< Measurements taken. */
+	struct foc_thermal_params p;
+};
+
+/**
+ * \brief Set the model to its soaked start.
+ *
+ * \return true if every parameter is in range; otherwise the model holds
+ *         tw = tamb = 0 with the variance cap, never changes, and false is
+ *         returned.
+ */
+bool foc_thermal_init(struct foc_thermal *t, const struct foc_thermal_params *p);
+
+/**
+ * \brief Advance the model by \p dt_us microseconds; \p i2 is the mean
+ *        |i|^2 over the step (per unit squared, negative counts as 0),
+ *        \p omega the mean electrical speed.
+ */
+void foc_thermal_predict(struct foc_thermal *t, uint32_t dt_us, foc_q i2, foc_q omega);
+
+/**
+ * \brief Take a winding resistance \p r (per unit) with variance \p r_var
+ *        (#FOC_VAR_FRAC), e.g. foc_resist.r_meas / r_meas_var.
+ *
+ * \return true if taken; false for r <= 0, r_var <= 0 or an uninitialised model.
+ */
+bool foc_thermal_update(struct foc_thermal *t, foc_q r, int64_t r_var);
 
 /** \} */
 

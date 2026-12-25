@@ -18,6 +18,9 @@ zephyr_library_sources(
   harm.c
   seq.c
   speed.c
+  bridge.c
+  resist.c
+  thermal.c
 )
 
 # Per-PWM-cycle parts into SRAM, as lib/foc; gains.c, hfi.c (init) and the sequencer stay in flash.

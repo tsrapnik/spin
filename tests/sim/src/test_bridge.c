@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Bridge model (v5, W3.1) against the switched plant: the dead-time voltage
- * foc_bridge_dead_time() predicts for each PWM period against what the plant
+ * bdt() predicts for each PWM period against what the plant
  * applied, at 24 V and 36 kHz, holding and turning, with and without the HF
  * injection; and the on-resistance drop.
  */
@@ -11,14 +11,113 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <zephyr/ztest.h>
-#include <pmsm/foc.h>
 #include <pmsm/plant.h>
 #include <pmsm/motors/fit1036.h>
+
+#include "est.h"
 
 #define VBUS    24.0f
 #define TS      (1.0f / 36000.0f)
 #define J_STIFF 1e6f
 #define VH      2.59f /* HF amplitude at 36 kHz on the bench (LOG.md, eddy saliency). */
+
+/* SI helpers of the test (no core types: the model runs on either core through est.h). */
+struct ab {
+	float alpha, beta;
+};
+
+struct abc {
+	float a, b, c;
+};
+
+struct dq {
+	float d, q;
+};
+
+struct sc {
+	float sin, cos;
+};
+
+struct period_in {
+	struct abc duty;
+	struct ab i0, i1;
+	float theta;
+	float vbus;
+};
+
+#define TWO_PI_F 6.28318531f
+
+static struct sc sc_of(float x)
+{
+	return (struct sc){.sin = sinf(x), .cos = cosf(x)};
+}
+
+static struct ab clarke(struct abc x)
+{
+	return (struct ab){(2.0f * x.a - x.b - x.c) / 3.0f, (x.b - x.c) * 0.57735027f};
+}
+
+static struct abc inv_clarke(struct ab x)
+{
+	return (struct abc){x.alpha, -0.5f * x.alpha + 0.8660254f * x.beta,
+			    -0.5f * x.alpha - 0.8660254f * x.beta};
+}
+
+static struct ab inv_park(struct dq x, struct sc s)
+{
+	return (struct ab){x.d * s.cos - x.q * s.sin, x.d * s.sin + x.q * s.cos};
+}
+
+/* Min/max injection, centred on 0.5, then rounded as the core takes duties. */
+static struct abc svpwm(struct ab v, float vbus)
+{
+	struct abc u = inv_clarke(v);
+	float hi = fmaxf(u.a, fmaxf(u.b, u.c)), lo = fminf(u.a, fminf(u.b, u.c));
+	float z = 0.5f * (hi + lo);
+	float d[3] = {0.5f + (u.a - z) / vbus, 0.5f + (u.b - z) / vbus, 0.5f + (u.c - z) / vbus};
+
+	for (int x = 0; x < 3; x++) {
+		d[x] = fminf(fmaxf(d[x], 0.0f), 1.0f);
+	}
+	est_duty(d);
+	return (struct abc){d[0], d[1], d[2]};
+}
+
+static struct abc qd(struct abc d)
+{
+	float v[3] = {d.a, d.b, d.c};
+
+	est_duty(v);
+	return (struct abc){v[0], v[1], v[2]};
+}
+
+static struct ab duty_to_ab(struct abc d, float vbus)
+{
+	return clarke((struct abc){d.a * vbus, d.b * vbus, d.c * vbus});
+}
+
+static struct ab bdt(const est_bridge_t *b, const struct period_in *in)
+{
+	struct est_period_si p = {
+		.duty = {in->duty.a, in->duty.b, in->duty.c},
+		.i0 = {in->i0.alpha, in->i0.beta},
+		.i1 = {in->i1.alpha, in->i1.beta},
+		.theta = in->theta,
+		.vbus = in->vbus,
+	};
+	float v[2];
+
+	est_bridge_dead_time(b, &p, v);
+	return (struct ab){v[0], v[1]};
+}
+
+static struct ab bdrop(const est_bridge_t *b, struct ab i, struct abc d, float t)
+{
+	float iv[2] = {i.alpha, i.beta}, dv[3] = {d.a, d.b, d.c}, v[2];
+
+	est_bridge_drop(b, iv, dv, t, v);
+	return (struct ab){v[0], v[1]};
+}
 
 /* Full dead-time voltage of one loaded leg, V. */
 #define V_DT ((double)VBUS * (double)FIT1036_T_DEAD / (double)TS)
@@ -40,9 +139,9 @@ static const struct plant_params base = {
 	.substeps = 8U,
 };
 
-static struct foc_bridge_params model_params(void)
+static struct est_bridge_si model_params(void)
 {
-	struct foc_bridge_params m = {
+	struct est_bridge_si m = {
 		.t_dead = {FIT1036_T_DEAD, FIT1036_T_DEAD, FIT1036_T_DEAD},
 		.r_hs = {FIT1036_R_BRIDGE, FIT1036_R_BRIDGE, FIT1036_R_BRIDGE},
 		.r_ls = {FIT1036_R_BRIDGE, FIT1036_R_BRIDGE, FIT1036_R_BRIDGE},
@@ -56,12 +155,12 @@ static struct foc_bridge_params model_params(void)
 	return m;
 }
 
-static struct foc_bridge model(void)
+static est_bridge_t model(void)
 {
-	struct foc_bridge_params m = model_params();
-	struct foc_bridge b;
+	struct est_bridge_si m = model_params();
+	est_bridge_t b;
 
-	zassert_true(foc_bridge_init(&b, &m));
+	zassert_true(est_bridge_init(&b, &m));
 	return b;
 }
 
@@ -109,34 +208,34 @@ struct fit {
 };
 
 /* Current of the plant in alpha/beta. */
-static struct foc_ab plant_ab(const struct plant *p)
+static struct ab plant_ab(const struct plant *p)
 {
 	double c = cos(p->theta_e), s = sin(p->theta_e);
 
-	return (struct foc_ab){.alpha = (float)(p->id * c - p->iq * s),
-			       .beta = (float)(p->id * s + p->iq * c)};
+	return (struct ab){.alpha = (float)(p->id * c - p->iq * s),
+			   .beta = (float)(p->id * s + p->iq * c)};
 }
 
 /* One period: apply v + vhf through SVPWM and score the model against the plant. */
-static void period(struct plant *p, const struct foc_bridge *b, struct foc_ab v, struct foc_ab vhf,
-		   bool score, struct fit *f)
+static void period(struct plant *p, const est_bridge_t *b, struct ab v, struct ab vhf, bool score,
+		   struct fit *f)
 {
-	struct foc_ab cmd = {v.alpha + vhf.alpha, v.beta + vhf.beta};
-	struct foc_abc d = foc_svpwm(cmd, VBUS, 1.0f);
-	struct foc_bridge_period in = {
+	struct ab cmd = {v.alpha + vhf.alpha, v.beta + vhf.beta};
+	struct abc d = svpwm(cmd, VBUS);
+	struct period_in in = {
 		.duty = d,
 		.i0 = plant_ab(p),
-		.sc = foc_sincos((float)p->theta_e),
+		.theta = (float)p->theta_e,
 		.vbus = VBUS,
 	};
-	struct foc_ab ideal = foc_duty_to_ab(d, VBUS);
+	struct ab ideal = duty_to_ab(d, VBUS);
 
 	plant_step(p, PLANT_ABC(d));
 	if (!score) {
 		return;
 	}
 
-	struct foc_ab i1 = plant_ab(p);
+	struct ab i1 = plant_ab(p);
 
 	in.i1 = i1;
 	if (noise_a > 0.0f) {
@@ -146,12 +245,12 @@ static void period(struct plant *p, const struct foc_bridge *b, struct foc_ab v,
 		in.i1.beta += noise_a * noise();
 	}
 
-	struct foc_ab m = foc_bridge_dead_time(b, &in);
-	struct foc_ab im = {0.5f * (in.i0.alpha + i1.alpha), 0.5f * (in.i0.beta + i1.beta)};
-	struct foc_abc il = foc_inv_clarke(im);
-	struct foc_ab naive =
-		foc_clarke((struct foc_abc){il.a > 0.0f ? -1.0f : 1.0f, il.b > 0.0f ? -1.0f : 1.0f,
-					    il.c > 0.0f ? -1.0f : 1.0f});
+	struct ab m = bdt(b, &in);
+	struct ab im = {0.5f * (in.i0.alpha + i1.alpha), 0.5f * (in.i0.beta + i1.beta)};
+	struct abc il = inv_clarke(im);
+	struct ab naive =
+		clarke((struct abc){il.a > 0.0f ? -1.0f : 1.0f, il.b > 0.0f ? -1.0f : 1.0f,
+				    il.c > 0.0f ? -1.0f : 1.0f});
 	double ea = (double)p->va.alpha - (double)ideal.alpha;
 	double eb = (double)p->va.beta - (double)ideal.beta;
 	double r = hypot(ea - (double)m.alpha, eb - (double)m.beta);
@@ -193,15 +292,15 @@ static void report(const char *name, const struct fit *f)
 /* Node-capacitance widths the scenarios run with, A: hard sign, and soft. */
 static const float i_dead[] = {0.0f, 0.02f};
 
-static void setup(float idead, struct plant *p, struct foc_bridge *b)
+static void setup(float idead, struct plant *p, est_bridge_t *b)
 {
 	struct plant_params prm = base;
-	struct foc_bridge_params m = model_params();
+	struct est_bridge_si m = model_params();
 
 	prm.i_dead = idead;
 	m.i_dead = idead;
 	zassert_equal(plant_init(p, &prm), 0);
-	zassert_true(foc_bridge_init(b, &m));
+	zassert_true(est_bridge_init(b, &m));
 }
 
 static void check(const char *name, float idead, const struct fit *f)
@@ -232,16 +331,16 @@ ZTEST(bridge, test_hold_dc)
 		struct fit f = {0};
 
 		for (int k = 0; k < 48; k++) {
-			float a = (float)k * FOC_2PI_F / 48.0f + 0.01f;
+			float a = (float)k * TWO_PI_F / 48.0f + 0.01f;
 			float v = 0.5f * (FIT1036_RW + FIT1036_R_BRIDGE);
-			struct foc_bridge b;
+			est_bridge_t b;
 			struct plant p;
 
 			setup(i_dead[j], &p, &b);
 			for (int n = 0; n < 400 + (int)BLOCK * 4; n++) {
-				struct foc_ab va = {v * cosf(a), v * sinf(a)};
+				struct ab va = {v * cosf(a), v * sinf(a)};
 
-				period(&p, &b, va, (struct foc_ab){0}, n >= 400, &f);
+				period(&p, &b, va, (struct ab){0}, n >= 400, &f);
 			}
 		}
 		check("hold dc", i_dead[j], &f);
@@ -261,8 +360,8 @@ ZTEST(bridge, test_hold_hf_through_zero)
 		struct fit f = {0};
 
 		for (int k = 0; k < 12; k++) {
-			float a = (float)k * FOC_2PI_F / 12.0f + 0.05f;
-			struct foc_bridge b;
+			float a = (float)k * TWO_PI_F / 12.0f + 0.05f;
+			est_bridge_t b;
 			struct plant p;
 
 			setup(i_dead[j], &p, &b);
@@ -272,10 +371,10 @@ ZTEST(bridge, test_hold_hf_through_zero)
 				float i = -0.3f + 0.6f * (float)(n - 216) / 4032.0f;
 				float v = i * (FIT1036_RW + FIT1036_R_BRIDGE);
 				float u = (n & 1) ? -VH : VH;
-				struct foc_ab vhf = {u * cosf(th), u * sinf(th)};
+				struct ab vhf = {u * cosf(th), u * sinf(th)};
 
-				period(&p, &b, (struct foc_ab){v * cosf(a), v * sinf(a)}, vhf,
-				       n >= 216, &f);
+				period(&p, &b, (struct ab){v * cosf(a), v * sinf(a)}, vhf, n >= 216,
+				       &f);
 			}
 		}
 		check("hold hf", i_dead[j], &f);
@@ -290,7 +389,7 @@ static void turning(float rpm, bool hf, float idead, struct fit *f)
 {
 	const float rs = FIT1036_RW + FIT1036_R_BRIDGE;
 	const float iq = 0.5f;
-	struct foc_bridge b;
+	est_bridge_t b;
 	struct plant p;
 
 	setup(idead, &p, &b);
@@ -299,12 +398,12 @@ static void turning(float rpm, bool hf, float idead, struct fit *f)
 	float we = (float)p.wm * (float)FIT1036_PP;
 
 	for (int n = 0; n < 2016 + 18000; n++) {
-		struct foc_sincos sc = foc_sincos((float)p.theta_e);
-		struct foc_dq vdq = {-we * FIT1036_LQ * iq, rs * iq + we * FIT1036_PSI};
+		struct sc sc = sc_of((float)p.theta_e);
+		struct dq vdq = {-we * FIT1036_LQ * iq, rs * iq + we * FIT1036_PSI};
 		float u = hf ? ((n & 1) ? -VH : VH) : 0.0f;
-		struct foc_ab vhf = {u * sc.cos, u * sc.sin};
+		struct ab vhf = {u * sc.cos, u * sc.sin};
 
-		period(&p, &b, foc_inv_park(vdq, sc), vhf, n >= 2016, f);
+		period(&p, &b, inv_park(vdq, sc), vhf, n >= 2016, f);
 	}
 }
 
@@ -350,15 +449,15 @@ ZTEST(bridge, test_sample_noise)
 /* Plain cases: no edges, no dead time, the eaten pulse, the full value. */
 ZTEST(bridge, test_cases)
 {
-	struct foc_bridge b = model();
-	struct foc_bridge_period in = {
+	est_bridge_t b = model();
+	struct period_in in = {
 		.duty = {0.6f, 0.45f, 0.45f},
 		.i0 = {2.0f, 0.0f},
 		.i1 = {2.0f, 0.0f},
-		.sc = foc_sincos(0.0f),
+		.theta = 0.0f,
 		.vbus = VBUS,
 	};
-	struct foc_ab e = foc_bridge_dead_time(&b, &in);
+	struct ab e = bdt(&b, &in);
 
 	/* 2 A out of a, 1 A into b and c, far past the ripple: 4/3 V_DT along -alpha. */
 	zassert_within((double)e.alpha, -4.0 / 3.0 * V_DT, 1e-5);
@@ -366,29 +465,29 @@ ZTEST(bridge, test_cases)
 
 	in.i0.alpha = -2.0f;
 	in.i1.alpha = -2.0f;
-	e = foc_bridge_dead_time(&b, &in);
+	e = bdt(&b, &in);
 	zassert_within((double)e.alpha, 4.0 / 3.0 * V_DT, 1e-5);
 
-	/* Clamped legs switch nothing. */
-	in.duty = (struct foc_abc){1.0f, 0.0f, 0.0f};
-	e = foc_bridge_dead_time(&b, &in);
+	/* Clamped legs switch nothing (Q16 duties cannot say 1: there only 0). */
+	in.duty = (struct abc){EST_FIXED ? 0.0f : 1.0f, 0.0f, 0.0f};
+	e = bdt(&b, &in);
 	zassert_equal(e.alpha, 0.0f);
 	zassert_equal(e.beta, 0.0f);
 
 	/* A pulse of 100 ns with the current out of the leg (rise delayed 160 ns) is lost. */
-	in.duty = (struct foc_abc){100e-9f / TS, 0.0f, 0.0f};
+	in.duty = qd((struct abc){100e-9f / TS, 0.0f, 0.0f});
 	in.i0.alpha = 2.0f;
 	in.i1.alpha = 2.0f;
-	e = foc_bridge_dead_time(&b, &in);
+	e = bdt(&b, &in);
 	zassert_within((double)e.alpha, -2.0 / 3.0 * (double)in.duty.a * (double)VBUS, 1e-6);
 
 	/* No dead time: nothing. */
-	struct foc_bridge_params m = model_params();
+	struct est_bridge_si m = model_params();
 
 	m.t_dead[0] = m.t_dead[1] = m.t_dead[2] = 0.0f;
-	zassert_true(foc_bridge_init(&b, &m));
-	in.duty = (struct foc_abc){0.6f, 0.45f, 0.45f};
-	e = foc_bridge_dead_time(&b, &in);
+	zassert_true(est_bridge_init(&b, &m));
+	in.duty = (struct abc){0.6f, 0.45f, 0.45f};
+	e = bdt(&b, &in);
 	zassert_equal(e.alpha, 0.0f);
 	zassert_equal(e.beta, 0.0f);
 }
@@ -396,22 +495,22 @@ ZTEST(bridge, test_cases)
 /* Per-leg dead times: only the leg that has one loses. */
 ZTEST(bridge, test_per_leg)
 {
-	struct foc_bridge_params m = model_params();
-	struct foc_bridge b;
+	struct est_bridge_si m = model_params();
+	est_bridge_t b;
 
 	m.t_dead[0] = 0.0f;
 	m.t_dead[2] = 0.0f;
-	zassert_true(foc_bridge_init(&b, &m));
+	zassert_true(est_bridge_init(&b, &m));
 
-	struct foc_bridge_period in = {
+	struct period_in in = {
 		.duty = {0.5f, 0.55f, 0.45f},
 		.i0 = {0.0f, 2.0f}, /* 1.73 A out of b, 1.73 A into c */
 		.i1 = {0.0f, 2.0f},
-		.sc = foc_sincos(0.0f),
+		.theta = 0.0f,
 		.vbus = VBUS,
 	};
-	struct foc_ab e = foc_bridge_dead_time(&b, &in);
-	struct foc_ab want = foc_clarke((struct foc_abc){0.0f, (float)-V_DT, 0.0f});
+	struct ab e = bdt(&b, &in);
+	struct ab want = clarke((struct abc){0.0f, (float)-V_DT, 0.0f});
 
 	zassert_within((double)e.alpha, (double)want.alpha, 1e-5);
 	zassert_within((double)e.beta, (double)want.beta, 1e-5);
@@ -420,47 +519,48 @@ ZTEST(bridge, test_per_leg)
 /* On-resistance drop: equal legs give -r i at any duty; the duty splits high and low side. */
 ZTEST(bridge, test_drop)
 {
-	struct foc_bridge b = model();
-	struct foc_ab i = {0.3f, -0.4f};
-	struct foc_ab e = foc_bridge_drop(&b, i, (struct foc_abc){0.9f, 0.2f, 0.5f}, 25.0f);
+	est_bridge_t b = model();
+	struct ab i = {0.3f, -0.4f};
+	struct ab e = bdrop(&b, i, (struct abc){0.9f, 0.2f, 0.5f}, 25.0f);
 
-	zassert_within((double)e.alpha, -(double)FIT1036_R_BRIDGE * 0.3, 1e-6);
-	zassert_within((double)e.beta, (double)FIT1036_R_BRIDGE * 0.4, 1e-6);
+	zassert_within((double)e.alpha, -(double)FIT1036_R_BRIDGE * 0.3, EST_TOL(1e-6, 5e-6));
+	zassert_within((double)e.beta, (double)FIT1036_R_BRIDGE * 0.4, EST_TOL(1e-6, 5e-6));
 
-	struct foc_bridge_params m = model_params();
+	struct est_bridge_si m = model_params();
 
 	m.r_hs[0] = m.r_hs[1] = m.r_hs[2] = 0.2f;
 	m.r_ls[0] = m.r_ls[1] = m.r_ls[2] = 0.1f;
 	m.r_shunt[0] = m.r_shunt[1] = m.r_shunt[2] = 0.33f;
 	m.alpha = 0.005f;
-	zassert_true(foc_bridge_init(&b, &m));
+	zassert_true(est_bridge_init(&b, &m));
 
 	/* All duties 0.5: r = 0.5 (0.2 k) + 0.5 (0.1 k + 0.33), k = 1 + 0.005 * 40. */
-	e = foc_bridge_drop(&b, i, (struct foc_abc){0.5f, 0.5f, 0.5f}, 65.0f);
+	e = bdrop(&b, i, (struct abc){0.5f, 0.5f, 0.5f}, 65.0f);
 
 	double r = 0.5 * 0.2 * 1.2 + 0.5 * (0.1 * 1.2 + 0.33);
 
-	zassert_within((double)e.alpha, -r * 0.3, 1e-6);
-	zassert_within((double)e.beta, r * 0.4, 1e-6);
+	zassert_within((double)e.alpha, -r * 0.3, EST_TOL(1e-6, 5e-6));
+	zassert_within((double)e.beta, r * 0.4, EST_TOL(1e-6, 5e-6));
 
 	/* One leg high all the time: the current of leg a through 0.2 ohm only. */
-	struct foc_ab ia = {1.0f, 0.0f};
+	struct ab ia = {1.0f, 0.0f};
 
-	e = foc_bridge_drop(&b, ia, (struct foc_abc){1.0f, 0.0f, 0.0f}, 25.0f);
+	e = bdrop(&b, ia, (struct abc){1.0f, 0.0f, 0.0f}, 25.0f);
 
-	struct foc_ab want = foc_clarke((struct foc_abc){-0.2f, 0.5f * 0.43f, 0.5f * 0.43f});
+	struct ab want = clarke((struct abc){-0.2f, 0.5f * 0.43f, 0.5f * 0.43f});
 
-	zassert_within((double)e.alpha, (double)want.alpha, 1e-6);
-	zassert_within((double)e.beta, (double)want.beta, 1e-6);
+	/* Fixed: the duty 1 is 65535 / 65536, 0.5 mohm of the low side remains. */
+	zassert_within((double)e.alpha, (double)want.alpha, EST_TOL(1e-6, 2e-5));
+	zassert_within((double)e.beta, (double)want.beta, EST_TOL(1e-6, 2e-5));
 }
 
 ZTEST(bridge, test_init_rejects_bad_params)
 {
 	const float bad[] = {NAN, INFINITY, -1.0f};
-	struct foc_bridge b;
+	est_bridge_t b;
 
 	for (size_t k = 0; k < ARRAY_SIZE(bad); k++) {
-		struct foc_bridge_params v[9];
+		struct est_bridge_si v[9];
 
 		for (size_t i = 0; i < ARRAY_SIZE(v); i++) {
 			v[i] = model_params();
@@ -475,27 +575,27 @@ ZTEST(bridge, test_init_rejects_bad_params)
 		v[7].lq = bad[k];
 		v[8].ts = bad[k];
 		for (size_t i = 0; i < ARRAY_SIZE(v); i++) {
-			zassert_false(foc_bridge_init(&b, &v[i]), "value %zu field %zu", k, i);
+			zassert_false(est_bridge_init(&b, &v[i]), "value %zu field %zu", k, i);
 
-			struct foc_bridge_period in = {
+			struct period_in in = {
 				.duty = {0.6f, 0.45f, 0.45f},
 				.i0 = {2.0f, 0.0f},
 				.i1 = {2.0f, 0.0f},
-				.sc = foc_sincos(0.0f),
+				.theta = 0.0f,
 				.vbus = VBUS,
 			};
-			struct foc_ab e = foc_bridge_dead_time(&b, &in);
-			struct foc_ab r = foc_bridge_drop(&b, in.i0, in.duty, 25.0f);
+			struct ab e = bdt(&b, &in);
+			struct ab r = bdrop(&b, in.i0, in.duty, 25.0f);
 
 			zassert_true(e.alpha == 0.0f && e.beta == 0.0f && r.alpha == 0.0f &&
 				     r.beta == 0.0f);
 		}
 	}
 
-	struct foc_bridge_params m = model_params();
+	struct est_bridge_si m = model_params();
 
 	m.t_dead[0] = 0.11f * TS;
-	zassert_false(foc_bridge_init(&b, &m));
+	zassert_false(est_bridge_init(&b, &m));
 }
 
 ZTEST_SUITE(bridge, NULL, NULL, NULL, NULL, NULL);

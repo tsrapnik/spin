@@ -540,4 +540,351 @@ ZTEST(foc_fixed_extreme, test_cycle_split)
 	}
 }
 
+/* v5 estimators (thread side): FIT1036-like values on the test bases (foc_test_fixed.h). */
+static const int32_t ints[] = {INT32_MIN, -200001, -1, 0, 1, 25000, 200001, INT32_MAX};
+#define N_INT ARRAY_SIZE(ints)
+
+static struct foc_bridge_params xb_params(void)
+{
+	foc_q td = ft_q_of(160e-9 / FT_T_BASE), r = ft_q_of(0.6 / FT_R_BASE);
+
+	return (struct foc_bridge_params){
+		.t_dead = {td, td, td},
+		.i_dead = ft_q_of(0.02 / FT_I_BASE),
+		.r_hs = {r, r, r},
+		.r_ls = {r, r, r},
+		.alpha_ppm = 5000,
+		.t_ref_mc = 25000,
+		.ld = ft_q_of(472e-6 / FT_L_BASE),
+		.lq = ft_q_of(807e-6 / FT_L_BASE),
+		.rs = ft_q_of(2.53 / FT_R_BASE),
+		.ts = ft_q_of(1.0 / 36000.0 / FT_T_BASE),
+	};
+}
+
+static struct foc_bridge_period xb_in(void)
+{
+	return (struct foc_bridge_period){
+		.duty = {39322U, 29491U, 29491U},
+		.i0 = {ft_q_of(0.05), 0},
+		.i1 = {ft_q_of(0.05), ft_q_of(0.01)},
+		.sc = foc_q_sincos(0x12345678U),
+		.vbus = FOC_Q_ONE,
+	};
+}
+
+/* Each leg loses at most its pulse or vbus t_dead / ts: |Clarke| <= 4/3 vbus. */
+static void xb_bounded(struct foc_ab e, foc_q vbus)
+{
+	int64_t lim = 4 * (int64_t)((vbus > 0) ? vbus : 0) / 3 + 8;
+
+	zassert_true(e.alpha >= -lim && e.alpha <= lim && e.beta >= -lim && e.beta <= lim,
+		     "%d %d (vbus %d)", e.alpha, e.beta, vbus);
+}
+
+ZTEST(foc_fixed_extreme, test_bridge)
+{
+	struct foc_bridge b;
+	const struct foc_bridge_period in = xb_in();
+
+	/* Every per-unit parameter alone, then the integer ones. */
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f < 17U; f++) {
+			struct foc_bridge_params p = xb_params();
+			foc_q *fields[17] = {
+				&p.t_dead[0],  &p.t_dead[1],  &p.t_dead[2],  &p.i_dead,  &p.r_hs[0],
+				&p.r_hs[1],    &p.r_hs[2],    &p.r_ls[0],    &p.r_ls[1], &p.r_ls[2],
+				&p.r_shunt[0], &p.r_shunt[1], &p.r_shunt[2], &p.ld,      &p.lq,
+				&p.rs,         &p.ts,
+			};
+
+			*fields[f] = bad[i];
+
+			bool ok = foc_bridge_init(&b, &p);
+			struct foc_ab e = foc_bridge_dead_time(&b, &in);
+			struct foc_ab r = foc_bridge_drop(&b, in.i0, in.duty, 30000);
+
+			xb_bounded(e, in.vbus);
+			if (!ok) {
+				zassert_true(e.alpha == 0 && e.beta == 0 && r.alpha == 0 &&
+					     r.beta == 0);
+			}
+		}
+	}
+	for (size_t i = 0; i < N_INT; i++) {
+		struct foc_bridge_params p = xb_params();
+
+		p.alpha_ppm = ints[i];
+		(void)foc_bridge_init(&b, &p);
+		(void)foc_bridge_drop(&b, in.i0, in.duty, INT32_MAX);
+		p = xb_params();
+		p.t_ref_mc = ints[i];
+		(void)foc_bridge_init(&b, &p);
+		(void)foc_bridge_drop(&b, in.i0, in.duty, INT32_MIN);
+	}
+
+	/* Every input alone and all at once, on a valid model (hard and soft sign). */
+	for (int soft = 0; soft <= 1; soft++) {
+		struct foc_bridge_params p = xb_params();
+
+		p.i_dead = soft ? p.i_dead : 0;
+		zassert_true(foc_bridge_init(&b, &p));
+		for (size_t i = 0; i < N_BAD; i++) {
+			for (unsigned int f = 0U; f <= 8U; f++) {
+				struct foc_bridge_period x = xb_in();
+				foc_q *fields[7] = {&x.i0.alpha, &x.i0.beta, &x.i1.alpha,
+						    &x.i1.beta,  &x.sc.sin,  &x.sc.cos,
+						    &x.vbus};
+				uint16_t du = duties[i % N_DUTY];
+
+				for (unsigned int k = 0U; k < 7U; k++) {
+					if (f == k || f == 8U) {
+						*fields[k] = bad[i];
+					}
+				}
+				if (f == 7U || f == 8U) {
+					x.duty = (struct foc_duty_q16){du, (uint16_t)(65535U - du),
+								       duties[(i + 2U) % N_DUTY]};
+				}
+				xb_bounded(foc_bridge_dead_time(&b, &x), x.vbus);
+				(void)foc_bridge_drop(&b, x.i0, x.duty, ints[i % N_INT]);
+			}
+		}
+	}
+}
+
+static struct foc_resist_params xr_params(void)
+{
+	return (struct foc_resist_params){
+		.r0 = ft_q_of(1.93 / FT_R_BASE),
+		.psi0 = ft_q_of(9.6e-3 / (FT_V_BASE * FT_T_BASE)),
+		.r_sigma0 = ft_q_of(0.2 / FT_R_BASE),
+		.psi_sigma0 = ft_q_of(0.05 * 9.6e-3 / (FT_V_BASE * FT_T_BASE)),
+		.r_rate = ft_q_of(2e-3 / FT_R_BASE),
+		.psi_rate = ft_q_of(1e-6 / (FT_V_BASE * FT_T_BASE)),
+		.v_floor = ft_q_of(2e-3 / FT_V_BASE),
+		.i_min = ft_q_of(0.1 / FT_I_BASE),
+		.di_max = ft_q_of(0.1 / FT_I_BASE),
+		.dw_max = ft_q_of(30.0 / FT_W_BASE),
+		.t_block_us = 2000U,
+		.n_block = 4U,
+		.ld = ft_q_of(472e-6 / FT_L_BASE),
+		.lq = ft_q_of(807e-6 / FT_L_BASE),
+		.ts = ft_q_of(1.0 / 36000.0 / FT_T_BASE),
+	};
+}
+
+static void xr_ok(const struct foc_resist *e, const struct foc_resist_params *p)
+{
+	int64_t c = (int64_t)(foc_i64_sqrt(e->p_rr) * foc_i64_sqrt(e->p_pp));
+
+	zassert_true(e->r >= p->r0 / 2 && e->r <= 2 * (int64_t)p->r0, "r %d", e->r);
+	zassert_true(e->psi >= (int64_t)p->psi0 * 2 / 3 - 1 &&
+			     e->psi <= (int64_t)p->psi0 + p->psi0 / 2,
+		     "psi %d", e->psi);
+	zassert_true(e->p_rr >= 0 && e->p_rr <= (int64_t)p->r_sigma0 * p->r_sigma0);
+	zassert_true(e->p_pp >= 0 && e->p_pp <= (int64_t)p->psi_sigma0 * p->psi_sigma0);
+	zassert_true(e->p_rp >= -c && e->p_rp <= c);
+	zassert_true(e->r_meas_var >= 0);
+}
+
+static struct foc_resist_period xr_in(void)
+{
+	return (struct foc_resist_period){
+		.b = xb_in(),
+		.omega = 0,
+		.t_pcb_mc = 25000,
+		.use = FOC_RESIST_Q | FOC_RESIST_D,
+	};
+}
+
+ZTEST(foc_fixed_extreme, test_resist)
+{
+	struct foc_bridge b;
+	struct foc_bridge_params bp = xb_params();
+	struct foc_resist e;
+
+	zassert_true(foc_bridge_init(&b, &bp));
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f < 14U; f++) {
+			struct foc_resist_params p = xr_params();
+			foc_q *fields[14] = {&p.r0,     &p.psi0,     &p.r_sigma0, &p.psi_sigma0,
+					     &p.r_rate, &p.psi_rate, &p.v_floor,  &p.i_min,
+					     &p.di_max, &p.dw_max,   &p.ld,       &p.lq,
+					     &p.ts,     &p.r_rate};
+			const struct foc_resist_period in = xr_in();
+
+			*fields[f] = bad[i];
+
+			bool ok = foc_resist_init(&e, &p, &b);
+
+			for (int k = 0; k < 8; k++) {
+				(void)foc_resist_period(&e, &in);
+			}
+			if (ok) {
+				xr_ok(&e, &p);
+			} else {
+				zassert_true(e.r == 0 && e.psi == 0 && e.updates == 0U);
+			}
+		}
+	}
+
+	struct foc_resist_params p = xr_params();
+	static const unsigned int nb[] = {0U, 1U, FOC_RESIST_N_MAX + 1U};
+
+	for (size_t k = 0; k < ARRAY_SIZE(nb); k++) {
+		p.n_block = nb[k];
+		zassert_false(foc_resist_init(&e, &p, &b));
+	}
+	p = xr_params();
+	p.t_block_us = UINT32_MAX;
+	zassert_true(foc_resist_init(&e, &p, &b));
+
+	/* Each input alone and all at once, also as whole blocks. */
+	p = xr_params();
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f <= 10U; f++) {
+			zassert_true(foc_resist_init(&e, &p, &b));
+			for (int k = 0; k < 12; k++) {
+				struct foc_resist_period in = xr_in();
+				foc_q *fields[9] = {&in.b.i0.alpha, &in.b.i0.beta, &in.b.i1.alpha,
+						    &in.b.i1.beta,  &in.b.sc.sin,  &in.b.sc.cos,
+						    &in.b.vbus,     &in.omega,     &in.t_pcb_mc};
+				bool hit = k % 2 == 0 || k >= 8;
+
+				for (unsigned int n = 0U; hit && n < 9U; n++) {
+					if (f == n || f == 10U) {
+						*fields[n] = bad[i];
+					}
+				}
+				if (hit && (f == 9U || f == 10U)) {
+					uint16_t du = duties[i % N_DUTY];
+
+					in.b.duty = (struct foc_duty_q16){du, du, 0U};
+				}
+				(void)foc_resist_period(&e, &in);
+				xr_ok(&e, &p);
+			}
+		}
+	}
+
+	/* Good periods only: blocks are taken. */
+	zassert_true(foc_resist_init(&e, &p, &b));
+	for (int k = 0; k < 40; k++) {
+		const struct foc_resist_period in = xr_in();
+
+		(void)foc_resist_period(&e, &in);
+	}
+	zassert_equal(e.updates, 10U);
+	zassert_equal(e.gate, FOC_RESIST_UPDATED);
+	xr_ok(&e, &p);
+}
+
+static struct foc_thermal_params xt_params(void)
+{
+	return (struct foc_thermal_params){
+		.r_ref = ft_q_of(1.93 / FT_R_BASE),
+		.t_ref_mc = 20000,
+		.alpha_ppm = 3930,
+		.tau_ms = 200000U,
+		.r_th_mk = (int32_t)(20.0 * FT_V_BASE * FT_I_BASE * 1e3),
+		.p_w1 = ft_q_of(1e-4),
+		.p_w2 = ft_q_of(1e-7),
+		.t0_mc = 25000,
+		.t_sigma0_mk = 5000,
+		.w_rate_mk = 100,
+		.amb_rate_mk = 50,
+	};
+}
+
+static void xt_ok(const struct foc_thermal *t)
+{
+	int64_t c = (int64_t)(foc_i64_sqrt(t->p_ww) * foc_i64_sqrt(t->p_aa));
+
+	zassert_true(t->tw_uc >= FOC_THERMAL_T_MIN_UC && t->tw_uc <= FOC_THERMAL_T_MAX_UC);
+	zassert_true(t->tamb_uc >= FOC_THERMAL_T_MIN_UC && t->tamb_uc <= FOC_THERMAL_T_MAX_UC);
+	zassert_true(t->p_ww >= 0 && t->p_ww <= FOC_THERMAL_VAR_MAX);
+	zassert_true(t->p_aa >= 0 && t->p_aa <= FOC_THERMAL_VAR_MAX);
+	zassert_true(t->p_wa >= -c && t->p_wa <= c);
+}
+
+ZTEST(foc_fixed_extreme, test_thermal)
+{
+	static const uint32_t us[] = {0U, 1U, 1000U, 4000000000U, UINT32_MAX};
+	static const int64_t vars[] = {INT64_MIN, -1, 0, 1, (int64_t)1 << 40, INT64_MAX};
+	struct foc_thermal t;
+
+	for (size_t i = 0; i < N_INT; i++) {
+		for (unsigned int f = 0U; f < 11U; f++) {
+			struct foc_thermal_params p = xt_params();
+
+			switch (f) {
+			case 0U:
+				p.r_ref = bad[i % N_BAD];
+				break;
+			case 1U:
+				p.t_ref_mc = ints[i];
+				break;
+			case 2U:
+				p.alpha_ppm = ints[i];
+				break;
+			case 3U:
+				p.tau_ms = us[i % ARRAY_SIZE(us)];
+				break;
+			case 4U:
+				p.r_th_mk = ints[i];
+				break;
+			case 5U:
+				p.p_w1 = bad[i % N_BAD];
+				break;
+			case 6U:
+				p.p_w2 = bad[(i + 5U) % N_BAD];
+				break;
+			case 7U:
+				p.t0_mc = ints[i];
+				break;
+			case 8U:
+				p.t_sigma0_mk = ints[i];
+				break;
+			case 9U:
+				p.w_rate_mk = ints[i];
+				break;
+			default:
+				p.amb_rate_mk = ints[i];
+				break;
+			}
+
+			bool ok = foc_thermal_init(&t, &p);
+
+			foc_thermal_predict(&t, 1000U, FOC_Q_ONE, FOC_Q_ONE);
+			(void)foc_thermal_update(&t, ft_q_of(2.1 / FT_R_BASE), (int64_t)1 << 40);
+			xt_ok(&t);
+			if (!ok) {
+				zassert_true(t.tw_uc == 0 && t.tamb_uc == 0 && t.updates == 0U);
+			}
+		}
+	}
+
+	/* Each input alone and all at once, repeated. */
+	struct foc_thermal_params p = xt_params();
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f <= 5U; f++) {
+			zassert_true(foc_thermal_init(&t, &p));
+			for (int k = 0; k < 4; k++) {
+				uint32_t dt = (f == 0U || f == 5U) ? us[i % ARRAY_SIZE(us)] : 1000U;
+				foc_q i2 = (f == 1U || f == 5U) ? bad[i] : ft_q_of(0.01);
+				foc_q w = (f == 2U || f == 5U) ? bad[i] : 0;
+				foc_q r = (f == 3U || f == 5U) ? bad[i] : ft_q_of(2.1 / FT_R_BASE);
+				int64_t v = (f == 4U || f == 5U) ? vars[i % ARRAY_SIZE(vars)]
+								 : (int64_t)1 << 40;
+
+				foc_thermal_predict(&t, dt, i2, w);
+				(void)foc_thermal_update(&t, r, v);
+				xt_ok(&t);
+			}
+		}
+	}
+}
+
 ZTEST_SUITE(foc_fixed_extreme, NULL, NULL, NULL, NULL, NULL);

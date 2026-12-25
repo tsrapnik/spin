@@ -11,8 +11,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <zephyr/ztest.h>
-#include <pmsm/foc.h>
 #include <pmsm/motors/fit1036.h>
+
+#include "est.h"
 
 /* One-node guess for the FIT1036 until W1.3 measures it: tau = 200 s. */
 #define C_TH    10.0
@@ -43,9 +44,9 @@ static double ref_r(const struct ref *x)
 	return (double)FIT1036_RW * (1.0 + (double)FIT1036_ALPHA * (x->tw - T_REF));
 }
 
-static struct foc_thermal_params params(double c_k, double rth_k)
+static struct est_thermal_si params(double c_k, double rth_k)
 {
-	return (struct foc_thermal_params){
+	return (struct est_thermal_si){
 		.r_ref = FIT1036_RW,
 		.t_ref = (float)T_REF,
 		.alpha = FIT1036_ALPHA,
@@ -60,7 +61,7 @@ static struct foc_thermal_params params(double c_k, double rth_k)
 
 struct run {
 	struct ref x;
-	struct foc_thermal t;
+	est_thermal_t t;
 	double err_max; /* Largest |tw error| from 1 s after the first measurement on. */
 	double t_upd;   /* Time since the first measurement. */
 	double sigma_r; /* Measurement noise, ohm. */
@@ -71,14 +72,14 @@ struct run {
 
 static void start(struct run *r, double c_k, double rth_k, double t_meas)
 {
-	struct foc_thermal_params p = params(c_k, rth_k);
+	struct est_thermal_si p = params(c_k, rth_k);
 
 	*r = (struct run){
 		.x = {.tw = T_SOAK, .ta = T_SOAK, .c = C_TH, .rth = R_TH, .rng = 0x2545f491U},
 		.sigma_r = 2.0 / K_PER_R, /* 2 K per block */
 		.t_meas = t_meas,
 	};
-	zassert_true(foc_thermal_init(&r->t, &p));
+	zassert_true(est_thermal_init(&r->t, &p));
 }
 
 /* Run for t at current i (amplitude); measure every t_meas while i >= 0.3 A. */
@@ -92,35 +93,34 @@ static void run(struct run *r, double t, double i)
 
 		x->tw += (loss - (x->tw - x->ta) / x->rth) / x->c * DT;
 		x->ta += r->ta_rate * DT;
-		foc_thermal_predict(&r->t, (float)DT, (float)(i * i), 0.0f);
+		est_thermal_predict(&r->t, (float)DT, (float)(i * i), 0.0f);
 		r->since += DT;
 		if (i >= 0.3 && r->since >= r->t_meas - 0.5 * DT) {
-			float z = (float)(ref_r(x) + r->sigma_r * gauss(&x->rng));
+			double z = ref_r(x) + r->sigma_r * gauss(&x->rng);
 
-			zassert_true(
-				foc_thermal_update(&r->t, z, (float)(r->sigma_r * r->sigma_r)));
+			zassert_true(est_thermal_update(&r->t, z, r->sigma_r * r->sigma_r));
 			r->since = 0.0;
 		}
-		if (r->t.updates > 0U) {
+		if (est_thermal_updates(&r->t) > 0U) {
 			r->t_upd += DT;
 		}
 		if (r->t_upd > 1.0) {
-			r->err_max = fmax(r->err_max, fabs((double)r->t.tw - x->tw));
+			r->err_max = fmax(r->err_max, fabs(est_tw(&r->t) - x->tw));
 		}
 	}
 }
 
 static double err(const struct run *r)
 {
-	return (double)r->t.tw - r->x.tw;
+	return est_tw(&r->t) - r->x.tw;
 }
 
 static void report(const char *name, const struct run *r)
 {
 	printf("%s: Tw %.2f C (true %.2f), error %+.2f K (max %.2f), sigma %.2f K, Tamb %.2f "
 	       "(true %.2f) sigma %.2f K, updates %u\n",
-	       name, (double)r->t.tw, r->x.tw, err(r), r->err_max, sqrt((double)r->t.p_ww),
-	       (double)r->t.tamb, r->x.ta, sqrt((double)r->t.p_aa), r->t.updates);
+	       name, est_tw(&r->t), r->x.tw, err(r), r->err_max, sqrt(est_tw_var(&r->t)),
+	       est_tamb(&r->t), r->x.ta, sqrt(est_tamb_var(&r->t)), est_thermal_updates(&r->t));
 }
 
 /* Model exact: 0.8 A for 300 s (+30 K), then 600 s at rest without measurements. */
@@ -182,7 +182,7 @@ ZTEST(foc_thermal, test_ambient_drift)
 	}
 	report("ambient +10 K, load cycled", &r);
 	zassert_true(r.err_max < 3.0, "max %.2f K", r.err_max);
-	zassert_true(fabs((double)r.t.tamb - r.x.ta) < 3.0, "Tamb %.2f true %.2f", (double)r.t.tamb,
+	zassert_true(fabs(est_tamb(&r.t) - r.x.ta) < 3.0, "Tamb %.2f true %.2f", est_tamb(&r.t),
 		     r.x.ta);
 }
 
@@ -196,35 +196,35 @@ ZTEST(foc_thermal, test_soaked_start)
 	r.sigma_r = 0.5 / K_PER_R;
 	run(&r, 0.02, 0.5);
 	report("soaked 6 K above t0, one measurement", &r);
-	zassert_equal(r.t.updates, 1U);
+	zassert_equal(est_thermal_updates(&r.t), 1U);
 	zassert_true(fabs(err(&r)) < 1.0);
-	zassert_true(fabs((double)r.t.tamb - r.x.ta) < 1.0);
+	zassert_true(fabs(est_tamb(&r.t) - r.x.ta) < 1.0);
 }
 
 /* No information, no change; a measurement is refused before init succeeds. */
 ZTEST(foc_thermal, test_no_info)
 {
-	struct foc_thermal_params p = params(1.0, 1.0);
-	struct foc_thermal t;
+	struct est_thermal_si p = params(1.0, 1.0);
+	est_thermal_t t;
 
-	zassert_true(foc_thermal_init(&t, &p));
-	zassert_false(foc_thermal_update(&t, FIT1036_RW, 0.0f));
-	zassert_false(foc_thermal_update(&t, 0.0f, 1e-4f));
-	zassert_equal(t.updates, 0U);
-	zassert_equal(t.tw, (float)T_SOAK);
+	zassert_true(est_thermal_init(&t, &p));
+	zassert_false(est_thermal_update(&t, (double)FIT1036_RW, 0.0));
+	zassert_false(est_thermal_update(&t, 0.0, 1e-4));
+	zassert_equal(est_thermal_updates(&t), 0U);
+	zassert_within(est_tw(&t), T_SOAK, 1e-6);
 
 	/* Loss from speed alone: friction / iron heat the node. */
 	p.p_w1 = 1e-3f;
-	zassert_true(foc_thermal_init(&t, &p));
-	foc_thermal_predict(&t, 10.0f, 0.0f, -1000.0f);
-	zassert_within((double)t.p_loss, 1.0, 1e-6);
-	zassert_true(t.tw > (float)T_SOAK);
+	zassert_true(est_thermal_init(&t, &p));
+	est_thermal_predict(&t, 10.0f, 0.0f, -1000.0f);
+	zassert_within(est_loss(&t), 1.0, EST_TOL(1e-6, 1e-5));
+	zassert_true(est_tw(&t) > T_SOAK);
 
 	p.c_th = 0.0f;
-	zassert_false(foc_thermal_init(&t, &p));
-	zassert_false(foc_thermal_update(&t, FIT1036_RW, 1e-4f));
-	foc_thermal_predict(&t, 1.0f, 1.0f, 0.0f);
-	zassert_equal(t.tw, 0.0f);
+	zassert_false(est_thermal_init(&t, &p));
+	zassert_false(est_thermal_update(&t, (double)FIT1036_RW, 1e-4));
+	est_thermal_predict(&t, 1.0f, 1.0f, 0.0f);
+	zassert_equal(est_tw(&t), 0.0);
 }
 
 ZTEST_SUITE(foc_thermal, NULL, NULL, NULL, NULL, NULL);

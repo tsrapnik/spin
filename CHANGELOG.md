@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The v5 estimators in the fixed core as well (W3.5): bridge model, resistance estimator and thermal model, same
+  names and structure as the float core; states per unit Q3.28, variances int64 with 56 fractional bits,
+  temperatures int64 in µ°C; no soft float (64-bit integer division, thread only). New helpers
+  `foc_i64_muldiv()`, `foc_i64_add_sat()`, `foc_i64_sqrt()`. The sim tests of all three run on both cores through
+  `tests/sim/src/est.h`.
 - Winding temperature in the float core (v5, W3.3): `foc_thermal_predict()` / `foc_thermal_update()`, a one-node
   thermal model (copper loss from R(T̂_w)·|i|², optional speed-dependent loss) with a Kalman filter on winding and
   ambient temperature, updated from a resistance measurement; soaked start. `foc_resist` now also gives each block's
@@ -21,7 +26,7 @@ All notable changes to this project are documented here. The format follows
 - Bridge model in the float core (v5, W3.1): `foc_bridge_dead_time()` gives the dead-time voltage of one PWM period
   per leg from the leg current at each edge (switching pattern, edge delays, HF and PWM ripple, L_d / L_q, first-order
   R), from the samples at both ends of the period; `foc_bridge_drop()` the on-resistance and shunt drop with a board
-  temperature coefficient. For the resistance estimator; the drive's duties are unchanged. Not in the fixed core yet.
+  temperature coefficient. For the resistance estimator; the drive's duties are unchanged.
 
 - Plant model (sim): dead time per leg, bridge resistance apart from the winding, winding resistance over temperature
   with a thermal node (`plant_params.t_dead`, `.r_bridge`, `.alpha`, `.c_th`, `.r_th` ..., `plant_rw()`). The default is

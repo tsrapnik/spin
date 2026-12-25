@@ -12,10 +12,10 @@
 #include <math.h>
 #include <stdio.h>
 #include <zephyr/ztest.h>
-#include <pmsm/foc.h>
 #include <pmsm/motors/fit1036.h>
 
 #include "drive.h"
+#include "est.h"
 #include "hfi_cfg.h"
 
 #define TS      (1.0f / 36000.0f)
@@ -28,8 +28,8 @@
 
 struct run {
 	struct drive d;
-	struct foc_resist e;
-	struct foc_thermal t; /* Fed when therm is set. */
+	est_resist_t e;
+	est_thermal_t t; /* Fed when therm is set. */
 	bool therm;
 	bool fresh; /* A block measurement not yet given to the thermal model. */
 	uint32_t rng;
@@ -39,9 +39,9 @@ struct run {
 	double m_sum, m_sq, m_z2;
 };
 
-static struct foc_bridge bridge(void)
+static est_bridge_t bridge(void)
 {
-	struct foc_bridge_params m = {
+	struct est_bridge_si m = {
 		.t_dead = {FIT1036_T_DEAD, FIT1036_T_DEAD, FIT1036_T_DEAD},
 		.i_dead = I_DEAD,
 		.r_hs = {FIT1036_R_BRIDGE, FIT1036_R_BRIDGE, FIT1036_R_BRIDGE},
@@ -52,15 +52,15 @@ static struct foc_bridge bridge(void)
 		.rs = FIT1036_RS,
 		.ts = TS,
 	};
-	struct foc_bridge b;
+	est_bridge_t b;
 
-	zassert_true(foc_bridge_init(&b, &m));
+	zassert_true(est_bridge_init(&b, &m));
 	return b;
 }
 
-static struct foc_resist_params est_params(void)
+static struct est_resist_si est_params(void)
 {
-	return (struct foc_resist_params){
+	return (struct est_resist_si){
 		.r0 = FIT1036_RW,
 		.psi0 = FIT1036_PSI,
 		.r_sigma0 = 0.2f,
@@ -85,8 +85,8 @@ static void start(struct run *x, float dt, float psi_k)
 {
 	struct plant_params prm = hfi_salient();
 	drive_cc_t cc = hfi_cycle_cfg();
-	struct foc_bridge br = bridge();
-	struct foc_resist_params ep = est_params();
+	est_bridge_t br = bridge();
+	struct est_resist_si ep = est_params();
 
 	prm.ts = TS;
 	prm.rs = FIT1036_RW;
@@ -106,8 +106,8 @@ static void start(struct run *x, float dt, float psi_k)
 	x->d.manual = true;
 	x->d.i_noise = 2e-3f;
 	x->d.p.theta_e = 0.4;
-	x->d.cmd = (struct foc_cmd){.state = FOC_STATE_RUN};
-	zassert_true(foc_resist_init(&x->e, &ep, &br));
+	x->d.cmd = (drive_cmd_t){.state = FOC_STATE_RUN};
+	zassert_true(est_resist_init(&x->e, &ep, &br));
 	x->rng = 0x9e3779b9U;
 	x->therm = false;
 	x->fresh = false;
@@ -119,16 +119,14 @@ static void start(struct run *x, float dt, float psi_k)
 	drive_run(&x->d, 0.05f);
 }
 
-static struct foc_ab sample_ab(struct run *x)
+static void sample_ab(struct run *x, float out[2])
 {
 	const struct plant *p = &x->d.p;
 	double c = cos(p->theta_e), s = sin(p->theta_e);
 	float n = x->d.i_noise;
 
-	return (struct foc_ab){
-		.alpha = (float)(p->id * c - p->iq * s) + n * drive_gauss(&x->rng),
-		.beta = (float)(p->id * s + p->iq * c) + n * drive_gauss(&x->rng),
-	};
+	out[0] = (float)(p->id * c - p->iq * s) + n * drive_gauss(&x->rng);
+	out[1] = (float)(p->id * s + p->iq * c) + n * drive_gauss(&x->rng);
 }
 
 /* Run for t, speed ramped from the present one to wm (mechanical) over t_ramp; feed the estimator.
@@ -148,39 +146,40 @@ static void run(struct run *x, float t, double wm, float t_ramp)
 		}
 
 		bool take = d->k % PER_MS < 2U;
-		struct foc_ab i0 = take ? sample_ab(x) : (struct foc_ab){0};
+		struct est_period_si in = {.vbus = 24.0f};
 
+		if (take) {
+			sample_ab(x, in.i0);
+		}
 		drive_cycle(d);
 		if (!take) {
 			continue;
 		}
 
 		const struct plant_abc *a = &d->p.applied;
-		struct foc_resist_period in = {
-			.b = {.duty = {a->a, a->b, a->c},
-			      .i0 = i0,
-			      .i1 = sample_ab(x),
-			      .sc = foc_sincos(d->st.theta),
-			      .vbus = 24.0f},
-			.omega = d->st.omega_f,
-			.t_pcb = 25.0f,
-			.use = (d->st.state == FOC_STATE_RUN) ? FOC_RESIST_Q : 0U,
-		};
+
+		in.duty[0] = (float)a->a;
+		in.duty[1] = (float)a->b;
+		in.duty[2] = (float)a->c;
+		sample_ab(x, in.i1);
+		in.theta = d->st.theta;
+
+		unsigned char use = (d->st.state == FOC_STATE_RUN) ? FOC_RESIST_Q : 0U;
 
 		if (d->c.hfi_w >= 1.0f) {
-			in.use |= FOC_RESIST_D;
+			use |= FOC_RESIST_D;
 		}
 
-		enum foc_resist_gate g = foc_resist_period(&x->e, &in);
+		int g = est_resist_period(&x->e, &in, d->st.omega_f, 25.0f, use);
 
 		x->gates[g]++;
-		if (g == FOC_RESIST_UPDATED && x->e.r_meas_var > 0.0f) {
-			double ek = ((double)x->e.r_meas - plant_rw(&d->p)) * K_PER_R;
+		if (g == FOC_RESIST_UPDATED && est_r_meas_var(&x->e) > 0.0) {
+			double ek = (est_r_meas(&x->e) - plant_rw(&d->p)) * K_PER_R;
 
 			x->nm++;
 			x->m_sum += ek;
 			x->m_sq += ek * ek;
-			x->m_z2 += ek * ek / ((double)x->e.r_meas_var * K_PER_R * K_PER_R);
+			x->m_z2 += ek * ek / (est_r_meas_var(&x->e) * K_PER_R * K_PER_R);
 			x->fresh = true;
 		}
 		if (!x->therm || d->k % PER_MS != 1U) {
@@ -188,13 +187,12 @@ static void run(struct run *x, float t, double wm, float t_ramp)
 		}
 
 		/* Once per ms, after the second period: the mean |i|^2 of the two. */
-		const struct foc_bridge_period *b = &in.b;
-		float i2 = 0.5f * (b->i0.alpha * b->i0.alpha + b->i0.beta * b->i0.beta +
-				   b->i1.alpha * b->i1.alpha + b->i1.beta * b->i1.beta);
+		float i2 = 0.5f * (in.i0[0] * in.i0[0] + in.i0[1] * in.i0[1] + in.i1[0] * in.i1[0] +
+				   in.i1[1] * in.i1[1]);
 
-		foc_thermal_predict(&x->t, 1e-3f, i2, d->st.omega_f);
+		est_thermal_predict(&x->t, 1e-3f, i2, d->st.omega_f);
 		if (x->fresh) {
-			(void)foc_thermal_update(&x->t, x->e.r_meas, x->e.r_meas_var);
+			(void)est_thermal_update(&x->t, est_r_meas(&x->e), est_r_meas_var(&x->e));
 			x->fresh = false;
 		}
 	}
@@ -202,21 +200,21 @@ static void run(struct run *x, float t, double wm, float t_ramp)
 
 static double err_k(const struct run *x)
 {
-	return ((double)x->e.r - plant_rw(&x->d.p)) * K_PER_R;
+	return (est_r(&x->e) - plant_rw(&x->d.p)) * K_PER_R;
 }
 
 static double sigma_k(const struct run *x)
 {
-	return sqrt((double)x->e.p_rr) * K_PER_R;
+	return sqrt(est_r_var(&x->e)) * K_PER_R;
 }
 
 static void report(const char *name, const struct run *x)
 {
 	printf("%s: Tw %.1f C, R %.4f (true %.4f) ohm, error %+.2f K, sigma %.2f K, psi %.3f%% "
 	       "(sigma %.2f%%), blocks upd %u few %u low %u unsteady %u\n",
-	       name, x->d.p.tw, (double)x->e.r, plant_rw(&x->d.p), err_k(x), sigma_k(x),
-	       100.0 * ((double)x->e.psi / x->d.p.psi - 1.0),
-	       100.0 * sqrt((double)x->e.p_pp) / x->d.p.psi, x->gates[FOC_RESIST_UPDATED],
+	       name, x->d.p.tw, est_r(&x->e), plant_rw(&x->d.p), err_k(x), sigma_k(x),
+	       100.0 * (est_psi(&x->e) / x->d.p.psi - 1.0),
+	       100.0 * sqrt(est_psi_var(&x->e)) / x->d.p.psi, x->gates[FOC_RESIST_UPDATED],
 	       x->gates[FOC_RESIST_FEW], x->gates[FOC_RESIST_LOW_I], x->gates[FOC_RESIST_UNSTEADY]);
 }
 
@@ -283,7 +281,7 @@ ZTEST(sim_resist, test_flux_unknown)
 	}
 	report("300 rpm, psi -3 %, 0.25 / 0.5 A steps", &x);
 	zassert_true(fabs(err_k(&x)) < 2.0, "error %.2f K", err_k(&x));
-	zassert_true(fabs((double)x.e.psi / x.d.p.psi - 1.0) < 0.005);
+	zassert_true(fabs(est_psi(&x.e) / x.d.p.psi - 1.0) < 0.005);
 	zassert_true(fabs(e_one) > fabs(err_k(&x)));
 
 	start(&x, 30.0f, 0.97f);
@@ -304,15 +302,16 @@ ZTEST(sim_resist, test_gates)
 	x.d.cmd.i_ref.q = 0.5f;
 	run(&x, 1.0f, 0.0, 0.0f);
 
-	float r = x.e.r, p = x.e.p_rr;
-	uint32_t u = x.e.updates;
+	double r = est_r(&x.e), p = est_r_var(&x.e);
+	uint32_t u = est_resist_updates(&x.e);
 
 	x.d.cmd.i_ref.q = 0.0f;
 	run(&x, 0.5f, 0.0, 0.0f);
 	report("no current", &x);
-	zassert_true(x.e.updates <= u + 1U); /* The block that holds the step at most. */
-	zassert_true(fabsf(x.e.r - r) < 2e-3f);
-	zassert_true(x.e.p_rr > p);
+	zassert_true(est_resist_updates(&x.e) <=
+		     u + 1U); /* The block that holds the step at most. */
+	zassert_true(fabs(est_r(&x.e) - r) < 2e-3);
+	zassert_true(est_r_var(&x.e) > p);
 
 	/* A steep speed ramp: unsteady blocks are not taken. */
 	x.d.cmd.i_ref.q = 0.5f;
@@ -333,7 +332,7 @@ ZTEST(sim_resist, test_gates)
 ZTEST(sim_resist, test_self_heat)
 {
 	static struct run x;
-	struct foc_thermal_params tp = {
+	struct est_thermal_si tp = {
 		.r_ref = FIT1036_RW,
 		.t_ref = T_REF,
 		.alpha = FIT1036_ALPHA,
@@ -349,7 +348,7 @@ ZTEST(sim_resist, test_self_heat)
 	x.d.p.c_th = 0.5;
 	x.d.p.r_th = 20.0;
 	x.d.p.tw = x.d.p.t_amb = (double)T_REF;
-	zassert_true(foc_thermal_init(&x.t, &tp));
+	zassert_true(est_thermal_init(&x.t, &tp));
 	x.therm = true;
 	x.d.cmd.i_ref.q = 0.8f;
 
@@ -358,7 +357,7 @@ ZTEST(sim_resist, test_self_heat)
 	for (int s = 0; s < 8; s++) {
 		run(&x, 0.5f, 0.0, 0.0f);
 		if (s >= 1) {
-			e_max = fmax(e_max, fabs((double)x.t.tw - x.d.p.tw));
+			e_max = fmax(e_max, fabs(est_tw(&x.t) - x.d.p.tw));
 		}
 	}
 
@@ -367,15 +366,16 @@ ZTEST(sim_resist, test_self_heat)
 	printf("self-heat 0.8 A 4 s: Tw %.2f C (plant %.2f), error %+.2f K (max %.2f from 0.5 s), "
 	       "sigma %.2f K, R error %+.2f K; block measurements %u: mean %+.2f K, sd %.2f K, "
 	       "rms z %.2f\n",
-	       (double)x.t.tw, x.d.p.tw, (double)x.t.tw - x.d.p.tw, e_max, sqrt((double)x.t.p_ww),
+	       est_tw(&x.t), x.d.p.tw, est_tw(&x.t) - x.d.p.tw, e_max, sqrt(est_tw_var(&x.t)),
 	       err_k(&x), x.nm, mean, sqrt(x.m_sq / n - mean * mean), sqrt(x.m_z2 / n));
 	zassert_true(x.d.p.tw - (double)T_REF > 10.0, "rise %.1f K", x.d.p.tw - (double)T_REF);
 	zassert_true(e_max < 2.0, "max %.2f K", e_max);
 	zassert_true(fabs(mean) < 0.5);
-	zassert_true(fabs((double)x.t.tw - x.d.p.tw) < 3.0 * sqrt((double)x.t.p_ww));
+	zassert_true(fabs(est_tw(&x.t) - x.d.p.tw) < 3.0 * sqrt(est_tw_var(&x.t)));
 	/* Not over-confident; the block variance is conservative (LOG.md, W3.3). */
 	zassert_true(x.m_z2 / n < 1.5);
-	zassert_true(x.t.updates + 1U >= x.nm); /* The last one may wait for the next ms. */
+	zassert_true(est_thermal_updates(&x.t) + 1U >=
+		     x.nm); /* The last one may wait for the next ms. */
 }
 
 ZTEST_SUITE(sim_resist, NULL, NULL, NULL, NULL, NULL);

@@ -247,4 +247,103 @@ ZTEST(foc_fixed_arith, test_sqrt_exact)
 	}
 }
 
+/* Reference a b / c, rounded to nearest, saturating: 128 bits where the host has them. */
+static bool muldiv_ref(int64_t a, int64_t b, int64_t c, int64_t *out)
+{
+#ifdef __SIZEOF_INT128__
+	__int128 p = (__int128)a * b;
+
+	if (c == 0) {
+		*out = (p == 0) ? 0 : ((p < 0) ? INT64_MIN + 1 : INT64_MAX);
+		return true;
+	}
+
+	bool neg = (p < 0) != (c < 0);
+	__int128 up = p < 0 ? -p : p, uc = c < 0 ? -(__int128)c : c;
+	__int128 q = up / uc, r = up % uc;
+
+	if (r >= uc - r) {
+		q++;
+	}
+	*out = (q > (__int128)INT64_MAX) ? (neg ? INT64_MIN + 1 : INT64_MAX)
+					 : (int64_t)(neg ? -q : q);
+	return true;
+#else
+	/* 32-bit host: only products that fit 63 bits, exactly. */
+	int64_t p;
+
+	if (c == 0 || c == INT64_MIN || __builtin_mul_overflow(a, b, &p) || p == INT64_MIN) {
+		return false;
+	}
+
+	bool neg = (p < 0) != (c < 0);
+	uint64_t up = p < 0 ? (uint64_t)-p : (uint64_t)p, uc = c < 0 ? (uint64_t)-c : (uint64_t)c;
+	uint64_t q = up / uc, r = up % uc;
+
+	if (r >= uc - r) {
+		q++;
+	}
+	*out = neg ? -(int64_t)q : (int64_t)q;
+	return true;
+#endif
+}
+
+/* foc_i64_muldiv() against the reference: random magnitudes, signs, edges. */
+ZTEST(foc_fixed_arith, test_muldiv)
+{
+	static const int64_t edge[] = {0,
+				       1,
+				       -1,
+				       2,
+				       INT64_MAX,
+				       -INT64_MAX,
+				       INT64_MIN,
+				       (int64_t)1 << 56,
+				       -((int64_t)1 << 28),
+				       1000000000000LL};
+	uint64_t s = 88172645463325252ULL;
+	unsigned int n = 0U;
+
+	for (int k = 0; k < 200000; k++) {
+		int64_t v[3];
+
+		for (int j = 0; j < 3; j++) {
+			s ^= s << 13;
+			s ^= s >> 7;
+			s ^= s << 17;
+			if ((s & 15U) == 0U) {
+				v[j] = edge[(s >> 8) % ARRAY_SIZE(edge)];
+			} else {
+				/* Any width from 1 to 63 bits, either sign. */
+				unsigned int w = 1U + (unsigned int)((s >> 4) % 63U);
+				int64_t m = (int64_t)((s >> 1) & (((uint64_t)1 << w) - 1U));
+
+				v[j] = ((s >> 11) & 1U) ? -m : m;
+			}
+		}
+
+		int64_t want;
+
+		if (!muldiv_ref(v[0], v[1], v[2], &want)) {
+			continue;
+		}
+
+		int64_t got = foc_i64_muldiv(v[0], v[1], v[2]);
+
+		zassert_equal(got, want, "%lld * %lld / %lld: %lld, want %lld", (long long)v[0],
+			      (long long)v[1], (long long)v[2], (long long)got, (long long)want);
+		n++;
+	}
+	zassert_true(n > 20000U, "%u cases", n);
+
+	/* Exact cases any host can check: the 2^56 scale of the estimator variances. */
+	zassert_equal(foc_i64_muldiv((int64_t)1 << 56, (int64_t)1 << 56, (int64_t)1 << 56),
+		      (int64_t)1 << 56);
+	zassert_equal(foc_i64_muldiv(INT64_MAX, INT64_MAX, INT64_MAX), INT64_MAX);
+	zassert_equal(foc_i64_muldiv(INT64_MIN, 1, 1), -INT64_MAX);
+	zassert_equal(foc_i64_muldiv(3, 1, 2), 2);
+	zassert_equal(foc_i64_muldiv(-3, 1, 2), -2);
+	zassert_equal(foc_i64_muldiv(1, 1, 0), INT64_MAX);
+}
+
 ZTEST_SUITE(foc_fixed_arith, NULL, NULL, NULL, NULL, NULL);

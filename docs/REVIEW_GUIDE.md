@@ -258,7 +258,15 @@ Thermal model (v5, W3.3): `struct foc_thermal` in foc.h, [thermal.c](../lib/foc/
 is exact for P held over the step (F = [a, 1 − a; 0, 1], a = e^(−dt/τ)); the loss uses R at T̂_w; the start
 covariance is fully correlated (soaked); the update order in `foc_thermal_update()` uses the old p_wa / p_ww; a NaN
 current heats like the largest (safe side for a limit). Feed `r_meas`, never `foc_resist.r` (correlated, lags).
-Tests: [test_thermal.c](../tests/lib/foc/src/test_thermal.c) (synthetic), `test_self_heat` in test_resist.c.
+Tests: [test_thermal.c](../tests/sim/src/test_thermal.c) (synthetic), `test_self_heat` in test_resist.c.
+
+Fixed-core estimators (v5, W3.5): [bridge.c](../lib/foc_fixed/bridge.c), [resist.c](../lib/foc_fixed/resist.c),
+[thermal.c](../lib/foc_fixed/thermal.c), the float files' structure. Check: times inside the bridge model are
+fractions of the period and the flux enters as ts / L (init rejects ts / L > 4); every variance product goes
+through `foc_i64_muldiv()` (Q56 × Q28 needs 128 bits); int64 sums that can meet a saturated term use
+`foc_i64_add_sat()`; the block spread is kept relative to the block's first value and its squares clamped to
+±0.5 pu and shifted by 10, so 1e5 periods stay inside int64; products use an exact `m28()`, not `foc_q_mul()`
+(24-bit under `FOC_Q_FAST`). Tests run through the SI adapter [est.h](../tests/sim/src/est.h) on both cores.
 
 Bridge model (v5, W3.1): `struct foc_bridge` in foc.h, [bridge.c](../lib/foc/bridge.c). Check: the edge rules
 match `step_switched()` in [plant.c](../lib/plant/plant.c) (rise at (1 − d)/2, delays ½(1 ± g)·t_d, the eaten pulse);
