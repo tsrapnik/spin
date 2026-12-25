@@ -887,4 +887,180 @@ ZTEST(foc_fixed_extreme, test_thermal)
 	}
 }
 
+static struct foc_temp_params xtp_params(void)
+{
+	return (struct foc_temp_params){
+		.bridge = xb_params(),
+		.resist = xr_params(),
+		.thermal = xt_params(),
+		.t_pcb_mc = 25000,
+		.t_limit_mc = 120000,
+		.t_band_mk = 10000,
+	};
+}
+
+static struct foc_rec xtp_rec(void)
+{
+	struct foc_resist_period in = xr_in();
+	struct foc_rec r = {.vbus = in.b.vbus};
+
+	for (unsigned int k = 0U; k <= FOC_REC_N; k++) {
+		r.i[k] = in.b.i0;
+	}
+	for (unsigned int k = 0U; k < FOC_REC_N; k++) {
+		r.duty[k] = in.b.duty;
+		r.theta[k] = 0x12345678U;
+		r.use[k] = in.use;
+	}
+	return r;
+}
+
+static void xtp_ok(const struct foc_temp *t, const struct foc_temp_params *p)
+{
+	xr_ok(&t->resist, &p->resist);
+	xt_ok(&t->thermal);
+	zassert_true(t->derate >= 0 && t->derate <= FOC_Q_ONE, "derate %d", t->derate);
+}
+
+ZTEST(foc_fixed_extreme, test_temp)
+{
+	struct foc_temp t;
+	struct foc_rec r = xtp_rec();
+
+	/* Own parameters alone. */
+	for (size_t i = 0; i < N_INT; i++) {
+		for (unsigned int f = 0U; f < 3U; f++) {
+			struct foc_temp_params p = xtp_params();
+			int32_t *fields[3] = {&p.t_pcb_mc, &p.t_limit_mc, &p.t_band_mk};
+
+			*fields[f] = ints[i];
+
+			bool ok = foc_temp_init(&t, &p);
+
+			foc_temp_step(&t, &r, 0, FOC_Q_ONE / 100, 1000U);
+			if (ok) {
+				xtp_ok(&t, &p);
+			} else {
+				zassert_equal(t.derate, FOC_Q_ONE);
+				zassert_equal(t.recs, 0U);
+			}
+		}
+	}
+
+	/* Each input alone and all at once, repeated, with and without a record. */
+	static const uint32_t us[] = {0U, 1U, 1000U, 4000000000U, UINT32_MAX};
+	struct foc_temp_params p = xtp_params();
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f <= 12U; f++) {
+			zassert_true(foc_temp_init(&t, &p));
+			for (int k = 0; k < 16; k++) {
+				struct foc_rec x = xtp_rec();
+				bool all = f == 12U;
+				foc_q w = (f == 0U || all) ? bad[i] : 0;
+				foc_q i2 = (f == 1U || all) ? bad[i] : FOC_Q_ONE / 100;
+				uint32_t dt = (f == 2U || all) ? us[i % ARRAY_SIZE(us)] : 1000U;
+
+				if (f == 3U || all) {
+					x.i[0].alpha = bad[i];
+				}
+				if (f == 4U || all) {
+					x.i[1].beta = bad[i];
+				}
+				if (f == 5U || all) {
+					x.i[2].alpha = bad[(i + 3U) % N_BAD];
+				}
+				if (f == 6U || all) {
+					x.duty[0] = (struct foc_duty_q16){duties[i % N_DUTY], 0U,
+									  65535U};
+				}
+				if (f == 7U || all) {
+					x.theta[1] = angs[i % N_ANG];
+				}
+				if (f == 8U || all) {
+					x.vbus = bad[i];
+				}
+				if (f == 9U || all) {
+					x.use[0] = 0xffU;
+				}
+				if (f == 10U || all) {
+					x.i[1].alpha = bad[(i + 5U) % N_BAD];
+				}
+				if (f == 11U || all) {
+					x.duty[1] = (struct foc_duty_q16){65535U,
+									  duties[i % N_DUTY], 0U};
+				}
+				foc_temp_step(&t, (k % 2 == 0) ? &x : NULL, w, i2, dt);
+				xtp_ok(&t, &p);
+			}
+		}
+	}
+
+	/* Good records take blocks; over the limit the factor falls. */
+	zassert_true(foc_temp_init(&t, &p));
+	for (int k = 0; k < 20; k++) {
+		foc_temp_step(&t, &r, 0, 0, 1000U);
+	}
+	zassert_equal(t.recs, 20U);
+	zassert_true(t.resist.updates >= 9U, "%u", t.resist.updates);
+	p.t_limit_mc = 30000;
+	zassert_true(foc_temp_init(&t, &p));
+	foc_temp_step(&t, NULL, 0, 0, 1000U);
+	zassert_true(t.derate > 0 && t.derate < FOC_Q_ONE, "derate %d", t.derate);
+	foc_temp_step(&t, NULL, 0, INT32_MAX, UINT32_MAX);
+	zassert_equal(t.derate, 0);
+}
+
+/* Ambient at the int32 extremes: rejected and nothing changed, or in range. */
+ZTEST(foc_fixed_extreme, test_temp_reset)
+{
+	struct foc_temp_params p = xtp_params();
+	struct foc_rec r = xtp_rec();
+	struct foc_temp t, t0;
+
+	zassert_true(foc_temp_init(&t, &p));
+	for (int k = 0; k < 50; k++) {
+		foc_temp_step(&t, &r, 0, FOC_Q_ONE / 100, 1000U);
+	}
+	for (size_t i = 0; i < N_INT; i++) {
+		t0 = t;
+
+		bool ok = foc_temp_reset(&t, ints[i]);
+		bool in = (int64_t)ints[i] * 1000 >= FOC_THERMAL_T_MIN_UC &&
+			  (int64_t)ints[i] * 1000 <= FOC_THERMAL_T_MAX_UC;
+
+		zassert_equal(ok, in, "%d", ints[i]);
+		if (ok) {
+			xr_ok(&t.resist, &t.resist.p);
+			xt_ok(&t.thermal);
+			zassert_equal(t.thermal.tw_uc, (int64_t)ints[i] * 1000);
+		} else {
+			zassert_mem_equal(&t, &t0, sizeof(t), "%d", ints[i]);
+		}
+		foc_temp_step(&t, &r, 0, FOC_Q_ONE / 100, 1000U);
+		xtp_ok(&t, &(struct foc_temp_params){.resist = t.resist.p});
+	}
+
+	/* 10 K above t_ref: r0 = r_ref (1 + 10 alpha), sigma in proportion. */
+	zassert_true(foc_temp_init(&t, &p));
+	zassert_true(foc_temp_reset(&t, p.thermal.t_ref_mc + 10000));
+
+	double f = 1.0 + 10.0 * p.thermal.alpha_ppm * 1e-6;
+
+	zassert_within((double)t.resist.r, p.thermal.r_ref * f, 4.0);
+	zassert_within((double)t.resist.p.r_sigma0,
+		       p.resist.r_sigma0 * (p.thermal.r_ref * f / p.resist.r0), 4.0);
+	zassert_equal(t.resist.psi, p.resist.psi0);
+	zassert_equal(t.resist.updates, 0U);
+
+	/* The factor is limited to 2; an estimator that did not initialise stays off. */
+	p.thermal.alpha_ppm = 20000;
+	zassert_true(foc_temp_init(&t, &p));
+	zassert_true(foc_temp_reset(&t, 250000));
+	zassert_within((double)t.resist.r, 2.0 * p.thermal.r_ref, 2.0);
+	p.t_pcb_mc = INT32_MIN;
+	zassert_false(foc_temp_init(&t, &p));
+	zassert_false(foc_temp_reset(&t, 25000));
+}
+
 ZTEST_SUITE(foc_fixed_extreme, NULL, NULL, NULL, NULL, NULL);

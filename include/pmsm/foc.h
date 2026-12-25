@@ -1475,6 +1475,89 @@ void foc_thermal_predict(struct foc_thermal *t, float dt, float i2, float omega)
  */
 bool foc_thermal_update(struct foc_thermal *t, float r, float r_var);
 
+struct foc_rec;
+
+/**
+ * \brief Winding temperature while the drive runs (v5, W4.2): the bridge
+ *        model, the resistance estimator and the thermal model together,
+ *        fed by the controller's records (struct foc_rec). Thread.
+ *
+ * Every step: the thermal model advances by the step (the loss from the
+ * record's samples, or from the caller's |i|^2 without a record), the
+ * record's periods go to the resistance estimator, and a block it takes
+ * (foc_resist.r_meas) corrects the thermal model. The board temperature for
+ * the bridge drop is a constant until a board sensor is wired (W1.2).
+ *
+ * Over-temperature derating: with t_band > 0 the factor foc_temp.derate
+ * falls linearly from 1 at t_limit - t_band to 0 at t_limit of the winding
+ * estimate; the caller scales its current limit with it. t_band = 0: always 1.
+ */
+struct foc_temp_params {
+	struct foc_bridge_params bridge;
+	struct foc_resist_params resist;
+	struct foc_thermal_params thermal;
+	float t_pcb;   /**< Board temperature, deg C. */
+	float t_limit; /**< Winding limit of the derating, deg C. */
+	float t_band;  /**< Width of the derating ramp below it, K; 0: no derating. */
+};
+
+/** \brief State; read resist (r, psi, their variances), thermal (tw, tamb), derate. */
+struct foc_temp {
+	struct foc_resist resist;
+	struct foc_thermal thermal;
+	float t_pcb;
+	float t_limit;
+	float inv_band; /**< 1 / t_band, 1/K; 0: no derating. */
+	float derate;   /**< Current-limit factor, 0..1. */
+	uint32_t recs;  /**< Records taken. */
+	bool ok;        /**< Every part accepted its parameters. */
+};
+
+/**
+ * \brief Set the parts from their parameters (foc_bridge_init(),
+ *        foc_resist_init(), foc_thermal_init()).
+ *
+ * \return true if all of them and t_pcb, t_limit (temperature ranges) and
+ *         t_band (0 .. 100 K) are accepted; otherwise the parts hold
+ *         their fail-safe states, foc_temp_step() does nothing and derate
+ *         stays 1.
+ */
+bool foc_temp_init(struct foc_temp *t, const struct foc_temp_params *p);
+
+/**
+ * \brief One thread step of \p dt seconds.
+ *
+ * \param r A record answered since the last step, or NULL.
+ * \param omega Smoothed electrical speed (foc_status.omega_f), rad/s.
+ * \param i2 Mean |i|^2 over the step for the loss when \p r is NULL, A^2
+ *           (amplitude invariant, e.g. |foc_status.i|^2; 0 while off).
+ *
+ * Non-finite inputs follow the parts' policies (a NaN dt does nothing).
+ */
+void foc_temp_step(struct foc_temp *t, const struct foc_rec *r, float omega, float i2, float dt);
+
+/** \brief Range of the factor foc_temp_reset() applies to the prior resistance. */
+#define FOC_TEMP_R_FACTOR_MIN 0.5f
+/** \brief See #FOC_TEMP_R_FACTOR_MIN. */
+#define FOC_TEMP_R_FACTOR_MAX 2.0f
+
+/**
+ * \brief Start over with the motor soaked at \p ambient deg C (after a long
+ *        stop at a known temperature).
+ *
+ * The thermal model restarts at \p ambient (winding and ambient); the
+ * resistance estimator restarts at its prior, with r0, r_sigma0 and r_rate
+ * scaled by r_ref (1 + alpha (ambient - t_ref)) / r0 of the thermal
+ * parameters, that factor limited to #FOC_TEMP_R_FACTOR_MIN ..
+ * #FOC_TEMP_R_FACTOR_MAX. psi restarts at psi0.
+ *
+ * \return false and nothing changed if \p t did not initialise or
+ *         \p ambient is not within #FOC_THERMAL_T_MIN .. #FOC_THERMAL_T_MAX
+ *         (NaN included), or if the scaled prior is out of the estimator's
+ *         range (foc_resist_init()).
+ */
+bool foc_temp_reset(struct foc_temp *t, float ambient);
+
 /**
  * \brief Drive state, shared by the per-cycle controller and the sequencer.
  *
@@ -1686,6 +1769,54 @@ struct foc_cycle_cfg {
 /** \brief Largest foc_cycle_cfg.omega_avg_angle, rad (the angle difference must stay below pi). */
 #define FOC_OMEGA_AVG_ANGLE_MAX 3.0f
 
+/** \brief Consecutive PWM periods in one struct foc_rec. */
+#define FOC_REC_N 2U
+
+/**
+ * \brief Consecutive PWM periods recorded by the controller for the thread's
+ *        resistance estimator (v5, W4.2), on request.
+ *
+ * The thread calls foc_rec_request(); the controller fills the record from
+ * its next active samples and publishes it (foc_rec_ready()); until the next
+ * request it does not touch it again, so the thread reads it without a lock.
+ * foc_cycle_step() takes #FOC_REC_N + 1 consecutive samples (a few stores in
+ * each of them; a break in the active states restarts the record); the split
+ * cycle takes the last #FOC_REC_N periods of the window its step works on,
+ * in that step (nothing in the fast path).
+ *
+ * Period k runs from sample i[k] to i[k + 1] on duty[k]. theta[k] is the
+ * controller's angle at sample i[k] (the split cycle's step has one angle
+ * per window, at its end: theta[k] goes back from it at the PLL speed).
+ * use[k] tells which equations of the voltage balance hold
+ * (#FOC_RESIST_Q in RUN, #FOC_RESIST_D too while the HF error alone steers
+ * the PLL; 0 with the outputs off in that period).
+ */
+struct foc_rec {
+	struct foc_ab i[FOC_REC_N + 1U]; /**< Samples, alpha/beta, A. */
+	struct foc_abc duty[FOC_REC_N];  /**< Duty applied during period k, 0..1. */
+	float theta[FOC_REC_N];          /**< Angle at sample i[k], rad electrical. */
+	unsigned char use[FOC_REC_N];    /**< #FOC_RESIST_Q, #FOC_RESIST_D, or 0. */
+	float vbus;                      /**< Bus voltage at the last sample, V. */
+	uint32_t req;                    /**< Requests (thread; store-release). */
+	uint32_t done;                   /**< Requests answered (controller; store-release). */
+	unsigned int k;                  /**< Samples taken of the record being filled. */
+};
+
+/** \brief Ask for a new record (thread). The previous one must not be read after this. */
+FOC_INLINE void foc_rec_request(struct foc_rec *r)
+{
+	uint32_t n = __atomic_load_n(&r->req, __ATOMIC_RELAXED);
+
+	__atomic_store_n(&r->req, n + 1U, __ATOMIC_RELEASE);
+}
+
+/** \brief The last request is answered: the record may be read (thread). */
+FOC_INLINE bool foc_rec_ready(const struct foc_rec *r)
+{
+	return __atomic_load_n(&r->done, __ATOMIC_ACQUIRE) ==
+	       __atomic_load_n(&r->req, __ATOMIC_RELAXED);
+}
+
 /**
  * \name Split cycle (foc_cycle_cfg.div > 1)
  *
@@ -1871,6 +2002,8 @@ struct foc_cycle {
 	/** Split cycle: the last pairs published, indexed by seq % #FOC_PAIR_HIST. */
 	struct foc_pair_meta pm[FOC_PAIR_HIST];
 	struct foc_abc w_prev; /**< Window callback: the previous window's last sample. */
+	/** Periods for the thread's resistance estimator, see struct foc_rec. */
+	struct foc_rec rec;
 };
 
 /**
@@ -2212,6 +2345,7 @@ enum foc_seq_mode {
 struct foc_seq {
 	struct foc_pi speed;
 	float ts, pp, i_max, i_start, t_align, accel_start, w_handover, accel, w_max;
+	float i_max_cfg; /**< foc_seq_cfg.i_max; i_max is it times the derating. */
 	unsigned char hfi;
 	float t_lock, i_pol, t_pol_ramp, t_pol_meas;
 	float par_ref;             /**< Polarity test: response without bias, A/V. */
@@ -2450,6 +2584,14 @@ void foc_seq_set_gains(struct foc_seq *s, float bw_speed_hz, float bw_pos_hz);
  * \return true if accepted.
  */
 bool foc_seq_set_current(struct foc_seq *s, float iq);
+
+/**
+ * \brief Scale the q-current limit (foc_seq_cfg.i_max) by \p k, 0..1, from
+ *        the next step on: the over-temperature derating (foc_temp.derate).
+ *        Out of range clamps, NaN counts as 0. The start currents (i_start,
+ *        i_pol) are not scaled.
+ */
+void foc_seq_derate(struct foc_seq *s, float k);
 
 /** \brief Whether foc_seq_set_position() is available. */
 FOC_INLINE bool foc_seq_has_position(const struct foc_seq *s)

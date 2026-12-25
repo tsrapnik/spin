@@ -1,4 +1,4 @@
-# Winding resistance and temperature — plan (v5)
+                    # Winding resistance and temperature — plan (v5)
 
 Status legend: `[ ]` todo · `[~]` in progress · `[x]` done · `[!]` blocked/needs decision.
 
@@ -58,6 +58,7 @@ The v1–v4, v6 and v7 decisions in [DESIGN.md](DESIGN.md) stay binding.
 | Where the compensation acts (user, 2026-12-24) | **Estimate only**: the bridge model corrects the voltage the R estimator sees, in the 1 ms thread; the duties, the observer and the ISR stay as they are (meets "ISR unchanged" and "Cost to the drive"). So the observer's 5th/7th error stays (FEATURES.md). Duty feedforward and an observer-input correction in the ISR were the alternatives |
 | Cores (user, 2026-12-24) | **Float first**, then a port to the fixed core before W4.2 (W3.5), shared test bodies through the adapter header |
 | Fixed-core number format (user, 2026-12-24) | **int64 in the thread** for the bridge model, R estimator and thermal model: states and sums in int64 with a fixed binary point per quantity (Q32.32-like), variances in int64 with their own shifts, temperatures in milli-K. They run only in the thread (2 PWM periods per ms), so the v6 "no Q32.32" rule (a per-cycle cost argument) stays for the per-cycle path only. Alternatives: Q3.28 states with hand-scaled int32 variances (cheaper, resolution risk when a variance collapses); deferring the port |
+| W4.2 wiring (user, 2026-12-25) | **ISR**: a pair of consecutive periods (duties, three samples, angles, use, vbus) once per thread step, the rest in the thread (alternative: every period into a ring). As built: a request/answer record in the controller (`struct foc_rec`), no double buffer needed; the split cycle fills it from its window in the slow step. **T_pcb**: a DT constant (`board-temperature-millicelsius`) until W1.2 wires the NTC. **Derating**: optional DT limit, the current limit ramps linearly to 0 over a band below it; the factor in `motor_status.derate`. **Both cores** at once |
 | Bridge share (user, 2026-12-11) | ≈ 24 % of R is bridge, with its own tempco (R_DS(on) +0.4…0.7 %/K, shunt ≈ 0). R_br(T_pcb) from the IHM16M1 PCB NTC (PC4, ADC1_IN2, needs the `in2` pin remap; shared with user-USB VBUS detection: check), characteristic from W1.2 |
 | Calibration | One point per unit: R_0 at T_0 = ambient after a long rest (power-up with T_pcb ≈ ambient), α_Cu = 0.393 %/K fixed and checked once in the chamber (W1C.1). Factory 4-wire value in DT as the alternative |
 | Temperature output | Thermal model C·dT/dt = P − (T − T_amb)/R_th (P from R̂·\|i\|², plus speed-dependent iron/friction loss), updated by R̂ through a scalar Kalman filter; T_amb as a slow random walk. One node first; a second (stator iron / housing) only if W1.3 needs it. Motor thread |
@@ -167,8 +168,11 @@ estimator gains an injection, a joint VSI/R identification, or a speed-dependent
 - [-] W4.1 Dropped (user, 2026-12-15): R̂ is used for the temperature only, not for the angle (W2.2: no gain with
   i_d = 0). Original task: if W2.2 says so, feed R̂ to observer and current PI (rate-limited, clamped); loop stability
   in the sim
-- [ ] W4.2 `motor_status` R̂ / ψ̂ / T̂_w, DT (α, bridge model, thermal constants, limit), shell `motor temp`,
-  optional derating; motor_demo shows the temperature
+- [~] W4.2 `motor_status` R̂ / ψ̂ / T̂_w, DT (α, bridge model, thermal constants, limit), shell `motor temp`,
+  optional derating; motor_demo shows the temperature. Done in the sim (2026-12-25, LOG.md "W4.2 integration";
+  `struct foc_rec`, `lib/foc*/temp.c`, `foc_seq_derate()`, `CONFIG_PMSM_MOTOR_TEMP`, `tests/sim/src/test_temp.c`,
+  `tests/motor/src/test_temp.c`): both cores, per-cycle and split. Open: cycles per call and `ps timing` on the
+  target, the dead-time model residual at 72 kHz PWM (+2 K at 300 rpm in the sim)
 - [ ] W4.3 Acceptance (table above; chamber = W1C), `ps timing`, results in LOG.md
 
 ### W5 Docs

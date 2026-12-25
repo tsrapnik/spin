@@ -236,6 +236,11 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_motor,
 		      motor_cmd_align, 1, 3),
 	SHELL_CMD_ARG(status, &dsub_motor_name,
 		      "Show state, speed, currents: status [device]", motor_cmd_status, 1, 1),
+	IF_ENABLED(CONFIG_PMSM_MOTOR_TEMP, (
+	SHELL_CMD_ARG(temp, NULL,
+		      "Winding temperature: temp [device], or restart soaked at a room "
+		      "temperature: temp reset <deg C> [device]",
+		      motor_cmd_temp, 1, 3),))
 	IF_ENABLED(CONFIG_PMSM_MOTOR_TRACE, (
 	SHELL_CMD_ARG(trace, NULL,
 		      "Record every n-th cycle, or print it: trace <n>|dump [device]",

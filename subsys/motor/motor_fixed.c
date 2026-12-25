@@ -67,6 +67,9 @@ struct motor_num_cfg {
 	uint32_t inertia_nkgm2;
 	uint32_t psi_uwb;
 	foc_q ex_bw; /* Excitation current-loop bandwidth. */
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	struct motor_temp_dt temp;
+#endif
 };
 
 struct motor_num {
@@ -95,6 +98,9 @@ struct motor_num {
 	/* Thread side, guarded by the device lock. */
 	struct foc_speed speed;
 	struct foc_seq seq;
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	struct foc_temp temp;
+#endif
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 	/* Rotor-still check: the outputs were ever on, last went off at off_ms at off_speed. */
 	bool was_on, ran;
@@ -427,6 +433,24 @@ static bool rotor_still(const struct motor_num *m)
 }
 #endif
 
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+/* Winding temperature, as motor_float.c. With the lock held. */
+static void temp_step(struct motor_num *m, const struct foc_status *s, uint32_t n)
+{
+	struct foc_rec *r = &m->cycle.rec;
+	bool ready = foc_rec_ready(r);
+	int64_t i2 = motor_state_on(s->state)
+			     ? ((int64_t)s->i.d * s->i.d + (int64_t)s->i.q * s->i.q) >> FOC_Q_FRAC
+			     : 0;
+
+	foc_temp_step(&m->temp, ready ? r : NULL, s->omega_f, foc_q_sat(i2), n * SEQ_US);
+	if (ready) {
+		foc_rec_request(r);
+	}
+	foc_seq_derate(&m->seq, m->temp.derate);
+}
+#endif
+
 const struct foc_cmd *motor_num_step(struct motor_num *m, const struct foc_status *st, uint32_t n,
 				     unsigned int *faults)
 {
@@ -437,6 +461,9 @@ const struct foc_cmd *motor_num_step(struct motor_num *m, const struct foc_statu
 	struct foc_status s = *st;
 
 	s.omega_f = foc_speed_step(&m->speed, &m->cycle);
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	temp_step(m, &s, n);
+#endif
 	for (uint32_t k = 0; k < n; k++) {
 		cmd = foc_seq_step(&m->seq, &s);
 	}
@@ -674,8 +701,45 @@ int motor_get_status(const struct device *dev, struct motor_status *st)
 		.excite_axis = ang_m(m->ex_theta),
 #endif
 	};
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	const struct foc_temp *t = &m->temp;
+
+	st->temp = t->ok;
+	/* Per unit to milli-ohm: r R_base (uohm) / 1000 / 2^28. */
+	st->winding_resistance =
+		(motor_value)(((int64_t)t->resist.r * (int64_t)PMSM_BASE_RESISTANCE_UOHM / 1000) >>
+			      FOC_Q_FRAC);
+	st->winding_temp = (motor_value)(t->thermal.tw_uc / 1000);
+	st->winding_temp_sigma = (motor_value)(foc_i64_sqrt(t->thermal.p_ww) / 1000U);
+	st->ambient_temp = (motor_value)(t->thermal.tamb_uc / 1000);
+	st->flux_ratio = (t->resist.p.psi0 > 0)
+				 ? (motor_value)((int64_t)t->resist.psi * 1000 / t->resist.p.psi0)
+				 : 0;
+	st->derate = foc_q_gmul(g_milli, t->derate);
+	st->temp_updates = t->resist.updates;
+#endif
 	motor_unlock(dev);
 	return 0;
+}
+
+int motor_temp_reset(const struct device *dev, motor_value ambient)
+{
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	struct motor_num *m = motor_num_of(dev);
+
+	if (!(ambient >= (motor_value)(FOC_THERMAL_T_MIN_UC / 1000) &&
+	      ambient <= (motor_value)(FOC_THERMAL_T_MAX_UC / 1000))) {
+		return -EINVAL;
+	}
+	motor_lock(dev);
+	(void)foc_temp_reset(&m->temp, ambient);
+	motor_unlock(dev);
+	return 0;
+#else
+	ARG_UNUSED(dev);
+	ARG_UNUSED(ambient);
+	return -ENOTSUP;
+#endif
 }
 
 int motor_excite_start_at(const struct device *dev, motor_excite_fn fn, void *user,
@@ -804,6 +868,77 @@ static __noinline void init_seq(struct motor_num *m)
 #endif
 }
 
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+/* The estimator's settings, as motor_float.c, per unit (64-bit, init only). */
+static __noinline void init_temp(struct motor_num *m, const struct power_stage_info *info)
+{
+	const struct motor_temp_dt *d = &m->cfg->temp;
+	uint32_t ts_ns = (info->ts_ns > 0U) ? info->ts_ns : 1U;
+	foc_q ts = foc_q_gmul(gain4(ts_ns, (uint64_t)BASE_W, 1000000000000ULL, 1U), FOC_Q_ONE);
+	int64_t base_r = (int64_t)PMSM_BASE_RESISTANCE_UOHM;
+	int64_t base_l = (int64_t)PMSM_BASE_INDUCTANCE_NH;
+	foc_q r0 = q_of(d->r0_uohm, base_r);
+	foc_q psi = q_of((int64_t)d->psi_uwb * 1000, (int64_t)PMSM_BASE_FLUX_NWB);
+	foc_q ld = q_of(d->ld_nh, base_l);
+	foc_q lq = q_of(d->lq_nh, base_l);
+	foc_q i_min = q_of((int64_t)d->i_min_ma * 1000, BASE_I);
+	foc_q r_hs = q_of(d->r_hs_uohm, base_r);
+	foc_q r_ls = q_of(d->r_ls_uohm, base_r);
+	foc_q r_sh = q_of(d->r_shunt_uohm, base_r);
+	foc_q t_dead = q_of(d->t_dead_ns, (int64_t)PMSM_BASE_TIME_NS);
+	/* R_th per unit of power (V_base I_base = mV uA 1e-9 W), mK. */
+	uint64_t r_th = (uint64_t)d->r_th_mk_w * (uint64_t)BASE_V * (uint64_t)BASE_I / 1000000000U;
+	struct foc_temp_params p = {
+		.bridge = {.t_dead = {t_dead, t_dead, t_dead},
+			   .i_dead = q_of(d->i_dead_ua, BASE_I),
+			   .r_hs = {r_hs, r_hs, r_hs},
+			   .r_ls = {r_ls, r_ls, r_ls},
+			   .r_shunt = {r_sh, r_sh, r_sh},
+			   .alpha_ppm = d->br_alpha_ppm,
+			   .t_ref_mc = d->br_t_ref_mc,
+			   .ld = ld,
+			   .lq = lq,
+			   .rs = q_of(d->rs_uohm, base_r),
+			   .ts = ts},
+		.resist = {.r0 = r0,
+			   .psi0 = psi,
+			   .r_sigma0 = r0 / 10,
+			   .psi_sigma0 = psi / 20,
+			   .r_rate = r0 / 1000,
+			   .psi_rate = psi / 10000,
+			   .v_floor = q_of(2, BASE_V),
+			   .i_min = i_min,
+			   .di_max = i_min,
+			   .dw_max = q_of(30000, BASE_W),
+			   .t_block_us = MOTOR_TEMP_BLOCK_MS * 1000U,
+			   .n_block = FOC_REC_N *
+				      (MOTOR_TEMP_BLOCK_MS * 1000U / CONFIG_PMSM_MOTOR_PERIOD_US),
+			   .ld = ld,
+			   .lq = lq,
+			   .ts = ts},
+		.thermal = {.r_ref = r0,
+			    .t_ref_mc = d->t0_mc,
+			    .alpha_ppm = d->alpha_ppm,
+			    /* C R_th: mJ/K mK/W = 1e-6 s, so 1e-3 ms. */
+			    .tau_ms = (uint32_t)MIN((uint64_t)d->c_mj_k * d->r_th_mk_w / 1000U,
+						    (uint64_t)UINT32_MAX),
+			    .r_th_mk = (int32_t)MIN(r_th, (uint64_t)INT32_MAX),
+			    .t0_mc = d->t_pcb_mc,
+			    .t_sigma0_mk = 5000,
+			    .w_rate_mk = 100,
+			    .amb_rate_mk = 50},
+		.t_pcb_mc = d->t_pcb_mc,
+		.t_limit_mc = d->t_limit_mc,
+		.t_band_mk = (d->t_limit_mc != 0) ? (int32_t)d->t_band_mk : 0,
+	};
+
+	if (!foc_temp_init(&m->temp, &p)) {
+		LOG_ERR("temperature estimate: settings rejected");
+	}
+	foc_rec_request(&m->cycle.rec);
+}
+#endif
+
 void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 {
 	struct motor_num *m = motor_num_of(dev);
@@ -818,6 +953,9 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 
 	init_cycle(m, power_stage_get_info(motor_ps(dev)));
 	init_seq(m);
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	init_temp(m, power_stage_get_info(motor_ps(dev)));
+#endif
 	*cmd0 = m->seq.cmd;
 }
 
@@ -941,6 +1079,7 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 	BUILD_ASSERT(DT_INST_PROP(n, handover_speed_rpm) < DT_INST_PROP(n, max_speed_rpm),         \
 		     "handover-speed must be below max-speed");                                    \
 	HFI_ASSERTS(n);                                                                            \
+	MOTOR_TEMP_ASSERTS(n);                                                                     \
 	BW_FITS(n, current_bandwidth_hz);                                                          \
 	BW_FITS(n, observer_bandwidth_hz);                                                         \
 	BW_FITS(n, pll_bandwidth_hz);                                                              \
@@ -960,65 +1099,65 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 				     3 * FOC_SEQ_MECH_MAX,                                         \
 		     "detent-feedforward-mech: up to 8 <order a b> triplets");                     \
                                                                                                    \
-	const struct motor_num_cfg MOTOR_NUM_CFG(n) = {                                            \
-		.cycle =                                                                           \
-			{                                                                          \
-				.rs = PMSM_PU_RESISTANCE(DT_INST_PROP(n, resistance_micro_ohms)),  \
-				.ls = PMSM_PU_INDUCTANCE(                                          \
-					DT_INST_PROP(n, inductance_nano_henries)),                 \
-				.bw_current = HZ_PU(n, current_bandwidth_hz),                      \
-				.bw_obs = HZ_PU(n, observer_bandwidth_hz),                         \
-				.bw_pll = HZ_PU(n, pll_bandwidth_hz),                              \
-				.bw_omega = HZ_PU(n, speed_filter_hz),                             \
-				.omega_avg_angle = DEG_ANG(n, speed_average_degrees),              \
-				.w_max = 2 * SPEED_PU(n, max_speed_rpm),                           \
-				.e_min = MV_PU(n, emf_min_millivolts),                             \
-				.i_trip = MA_PU(n, trip_current_milliamps),                        \
-				.vbus_min = MV_PU(n, vbus_min_millivolts),                         \
-				.vbus_max = MV_PU(n, vbus_max_millivolts),                         \
-				.hfi_vh = IS_HFI(n) ? MV_PU(n, hfi_voltage_millivolts) : 0,        \
-				.hfi_ks = IS_HFI(n) ? Q28S(LQ_NH(n) - LD_NH(n),                    \
-							   MAX(LQ_NH(n) + LD_NH(n), 1))            \
-						    : 0,                                           \
-				.hfi_w_lo = SPEED_PU(n, hfi_blend_low_rpm),                        \
-				.hfi_w_hi = SPEED_PU(n, hfi_blend_high_rpm),                       \
-				.hfi_w_off = SPEED_PU(n, hfi_off_rpm),                             \
-				.hfi_psi =                                                         \
-					PMSM_PU_FLUX(DT_INST_PROP(n, flux_linkage_micro_webers)),  \
-				.hfi_k_cross = K_CROSS(n),                                         \
-				.hfi_offset =                                                      \
-					MDEG_ANG(DT_INST_PROP(n, hfi_angle_offset_millidegrees)),  \
-				.hfi_map = HFI_MAP(n),                                             \
-			},                                                                         \
-		.seq =                                                                             \
-			{                                                                          \
-				.pole_pairs = PP(n),                                               \
-				.bw_speed = HZ_PU(n, speed_bandwidth_hz),                          \
-				.i_max = MA_PU(n, max_current_milliamps),                          \
-				.i_start = MA_PU(n, start_current_milliamps),                      \
-				.t_align = MS_STEPS(n, align_time_ms),                             \
-				.accel_start = ACCEL_PU(n, start_acceleration_rpm_per_s),          \
-				.w_handover = SPEED_PU(n, handover_speed_rpm),                     \
-				.accel = ACCEL_PU(n, acceleration_rpm_per_s),                      \
-				.w_max = SPEED_PU(n, max_speed_rpm),                               \
-				.hfi = IS_HFI(n) ? 1U : 0U,                                        \
-				.t_lock = MS_STEPS(n, hf_lock_time_ms),                            \
-				.i_pol = MA_PU(n, polarity_current_milliamps),                     \
-				.t_pol_ramp = MS_STEPS(n, polarity_ramp_ms),                       \
-				.t_pol_meas = MS_STEPS(n, polarity_window_ms),                     \
-				.bw_pos = POS_BW_PU(n),                                            \
-				.lag = DEG_POS(n, speed_mode_lag_degrees),                         \
-				.bw_wfb = HZ_PU(n, position_speed_filter_hz),                      \
-				.bw_obs = HZ_PU(n, speed_observer_hz),                             \
-				.bw_obs_loop = HZ_PU(n, speed_loop_observer_hz),                   \
-				.detent = HARM8(n, detent_feedforward),                            \
-				.detent_m = HARM8(n, detent_feedforward_mech),                     \
-			},                                                                         \
-		.hfi_fade_ms = DT_INST_PROP(n, hfi_fade_ms),                                       \
-		.inertia_nkgm2 = DT_INST_PROP(n, inertia_nano_kg_m2),                              \
-		.psi_uwb = DT_INST_PROP(n, flux_linkage_micro_webers),                             \
-		.ex_bw = HZ_PU(n, excite_bandwidth_hz),                                            \
-	};                                                                                         \
+	const struct motor_num_cfg MOTOR_NUM_CFG(n) =                                              \
+		{.cycle =                                                                          \
+			 {                                                                         \
+				 .rs = PMSM_PU_RESISTANCE(DT_INST_PROP(n, resistance_micro_ohms)), \
+				 .ls = PMSM_PU_INDUCTANCE(                                         \
+					 DT_INST_PROP(n, inductance_nano_henries)),                \
+				 .bw_current = HZ_PU(n, current_bandwidth_hz),                     \
+				 .bw_obs = HZ_PU(n, observer_bandwidth_hz),                        \
+				 .bw_pll = HZ_PU(n, pll_bandwidth_hz),                             \
+				 .bw_omega = HZ_PU(n, speed_filter_hz),                            \
+				 .omega_avg_angle = DEG_ANG(n, speed_average_degrees),             \
+				 .w_max = 2 * SPEED_PU(n, max_speed_rpm),                          \
+				 .e_min = MV_PU(n, emf_min_millivolts),                            \
+				 .i_trip = MA_PU(n, trip_current_milliamps),                       \
+				 .vbus_min = MV_PU(n, vbus_min_millivolts),                        \
+				 .vbus_max = MV_PU(n, vbus_max_millivolts),                        \
+				 .hfi_vh = IS_HFI(n) ? MV_PU(n, hfi_voltage_millivolts) : 0,       \
+				 .hfi_ks = IS_HFI(n) ? Q28S(LQ_NH(n) - LD_NH(n),                   \
+							    MAX(LQ_NH(n) + LD_NH(n), 1))           \
+						     : 0,                                          \
+				 .hfi_w_lo = SPEED_PU(n, hfi_blend_low_rpm),                       \
+				 .hfi_w_hi = SPEED_PU(n, hfi_blend_high_rpm),                      \
+				 .hfi_w_off = SPEED_PU(n, hfi_off_rpm),                            \
+				 .hfi_psi =                                                        \
+					 PMSM_PU_FLUX(DT_INST_PROP(n, flux_linkage_micro_webers)), \
+				 .hfi_k_cross = K_CROSS(n),                                        \
+				 .hfi_offset =                                                     \
+					 MDEG_ANG(DT_INST_PROP(n, hfi_angle_offset_millidegrees)), \
+				 .hfi_map = HFI_MAP(n),                                            \
+			 },                                                                        \
+		 .seq =                                                                            \
+			 {                                                                         \
+				 .pole_pairs = PP(n),                                              \
+				 .bw_speed = HZ_PU(n, speed_bandwidth_hz),                         \
+				 .i_max = MA_PU(n, max_current_milliamps),                         \
+				 .i_start = MA_PU(n, start_current_milliamps),                     \
+				 .t_align = MS_STEPS(n, align_time_ms),                            \
+				 .accel_start = ACCEL_PU(n, start_acceleration_rpm_per_s),         \
+				 .w_handover = SPEED_PU(n, handover_speed_rpm),                    \
+				 .accel = ACCEL_PU(n, acceleration_rpm_per_s),                     \
+				 .w_max = SPEED_PU(n, max_speed_rpm),                              \
+				 .hfi = IS_HFI(n) ? 1U : 0U,                                       \
+				 .t_lock = MS_STEPS(n, hf_lock_time_ms),                           \
+				 .i_pol = MA_PU(n, polarity_current_milliamps),                    \
+				 .t_pol_ramp = MS_STEPS(n, polarity_ramp_ms),                      \
+				 .t_pol_meas = MS_STEPS(n, polarity_window_ms),                    \
+				 .bw_pos = POS_BW_PU(n),                                           \
+				 .lag = DEG_POS(n, speed_mode_lag_degrees),                        \
+				 .bw_wfb = HZ_PU(n, position_speed_filter_hz),                     \
+				 .bw_obs = HZ_PU(n, speed_observer_hz),                            \
+				 .bw_obs_loop = HZ_PU(n, speed_loop_observer_hz),                  \
+				 .detent = HARM8(n, detent_feedforward),                           \
+				 .detent_m = HARM8(n, detent_feedforward_mech),                    \
+			 },                                                                        \
+		 .hfi_fade_ms = DT_INST_PROP(n, hfi_fade_ms),                                      \
+		 .inertia_nkgm2 = DT_INST_PROP(n, inertia_nano_kg_m2),                             \
+		 .psi_uwb = DT_INST_PROP(n, flux_linkage_micro_webers),                            \
+		 .ex_bw = HZ_PU(n, excite_bandwidth_hz),                                           \
+		 IF_ENABLED(CONFIG_PMSM_MOTOR_TEMP, (.temp = MOTOR_TEMP_DT(n),)) };                   \
 	struct motor_num MOTOR_NUM_INST(n) = {0};
 
 DT_INST_FOREACH_STATUS_OKAY(MOTOR_NUM_DEFINE)

@@ -68,6 +68,18 @@ config PMSM_MOTOR_SPLIT_DEFERRED
 	  It may run past the next counter peak; the next period then starts
 	  late (docs/PLAN.md, v7). Prototype switch for the bench comparison.
 
+config PMSM_MOTOR_TEMP
+	bool "Winding resistance and temperature"
+	help
+	  Estimate the winding resistance while the drive runs and from it the
+	  winding temperature (v5): the controller records two PWM periods per
+	  motor-thread step, the thread runs the bridge model, the resistance
+	  estimator and a thermal model on them (foc_temp). Reported in
+	  motor_get_status(), shell "motor temp"; an optional limit
+	  (temp-limit-millicelsius) derates the current. Needs the
+	  winding-resistance-micro-ohms, thermal-capacity and
+	  thermal-resistance properties.
+
 config PMSM_MOTOR_TRACE
 	bool "Per-cycle trace buffer"
 	help

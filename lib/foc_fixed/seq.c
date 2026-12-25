@@ -293,6 +293,7 @@ void foc_seq_init(struct foc_seq *s, const struct foc_seq_cfg *cfg)
 	s->pp = (cfg->pole_pairs > 0U) ? cfg->pole_pairs : 1U;
 	s->pp = (s->pp < 65536U) ? s->pp : 65535U;
 	s->i_max = nonneg(cfg->i_max);
+	s->i_max_cfg = s->i_max;
 	s->i_start = nonneg(cfg->i_start);
 	s->t_align = cfg->t_align;
 	s->accel_start = nonneg(cfg->accel_start);
@@ -727,6 +728,13 @@ bool foc_seq_set_position(struct foc_seq *s, foc_pos pos, foc_q w)
 	s->w_move = (w > 0) ? foc_q_min(w, s->w_max) : s->w_max;
 	s->mode = FOC_SEQ_POSITION;
 	return true;
+}
+
+void foc_seq_derate(struct foc_seq *s, foc_q k)
+{
+	/* Exact at 1 (foc_q_mul() keeps 24 bits under FOC_Q_FAST). */
+	s->i_max = (k >= FOC_Q_ONE) ? s->i_max_cfg
+				    : foc_q_mul(s->i_max_cfg, foc_q_clamp(k, 0, FOC_Q_ONE));
 }
 
 bool foc_seq_set_current(struct foc_seq *s, foc_q iq)

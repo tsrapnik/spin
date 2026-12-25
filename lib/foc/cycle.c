@@ -480,6 +480,50 @@ static void check_flip(struct foc_cycle *c, const struct foc_cmd *cmd)
 	}
 }
 
+/*
+ * Record for the thread (struct foc_rec), per cycle: sample \p i with
+ * the duty of the period that ended at it and the angle and use of the
+ * period it starts. A request is taken only at a sample (k = 0).
+ */
+static void rec_cycle(struct foc_cycle *c, struct foc_abc i, struct foc_abc applied, float theta,
+		      unsigned char use, float vbus)
+{
+	struct foc_rec *r = &c->rec;
+	unsigned int k = r->k;
+	uint32_t req = __atomic_load_n(&r->req, __ATOMIC_ACQUIRE);
+
+	if (k == 0U && req == r->done) {
+		return;
+	}
+	if (k > FOC_REC_N) {
+		k = 0U;
+	}
+	r->i[k] = foc_clarke(i);
+	if (k > 0U) {
+		r->duty[k - 1U] = applied;
+	}
+	if (k < FOC_REC_N) {
+		r->theta[k] = theta;
+		r->use[k] = use;
+		r->k = k + 1U;
+		return;
+	}
+	r->vbus = vbus;
+	r->k = 0U;
+	__atomic_store_n(&r->done, req, __ATOMIC_RELEASE);
+}
+
+/* Equations of the voltage balance that hold in this step (struct foc_rec). */
+static unsigned char rec_use(const struct foc_cycle *c)
+{
+	unsigned char u = (c->state == FOC_STATE_RUN) ? FOC_RESIST_Q : 0U;
+
+	if (c->hfi_on != 0U && c->hfi_w >= 1.0f) {
+		u |= FOC_RESIST_D;
+	}
+	return u;
+}
+
 /* The active-state part of foc_cycle_step() with HF injection configured. */
 static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, struct foc_abc i_abc,
 			       float vbus)
@@ -499,7 +543,8 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 
 	measure(c, cmd, &hf);
 
-	struct foc_ab v = foc_duty_to_ab(foc_duty_hist_applied(&c->hist), vbus);
+	struct foc_abc applied = foc_duty_hist_applied(&c->hist);
+	struct foc_ab v = foc_duty_to_ab(applied, vbus);
 	struct foc_ab u = foc_hfi_applied(&c->hfi);
 
 	/* Observer on the fundamental: applied voltage minus the injection. */
@@ -514,6 +559,8 @@ static struct foc_abc step_hfi(struct foc_cycle *c, const struct foc_cmd *cmd, s
 	float vmax = foc_svpwm_vmax(vbus, c->cur.max_duty) - vh;
 	struct foc_ab vc = foc_current_step_sc(&c->cur, r.fund, vmax, theta, sincos_of(c, theta),
 					       omega, clamp_ref(c, cmd));
+
+	rec_cycle(c, i_abc, applied, theta, rec_use(c), vbus);
 	/* Along the advanced d axis of the voltage written now. */
 	struct foc_ab vi = foc_hfi_inject(&c->hfi, c->cur.theta_v, c->cur.sc_v, vh);
 	struct foc_abc duty =
@@ -576,6 +623,8 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	struct foc_abc duty;
 
 	if (!enter(c, cmd, i_abc, vbus, 0U)) {
+		/* A record needs consecutive active samples. */
+		c->rec.k = 0U;
 		fill_status(c, st, vbus);
 		return zero;
 	}
@@ -588,8 +637,9 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 
 	float w_f = foc_sanitizef(cmd->w_forced, c->w_max);
 	struct foc_ab i_ab = foc_clarke(i_abc);
+	struct foc_abc applied = foc_duty_hist_applied(&c->hist);
 
-	track_emf(c, cmd, i_ab, foc_duty_to_ab(foc_duty_hist_applied(&c->hist), vbus), w_f);
+	track_emf(c, cmd, i_ab, foc_duty_to_ab(applied, vbus), w_f);
 
 	bool run = (c->state == FOC_STATE_RUN);
 	float theta = run ? c->pll.theta : c->theta_f;
@@ -597,6 +647,8 @@ struct foc_abc foc_cycle_step(struct foc_cycle *c, const struct foc_cmd *cmd, st
 	struct foc_ab vc =
 		foc_current_step_sc(&c->cur, i_ab, foc_svpwm_vmax(vbus, c->cur.max_duty), theta,
 				    sincos_of(c, theta), omega, clamp_ref(c, cmd));
+
+	rec_cycle(c, i_abc, applied, theta, run ? FOC_RESIST_Q : 0U, vbus);
 
 	duty = foc_svpwm(vc, vbus, c->cur.max_duty);
 	foc_duty_hist_push(&c->hist, duty);
@@ -832,6 +884,43 @@ static struct win_in window(const struct foc_cycle *c, const struct foc_win *w, 
 static void slow_body(struct foc_cycle *c, const struct foc_cmd *cmd, const struct win_in *in,
 		      float vbus, struct foc_status *st, struct foc_pair *p);
 
+/*
+ * Record for the thread (struct foc_rec), split cycle: the last FOC_REC_N
+ * periods of window \p w, after the step (the PLL at the window's end).
+ */
+static void rec_win(struct foc_cycle *c, const struct foc_win *w, unsigned int n)
+{
+	struct foc_rec *r = &c->rec;
+	uint32_t req = __atomic_load_n(&r->req, __ATOMIC_ACQUIRE);
+
+	if (req == r->done || n < FOC_REC_N) {
+		return;
+	}
+
+	unsigned int s0 = n - FOC_REC_N;
+	float dth = c->pll.omega * (c->ts / (float)c->div);
+	unsigned char use = rec_use(c);
+
+	for (unsigned int k = 0U; k <= FOC_REC_N; k++) {
+		r->i[k] = foc_clarke(w->i[s0 + k]);
+	}
+	for (unsigned int k = 0U; k < FOC_REC_N; k++) {
+		struct foc_tag t = w->tag[s0 + k + 1U];
+		const struct foc_pair_meta *m = meta_of(c, t);
+
+		r->theta[k] = foc_wrap_pi(c->pll.theta - dth * (float)(n - s0 - k));
+		if (m != NULL) {
+			r->duty[k] = m->d[t.set & 1U];
+			r->use[k] = use;
+		} else {
+			r->duty[k] = (struct foc_abc){.a = 0.5f, .b = 0.5f, .c = 0.5f};
+			r->use[k] = 0U;
+		}
+	}
+	r->vbus = w->vbus;
+	__atomic_store_n(&r->done, req, __ATOMIC_RELEASE);
+}
+
 /* The deferred split's fast and slow paths: not with FOC_NO_DEFERRED. */
 #if !defined(FOC_NO_DEFERRED)
 
@@ -857,6 +946,7 @@ void foc_cycle_slow(struct foc_cycle *c, const struct foc_cmd *cmd, const struct
 	struct win_in in = window(c, w, n);
 
 	slow_body(c, cmd, &in, vbus, st, p);
+	rec_win(c, w, n);
 }
 
 #endif /* !FOC_NO_DEFERRED */
@@ -976,6 +1066,7 @@ void foc_cycle_win(struct foc_cycle *c, const struct foc_cmd *cmd, const struct 
 		struct win_in in = window(c, &w, n);
 
 		slow_body(c, cmd, &in, vbus, st, p);
+		rec_win(c, &w, n);
 	} else {
 		fill_status(c, st, vbus);
 	}

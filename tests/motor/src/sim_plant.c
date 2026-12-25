@@ -86,6 +86,30 @@ void plant_load(double t)
 	power_stage_sim_unlock(sim_ps, key);
 }
 
+void plant_winding(double rw, double r_bridge, double alpha, double t_ref, double tw)
+{
+	k_spinlock_key_t key;
+	struct plant *p = power_stage_sim_lock(sim_ps, &key);
+
+	p->rs = rw;
+	p->r_bridge = r_bridge;
+	p->alpha = alpha;
+	p->t_ref = t_ref;
+	p->tw = tw;
+	p->c_th = 0.0;
+	power_stage_sim_unlock(sim_ps, key);
+}
+
+double plant_rw_now(void)
+{
+	k_spinlock_key_t key;
+	struct plant *p = power_stage_sim_lock(sim_ps, &key);
+	double r = plant_rw(p);
+
+	power_stage_sim_unlock(sim_ps, key);
+	return r;
+}
+
 void plant_detent_rest(double theta_e)
 {
 	k_spinlock_key_t key;

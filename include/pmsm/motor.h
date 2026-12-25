@@ -135,6 +135,25 @@ struct motor_status {
 	 * the offset (see motor_excite_start_at()).
 	 */
 	motor_value excite_axis;
+	/**
+	 * Winding resistance and temperature are estimated
+	 * (CONFIG_PMSM_MOTOR_TEMP): the fields below are valid.
+	 */
+	bool temp;
+	/** Winding resistance estimate (without the bridge), ohm. */
+	motor_value winding_resistance;
+	/** Winding temperature estimate (thermal model with the resistance updates), deg C. */
+	motor_value winding_temp;
+	/** Standard deviation of winding_temp, K. */
+	motor_value winding_temp_sigma;
+	/** Ambient temperature estimate, deg C. */
+	motor_value ambient_temp;
+	/** Estimated flux linkage over flux-linkage-micro-webers (magnet temperature). */
+	motor_value flux_ratio;
+	/** Current-limit factor of the over-temperature derating, 0..1 (1: none). */
+	motor_value derate;
+	/** Estimator blocks taken since the start (each corrects the temperature). */
+	uint32_t temp_updates;
 };
 
 /**
@@ -304,6 +323,19 @@ int motor_set_observer_loop(const struct device *dev, motor_value hz);
  * \retval 0 Done.
  */
 int motor_get_status(const struct device *dev, struct motor_status *st);
+
+/**
+ * \brief Restart the temperature estimate soaked: winding and ambient at
+ *        \p ambient (deg C), e.g. after a long rest at a known room
+ *        temperature. The resistance estimate restarts at its prior for
+ *        that temperature, the flux linkage at its nominal value
+ *        (foc_temp_reset()).
+ *
+ * \retval 0 Done.
+ * \retval -EINVAL \p ambient is not a temperature (-60 .. 250 deg C).
+ * \retval -ENOTSUP Built without CONFIG_PMSM_MOTOR_TEMP.
+ */
+int motor_temp_reset(const struct device *dev, motor_value ambient);
 
 /**
  * \brief Excitation source: the d-current reference for the next PWM cycle.

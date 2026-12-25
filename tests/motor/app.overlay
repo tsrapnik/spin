@@ -20,5 +20,13 @@
 		vbus-min-millivolts = <10000>;
 		vbus-max-millivolts = <30000>;
 		max-speed-rpm = <950>;
+		/*
+		 * Winding temperature (src/test_temp.c): the plant has no dead
+		 * time; the derating limit lies far above the other tests' 25 C.
+		 */
+		FIT1036_DT_TEMP;
+		bridge-dead-time-ns = <0>;
+		temp-limit-millicelsius = <70000>;
+		temp-band-millikelvin = <10000>;
 	};
 };

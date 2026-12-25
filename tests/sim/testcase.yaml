@@ -4,8 +4,9 @@ common:
     - sim
   # The HFI scenarios (36 starts, the +-30 % matrix) take ~50 s natively, several times that under ASan.
   # A full twister run (all scenarios in parallel) takes the split ones to 800-900 s natively and past
-  # 900 s under ASan (2026-12-24).
-  timeout: 1800
+  # 900 s under ASan (2026-12-24); with the v5 W4.2 suites 1300-1550 s natively and past 1800 s under ASan
+  # (2026-12-25).
+  timeout: 3600
 # Host only: the plant runs in double precision and has no target use.
 tests:
   pmsm.sim:

@@ -76,6 +76,12 @@
 		 * 1000 rpm (EMF 11.1 V) leaves 1.4 V for R * i_q and acceleration.
 		 */
 		max-speed-rpm = <1000>;
+		/*
+		 * Winding temperature (CONFIG_PMSM_MOTOR_TEMP): the FIT1036 + IHM16M1
+		 * values, the thermal node an estimate until W1.3. No derating limit
+		 * until it is calibrated.
+		 */
+		FIT1036_DT_TEMP;
 		/* Start and run through zero speed with HFI (docs/LOG.md, Z5). */
 		zero-speed = "hfi";
 		FIT1036_DT_HFI;

@@ -161,6 +161,29 @@ ZTEST(motor_shell, test_bad_args)
 	zassert_out("abc: not a speed in rpm");
 }
 
+/* Winding temperature (CONFIG_PMSM_MOTOR_TEMP): print, reset, bad arguments. */
+ZTEST(motor_shell, test_temp)
+{
+	/* Earlier suites ran the motor: start soaked. */
+	zassert_ok(run("motor temp reset 25"));
+	zassert_ok(run("motor temp"));
+	zassert_out("motor: winding 25.0 C (sigma 5.0 K), ambient 25.0 C");
+	zassert_out("R 1.9300 ohm, flux 1.000 of nominal, derate 1.00");
+	zassert_ok(run("motor status"));
+	zassert_out("temp    winding 25.0 C, R 1.930 ohm, derate 1.00");
+
+	zassert_ok(run("motor temp reset 31 motor"));
+	zassert_ok(run("motor temp motor"));
+	zassert_out("winding 31.0 C");
+
+	zassert_equal(run("motor temp reset"), -EINVAL);
+	zassert_equal(run("motor temp reset 300"), -EINVAL);
+	zassert_out("300: not a temperature in deg C");
+	zassert_equal(run("motor temp reset x"), -EINVAL);
+	zassert_equal(run("motor temp nope"), -EINVAL);
+	zassert_ok(run("motor temp reset 25"));
+}
+
 ZTEST_SUITE(motor_shell, NULL, setup, motor_test_before, NULL, NULL);
 
 #endif /* !MOTOR_HFI */

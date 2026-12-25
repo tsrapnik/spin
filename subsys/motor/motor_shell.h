@@ -47,6 +47,7 @@ int motor_cmd_observer(const struct shell *sh, size_t argc, char **argv);
 int motor_cmd_gains(const struct shell *sh, size_t argc, char **argv);
 int motor_cmd_align(const struct shell *sh, size_t argc, char **argv);
 int motor_cmd_status(const struct shell *sh, size_t argc, char **argv);
+int motor_cmd_temp(const struct shell *sh, size_t argc, char **argv);
 
 /** \brief Print trace samples \p s[0..n) as CSV with a header line. */
 void motor_shell_trace_dump(const struct shell *sh, const struct motor_trace_sample *s, size_t n);

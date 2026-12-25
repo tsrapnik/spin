@@ -21,5 +21,8 @@
 		vbus-min-millivolts = <10000>;
 		vbus-max-millivolts = <30000>;
 		max-speed-rpm = <950>;
+		/* Winding temperature; the simulated bridge has no dead time. */
+		FIT1036_DT_TEMP;
+		bridge-dead-time-ns = <0>;
 	};
 };

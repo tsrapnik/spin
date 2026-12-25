@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Winding resistance and temperature in the motor device (v5, W4.2), `CONFIG_PMSM_MOTOR_TEMP`: the controller
+  records two consecutive PWM periods per thread step on request (`struct foc_rec`, `foc_rec_request()`; the per-cycle
+  path a few stores in three cycles, the split cycle from its window in the slow step); `foc_temp_step()` in the
+  motor thread runs the bridge model, the resistance estimator and the thermal model on them. `motor_get_status()`
+  reports R̂, T̂_w (and σ), T̂_amb, ψ̂ / ψ and the derating factor; `motor_temp_reset()` (`foc_temp_reset()`) restarts soaked at a room
+  temperature, the R̂ prior at that temperature; shell `motor temp [reset <°C>]`, a line in `motor status`, a line in the motor_demo's `demo show`.
+  New devicetree properties (winding R_0, T_0, α; bridge dead time, on-resistances, shunt, board temperature;
+  thermal capacity and resistance; `temp-limit-millicelsius` / `temp-band-millikelvin`), `FIT1036_DT_TEMP` for the
+  reference motor. Optional derating: `foc_seq_derate()` scales the q-current limit linearly to 0 over the band
+  below the limit. Both cores; motor_basic and motor_demo enable it.
 - The v5 estimators in the fixed core as well (W3.5): bridge model, resistance estimator and thermal model, same
   names and structure as the float core; states per unit Q3.28, variances int64 with 56 fractional bits,
   temperatures int64 in µ°C; no soft float (64-bit integer division, thread only). New helpers

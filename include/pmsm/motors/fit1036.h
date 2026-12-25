@@ -37,9 +37,18 @@
 #define FIT1036_BRIDGE_MICRO_OHMS  600000
 
 /** \brief Effective dead time per edge of the STSPIN830, ns (measured at 0.13 A). */
-#define FIT1036_DEAD_TIME_NS    160
+#define FIT1036_DEAD_TIME_NS                160
 /** \brief Temperature coefficient of copper, ppm/K (3930 = 0.393 %/K). */
-#define FIT1036_ALPHA_PPM_PER_K 3930
+#define FIT1036_ALPHA_PPM_PER_K             3930
+/** \brief Temperature of FIT1036_WINDING_MICRO_OHMS, milli-deg C (room; ⚠ not recorded, W1C.1). */
+#define FIT1036_WINDING_REF_MILLICELSIUS    25000
+/**
+ * \brief Heat capacity of the winding node, mJ/K. ⚠ Estimate until W1.3:
+ * the plan's 1-4 K in 30 s at 0.5 A (0.95 W) gives 7-28 J/K adiabatic.
+ */
+#define FIT1036_THERMAL_CAPACITY_MJ_PER_K   15000
+/** \brief Winding node to ambient, mK/W. ⚠ Estimate until W1.3 (tau = C R_th = 225 s). */
+#define FIT1036_THERMAL_RESISTANCE_MK_PER_W 15000
 
 /** \brief Effective phase resistance (winding + bridge), micro-ohm. */
 #define FIT1036_RESISTANCE_MICRO_OHMS      2530000

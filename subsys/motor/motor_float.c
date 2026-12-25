@@ -34,6 +34,9 @@ struct motor_num_cfg {
 	struct foc_cycle_cfg cycle; /* Without the power-stage timing (ts, max_duty, delay). */
 	struct foc_seq_cfg seq;
 	float ex_bw_hz; /* Excitation current-loop bandwidth. */
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	struct motor_temp_dt temp;
+#endif
 };
 
 struct motor_num {
@@ -58,6 +61,9 @@ struct motor_num {
 	/* Thread side, guarded by the device lock. */
 	struct foc_speed speed;
 	struct foc_seq seq;
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	struct foc_temp temp;
+#endif
 #if defined(CONFIG_PMSM_MOTOR_EXCITE)
 	/* Rotor-still check: the outputs were ever on, last went off at off_ms at off_speed. */
 	bool was_on, ran;
@@ -272,6 +278,26 @@ static bool rotor_still(const struct motor_num *m)
 }
 #endif
 
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+/*
+ * Winding temperature: the controller's record if it answered (then a new
+ * request), else the loss from the status current; the derating into the
+ * sequencer's current limit. With the lock held.
+ */
+static void temp_step(struct motor_num *m, const struct foc_status *s, uint32_t n)
+{
+	struct foc_rec *r = &m->cycle.rec;
+	bool ready = foc_rec_ready(r);
+	float i2 = motor_state_on(s->state) ? s->i.d * s->i.d + s->i.q * s->i.q : 0.0f;
+
+	foc_temp_step(&m->temp, ready ? r : NULL, s->omega_f, i2, (float)n * SEQ_TS);
+	if (ready) {
+		foc_rec_request(r);
+	}
+	foc_seq_derate(&m->seq, m->temp.derate);
+}
+#endif
+
 const struct foc_cmd *motor_num_step(struct motor_num *m, const struct foc_status *st, uint32_t n,
 				     unsigned int *faults)
 {
@@ -282,6 +308,9 @@ const struct foc_cmd *motor_num_step(struct motor_num *m, const struct foc_statu
 	struct foc_status s = *st;
 
 	s.omega_f = foc_speed_step(&m->speed, &m->cycle);
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	temp_step(m, &s, n);
+#endif
 	for (uint32_t k = 0; k < n; k++) {
 		cmd = foc_seq_step(&m->seq, &s);
 	}
@@ -522,8 +551,37 @@ int motor_get_status(const struct device *dev, struct motor_status *st)
 		.excite_axis = m->ex_theta,
 #endif
 	};
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	st->temp = m->temp.ok;
+	st->winding_resistance = m->temp.resist.r;
+	st->winding_temp = m->temp.thermal.tw;
+	st->winding_temp_sigma = sqrtf(fmaxf(m->temp.thermal.p_ww, 0.0f));
+	st->ambient_temp = m->temp.thermal.tamb;
+	st->flux_ratio = m->temp.resist.psi / m->cfg->seq.psi;
+	st->derate = m->temp.derate;
+	st->temp_updates = m->temp.resist.updates;
+#endif
 	motor_unlock(dev);
 	return 0;
+}
+
+int motor_temp_reset(const struct device *dev, float ambient)
+{
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	struct motor_num *m = motor_num_of(dev);
+
+	if (!(ambient >= FOC_THERMAL_T_MIN && ambient <= FOC_THERMAL_T_MAX)) {
+		return -EINVAL;
+	}
+	motor_lock(dev);
+	(void)foc_temp_reset(&m->temp, ambient);
+	motor_unlock(dev);
+	return 0;
+#else
+	ARG_UNUSED(dev);
+	ARG_UNUSED(ambient);
+	return -ENOTSUP;
+#endif
 }
 
 int motor_excite_start_at(const struct device *dev, motor_excite_fn fn, void *user, float offset)
@@ -636,6 +694,75 @@ static __noinline void init_seq(struct motor_num *m)
 #endif
 }
 
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+/*
+ * The estimator's settings from the devicetree; tuning scaled from the
+ * motor (docs/LOG.md, W4.2): prior R +-10 %, psi +-5 %, random walks
+ * 1e-3 R and 1e-4 psi per sqrt(s), 20 ms blocks of two periods per thread
+ * step, steady within the smallest current and 30 rad/s electrical.
+ */
+static __noinline void init_temp(struct motor_num *m, const struct power_stage_info *info)
+{
+	const struct motor_temp_dt *d = &m->cfg->temp;
+	float ts = (float)info->ts_ns * 1e-9f;
+	float r0 = (float)d->r0_uohm * 1e-6f;
+	float psi = (float)d->psi_uwb * 1e-6f;
+	float ld = (float)d->ld_nh * 1e-9f;
+	float lq = (float)d->lq_nh * 1e-9f;
+	float i_min = (float)d->i_min_ma * 1e-3f;
+	float r_hs = (float)d->r_hs_uohm * 1e-6f;
+	float r_ls = (float)d->r_ls_uohm * 1e-6f;
+	float r_sh = (float)d->r_shunt_uohm * 1e-6f;
+	float t_dead = (float)d->t_dead_ns * 1e-9f;
+	struct foc_temp_params p = {
+		.bridge = {.t_dead = {t_dead, t_dead, t_dead},
+			   .i_dead = (float)d->i_dead_ua * 1e-6f,
+			   .r_hs = {r_hs, r_hs, r_hs},
+			   .r_ls = {r_ls, r_ls, r_ls},
+			   .r_shunt = {r_sh, r_sh, r_sh},
+			   .alpha = (float)d->br_alpha_ppm * 1e-6f,
+			   .t_ref = (float)d->br_t_ref_mc * 1e-3f,
+			   .ld = ld,
+			   .lq = lq,
+			   .rs = (float)d->rs_uohm * 1e-6f,
+			   .ts = ts},
+		.resist = {.r0 = r0,
+			   .psi0 = psi,
+			   .r_sigma0 = 0.1f * r0,
+			   .psi_sigma0 = 0.05f * psi,
+			   .r_rate = 1e-3f * r0,
+			   .psi_rate = 1e-4f * psi,
+			   .v_floor = 2e-3f,
+			   .i_min = i_min,
+			   .di_max = i_min,
+			   .dw_max = 30.0f,
+			   .t_block = MOTOR_TEMP_BLOCK_MS * 1e-3f,
+			   .n_block = FOC_REC_N *
+				      (MOTOR_TEMP_BLOCK_MS * 1000U / CONFIG_PMSM_MOTOR_PERIOD_US),
+			   .ld = ld,
+			   .lq = lq,
+			   .ts = ts},
+		.thermal = {.r_ref = r0,
+			    .t_ref = (float)d->t0_mc * 1e-3f,
+			    .alpha = (float)d->alpha_ppm * 1e-6f,
+			    .c_th = (float)d->c_mj_k * 1e-3f,
+			    .r_th = (float)d->r_th_mk_w * 1e-3f,
+			    .t0 = (float)d->t_pcb_mc * 1e-3f,
+			    .t_sigma0 = 5.0f,
+			    .w_rate = 0.1f,
+			    .amb_rate = 0.05f},
+		.t_pcb = (float)d->t_pcb_mc * 1e-3f,
+		.t_limit = (float)d->t_limit_mc * 1e-3f,
+		.t_band = (d->t_limit_mc != 0) ? (float)d->t_band_mk * 1e-3f : 0.0f,
+	};
+
+	if (!foc_temp_init(&m->temp, &p)) {
+		LOG_ERR("temperature estimate: settings rejected");
+	}
+	foc_rec_request(&m->cycle.rec);
+}
+#endif
+
 void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 {
 	struct motor_num *m = motor_num_of(dev);
@@ -643,6 +770,9 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 	m->cfg = motor_num_cfg_of(dev);
 	init_cycle(m, power_stage_get_info(motor_ps(dev)));
 	init_seq(m);
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	init_temp(m, power_stage_get_info(motor_ps(dev)));
+#endif
 	*cmd0 = m->seq.cmd;
 }
 
@@ -739,6 +869,7 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 	BUILD_ASSERT(DT_INST_PROP(n, handover_speed_rpm) < DT_INST_PROP(n, max_speed_rpm),         \
 		     "handover-speed must be below max-speed");                                    \
 	HFI_ASSERTS(n);                                                                            \
+	MOTOR_TEMP_ASSERTS(n);                                                                     \
 	BUILD_ASSERT(DT_INST_PROP_LEN_OR(n, hfi_angle_harmonics, 0) % 3 == 0 &&                    \
 			     DT_INST_PROP_LEN_OR(n, hfi_angle_harmonics, 0) <=                     \
 				     3 * FOC_HFI_MAP_MAX,                                          \
@@ -815,7 +946,7 @@ void motor_num_init(const struct device *dev, struct foc_cmd *cmd0)
 				.detent_m = DETENT_FF_MECH(n),                                     \
 			},                                                                         \
 		.ex_bw_hz = DT_INST_PROP(n, excite_bandwidth_hz),                                  \
-	};                                                                                         \
+		IF_ENABLED(CONFIG_PMSM_MOTOR_TEMP, (.temp = MOTOR_TEMP_DT(n),)) };                    \
 	struct motor_num MOTOR_NUM_INST(n) = {0};
 
 DT_INST_FOREACH_STATUS_OKAY(MOTOR_NUM_DEFINE)

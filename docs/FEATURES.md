@@ -94,6 +94,15 @@ Candidates that would improve the library. Move an item into `docs/PLAN.md` when
   commissioning heat-up/cool-down with a DC current (same R measurement). The filter averages noise, **not** the
   systematic error of z (bridge, dead time): that bias sets the accuracy floor. Gives the average winding
   temperature, not the hot spot. Use: derating, overtemperature fault, Rs feed to the observer
+  - v5 W4.2 (2026-12-25): R̂/ψ̂ estimator, one-node thermal Kalman and a linear current derating are wired into
+    `pmsm,motor` (`CONFIG_PMSM_MOTOR_TEMP`). Still open:
+    - Board NTC (PC4 / ADC1_IN2, needs the in2 remap; shares the pin with the user-USB VBUS sense): T_pcb is a
+      DT constant (`board-temperature-millicelsius`) for the bridge drop
+    - Dead-time residual grows with the PWM frequency: split sim at 72 kHz reads +1.9…2.1 K high at 300 rpm
+      (LOG.md, "W4.2 integration"); the sims run 36 kHz
+    - Heat of the excitation (sounds) in STOP is not fed to the thermal model
+    - Speed-dependent iron/friction loss terms (p_w1, p_w2) not in the DT yet (0)
+    - Rs feed to the observer, overtemperature fault (derating only reaches 0 A)
 - Torque mode, Zephyr `sensor`-based encoder/Hall fallback (position control: done in v3, DESIGN.md)
 - Regenerative braking / DC-bus over-voltage chopper control. Seen on the bench (2026-12-11, LOG.md, v4, "T4.2
   false events"): a hand swinging the rotor against the speed loop at its current limit pumped the bus to 27.3 V,

@@ -3733,3 +3733,86 @@ the per-function benchmark (LOG.md, "S4 Per-function benchmark, fixed core") cov
 - nucleo_c542rc, `motor_basic` fixed with `CONFIG_FPU=n`: the three objects reference no soft-float routine
   (`__aeabi_ldivmod` only, 64-bit integer division, thread). Text 2692 / 4122 / 1740 B (bridge / resist / thermal);
   not linked until W4.2 wires them. Not measured: cycles per call on the target.
+
+#### W4.2 integration
+
+- 2026-12-25 (W4.2, decisions, user): a pair of consecutive periods per thread step from the ISR (not every period
+  into a ring); T_pcb a devicetree constant until W1.2 wires the NTC; a simple derating limit; both cores at once
+  (PLAN.md, decisions).
+- 2026-12-25 (W4.2, design, Claude; user to review):
+  - **Recorder in the core** (`struct foc_rec` in `struct foc_cycle`, `foc_rec_request()` / `foc_rec_ready()`): the
+    thread asks, the controller fills and publishes (store-release of `done`), and does not touch the record until
+    the next request, so the thread reads it without a lock or copy. `foc_cycle_step()`: the three samples after a
+    request, the duty of each period from the duty history (`foc_duty_hist_applied()`, what the observer gets), the
+    current loop's angle at each period's start; a STOP/FAULT step restarts it (consecutive active samples only).
+    Idle cost one load and compare per cycle. Split cycle (`foc_cycle_win()`, `foc_cycle_slow()`): the last two
+    periods of the window the step just processed (N = 2: the whole window and the sample before it), duties from the
+    pair history by the window's tags (the fixed core's `foc_pair_meta` now keeps the two Q16 duties: 12 bytes per
+    pair), the angles back from the step's PLL angle at its speed, one PWM period each. Nothing in the fast path.
+  - **`foc_temp`** (both cores, `lib/foc*/temp.c`): bridge model + resistance estimator + thermal model in one
+    thread step: predict the thermal model by the step (the loss from the record's three samples, else from the
+    status current), the record's two periods into the estimator, a block it takes into the thermal model, then the
+    derating factor `(t_limit − T̂_w) / t_band`, clamped to [0, 1]. A NaN loss heats to the top (the thermal model's
+    policy), so the factor goes to 0: the safe side.
+  - **Derating**: `foc_seq_derate()` scales the sequencer's live `i_max` (every mode clamps to it: speed PI, position
+    loop, current mode, detent feedforward); `i_start` and `i_pol` are not scaled (the start is short).
+  - **Motor glue**: `CONFIG_PMSM_MOTOR_TEMP`; the devicetree in one integer struct (`struct motor_temp_dt`,
+    `motor_num.h`), converted by each numeric part at init. Estimator tuning scaled from the motor instead of more
+    properties: prior R ± 10 % of R_0, ψ ± 5 %, random walks 1e-3·R_0 and 1e-4·ψ per √s, 20 ms blocks (40 periods at
+    1 ms), steady within `temp-min-current-milliamps` (100 mA) and 30 rad/s el, v_floor 2 mV; thermal start σ 5 K,
+    w_rate 0.1 K/√s, amb_rate 0.05 K/√s (the W3.3 values). Thermal model start = `board-temperature-millicelsius`
+    (soaked at boot), `motor_temp_reset()` for another one.
+  - L_d / L_q of the flux term: the HFI inductances, else `inductance-nano-henries` for both. First version used
+    `DT_INST_PROP_OR`, which returns the binding's default 0, not the fallback: the bridge model rejected L = 0 and
+    the whole estimate was off (motor test).
+- Sim, `tests/sim/src/test_temp.c` (the W3.2 drive: 24 V, 160 ns, cold R in the controller, +30 K winding), the
+  periods from the recorder, one request per ms, a record in every ms (1500 of 1500, also split):
+
+  | Case, R error | float | fixed | split float (N = 2, PWM 36 kHz) |
+  |---|---|---|---|
+  | Hold 0.5 A | +0.15 K | +0.13 K | −0.34 K |
+  | 300 rpm 0.5 A after a hold | +0.85 K | +0.88 K | −0.12 K |
+  | Stop 0.1 s, restart; derate 5 K under the limit | +0.21 K, 0.478 | +0.20 K, 0.479 | −0.15 K, 0.515 |
+
+  Against W3.2's ≤ 0.5 K (hold) and ≤ 1.5 K (speed) with the plant's own duties: the recorder's alignment of
+  samples, duties and angles is right in both cores. Split: first run with the sim's split convention (PWM at
+  2 × 36 kHz, controller at 36 kHz): hold +0.05 K, 300 rpm **+1.85 / +2.10 K** (float / fixed). The angle error
+  was the same as unsplit (0.02 rad), so not the recorder: at 72 kHz the dead time is twice the voltage share
+  (276 mV per leg at 24 V) and the bridge model's residual doubles. With the PWM kept at 36 kHz (controller at 18 kHz):
+  −0.34 / −0.12 / −0.15 K. The test now runs every scenario at 36 kHz PWM. **Open**: the model residual at high PWM
+  frequency matters for a 40 kHz bench split build (W1.2 measures t_d and i_dead there).
+- Motor device, `tests/motor/src/test_temp.c` (align-if scenario, the plant split into 1.93 Ω winding + 0.6 Ω bridge,
+  α 0.393 %/K, the winding held at a temperature, 40 rad/s under 0.25 / 0.5 A load steps every 0.5 s, estimate
+  started soaked at 25 °C):
+
+  | Winding | T̂_w (float / fixed) | R̂ vs plant | ψ̂ / ψ | blocks in 4 s |
+  |---|---|---|---|---|
+  | 55 °C | 53.57 / 53.56 °C | −0.3 % | 1.000 | 362 |
+  | 65 °C (limit 70, band 10) | 64.10 / 64.08 °C, derate 0.59 | −0.3 % | 1.000 | 180 |
+
+  At one load (no steps, no hold) R and ψ did not separate (R̂ 2.39 against 2.16 Ω, ψ̂ −2.8 %), as W3.2 predicted for
+  the back-EMF observer; the thermal update then hardly moves (r_meas_var large). On the HFI demo every start holds
+  first. The fixed build first read 44 °C: `tau_ms` converted mJ/K × mK/W with 1e6 instead of 1e3 (225 ms instead
+  of 225 s), so the model pulled T̂_w to the ambient between blocks.
+- Not yet: `ps timing` and code size on the target (W4.3), the NTC (W1.2), C and R_th of the FIT1036 (W1.3;
+  `FIT1036_THERMAL_*` are estimates), heat from the excitation (sounds) in STOP is not counted (status current 0).
+
+#### W4.2 full test run
+
+- First full twister run (all scenarios, three platforms): 16 of 72 configurations failed, every one in the new tests:
+  - `motor_shell::test_temp` (all align-if scenarios) read 25.3 °C instead of 25.0: the earlier suites had run the
+    motor, the test assumed a fresh boot. It now starts with `motor temp reset 25`.
+  - `motor_temp` in the six HFI scenarios: R̂ 2.115 / 2.152 Ω against 2.158 / 2.233 Ω (55 / 65 °C), T̂_w 47 / 53 °C,
+    so −8 / −12 K; `test_boot` found R̂ ≠ R_0. The suite alone passes (saliency only: 53.2 / 64.1 °C; noise only:
+    50.9 / 63.3 °C): the HFI suites before it run the salient, noisy plant at low speed for seconds and leave R̂ off
+    with a small variance, and `motor_temp_reset()` only reset the thermal model. Fix: `foc_temp_reset()` (both
+    cores) restarts the R/ψ estimator too, prior r_ref (1 + α (T − t_ref)) with σ and rate in proportion (factor
+    0.5..2), ψ̂ at ψ_0; `motor_temp_reset()` calls it. After: HFI 53.70 / 64.16 °C (R̂ −0.4 / −0.2 %), align-if
+    54.07 / 64.11 °C.
+  - `pmsm.sim.split.sanitize` was killed at the 1800 s timeout in `sim_temp` (native split 1291 s in the same run,
+    790–890 s in LOG.md, S-steps). `sim_temp` alone takes 20 s native split (hold 7, speed 7, stop/derate 6 s).
+- Soft-float check, fixed nucleo builds (motor_demo, motor_basic split, motor_demo split): no `__aeabi_f*`/`__aeabi_d*`.
+- Second full run (after the fixes): 71 of 72 pass. `pmsm.sim.split.sanitize` again killed at 1800 s, this time in
+  `sim_position` (after `sim_temp` had passed); `pmsm.sim.fixed.split.sanitize` passed at 1796 s, native split 1542 s.
+  Cause of the growth from 790–890 s not isolated (machine load with 8 jobs vs the new suites). `tests/sim` timeout
+  raised to 3600 s (user, 2026-12-25).

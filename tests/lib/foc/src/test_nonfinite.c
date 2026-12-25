@@ -1989,4 +1989,197 @@ ZTEST(foc_nonfinite, test_thermal_update)
 	}
 }
 
+static struct foc_temp_params temp_params(void)
+{
+	return (struct foc_temp_params){
+		.bridge = bridge_params(),
+		.resist = resist_params(),
+		.thermal = thermal_params(),
+		.t_pcb = 25.0f,
+		.t_limit = 120.0f,
+		.t_band = 10.0f,
+	};
+}
+
+/* A record as the controller writes it: two periods of resist_in(). */
+static struct foc_rec temp_rec(void)
+{
+	struct foc_resist_period in = resist_in();
+	struct foc_rec r = {.vbus = in.b.vbus};
+
+	for (unsigned int k = 0U; k <= FOC_REC_N; k++) {
+		r.i[k] = in.b.i0;
+	}
+	for (unsigned int k = 0U; k < FOC_REC_N; k++) {
+		r.duty[k] = in.b.duty;
+		r.theta[k] = 0.0f;
+		r.use[k] = in.use;
+	}
+	return r;
+}
+
+static bool temp_ok(const struct foc_temp *t, const struct foc_temp_params *p)
+{
+	return resist_ok(&t->resist, &p->resist) && thermal_ok(&t->thermal) &&
+	       in_range(t->derate, 0.0f, 1.0f);
+}
+
+/* Each own parameter alone: rejected, the step does nothing, no derating. */
+ZTEST(foc_nonfinite, test_temp_init)
+{
+	struct foc_temp t;
+	struct foc_rec r = temp_rec();
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f < 3U; f++) {
+			struct foc_temp_params p = temp_params();
+			float *fields[3] = {&p.t_pcb, &p.t_limit, &p.t_band};
+
+			*fields[f] = bad[i];
+
+			bool ok = foc_temp_init(&t, &p);
+
+			foc_temp_step(&t, &r, 0.0f, 0.25f, 1e-3f);
+			if (ok) {
+				zassert_true(temp_ok(&t, &p), "field %u x %e", f, (double)bad[i]);
+			} else {
+				zassert_equal(t.derate, 1.0f);
+				zassert_equal(t.recs, 0U);
+				zassert_equal(t.thermal.updates, 0U);
+			}
+		}
+	}
+
+	/* A part's bad parameter rejects the whole. */
+	struct foc_temp_params p = temp_params();
+
+	p.thermal.c_th = NAN;
+	zassert_false(foc_temp_init(&t, &p));
+	p = temp_params();
+	p.resist.r0 = -1.0f;
+	zassert_false(foc_temp_init(&t, &p));
+}
+
+/* Each input alone and all at once, repeated: finite, in range, derate in [0, 1]. */
+ZTEST(foc_nonfinite, test_temp_step)
+{
+	struct foc_temp_params p = temp_params();
+	struct foc_temp t;
+
+	for (size_t i = 0; i < N_BAD; i++) {
+		for (unsigned int f = 0U; f <= 16U; f++) {
+			zassert_true(foc_temp_init(&t, &p));
+			for (int k = 0; k < 24; k++) {
+				struct foc_rec r = temp_rec();
+				float in[3] = {0.0f, 0.25f, 1e-3f}; /* omega, i2, dt */
+				float *fields[16] = {
+					&r.i[0].alpha, &r.i[0].beta,  &r.i[1].alpha, &r.i[2].beta,
+					&r.duty[0].a,  &r.duty[1].c,  &r.theta[0],   &r.theta[1],
+					&r.vbus,       &in[0],        &in[1],        &in[2],
+					&r.i[1].beta,  &r.i[2].alpha, &r.duty[0].b,  &r.duty[1].a,
+				};
+
+				for (unsigned int n = 0U; n < 16U; n++) {
+					if (f == 16U || f == n) {
+						*fields[n] = bad[i];
+					}
+				}
+				/* Every other step without a record: the loss from i2. */
+				foc_temp_step(&t, (k % 2 == 0) ? &r : NULL, in[0], in[1], in[2]);
+				zassert_true(temp_ok(&t, &p), "field %u x %e k %d: tw %e", f,
+					     (double)bad[i], k, (double)t.thermal.tw);
+			}
+		}
+	}
+
+	/* Good records: blocks are taken (40 periods), the thermal model updated. */
+	struct foc_rec r = temp_rec();
+
+	zassert_true(foc_temp_init(&t, &p));
+	for (int k = 0; k < 20; k++) {
+		foc_temp_step(&t, &r, 0.0f, 0.0f, 1e-3f);
+	}
+	zassert_equal(t.recs, 20U);
+	zassert_equal(t.resist.updates, 10U);
+	zassert_equal(t.thermal.updates, 10U);
+
+	/* Over the limit: no current; a NaN loss heats to the top, so 0 too. */
+	p.t_limit = 30.0f;
+	zassert_true(foc_temp_init(&t, &p));
+	foc_temp_step(&t, NULL, 0.0f, 0.0f, 1e-3f);
+	zassert_true(t.derate > 0.0f && t.derate < 1.0f, "derate %e", (double)t.derate);
+	foc_temp_step(&t, NULL, 0.0f, NAN, 1.0f);
+	zassert_equal(t.derate, 0.0f);
+}
+
+/* Bad ambient: rejected, nothing changed; a good one scales the R prior. */
+ZTEST(foc_nonfinite, test_temp_reset)
+{
+	struct foc_temp_params p = temp_params();
+	struct foc_rec r = temp_rec();
+	struct foc_temp t, t0;
+
+	zassert_true(foc_temp_init(&t, &p));
+	for (int k = 0; k < 50; k++) {
+		foc_temp_step(&t, &r, 0.0f, 0.25f, 1e-3f);
+	}
+	for (size_t i = 0; i < N_BAD; i++) {
+		t0 = t;
+
+		bool ok = foc_temp_reset(&t, bad[i]);
+
+		if (ok) {
+			zassert_true(temp_ok(&t, &(struct foc_temp_params){.resist = t.resist.p}) &&
+					     thermal_ok(&t.thermal),
+				     "%e", (double)bad[i]);
+			zassert_within(t.thermal.tw, bad[i], 1e-3f * (fabsf(bad[i]) + 1.0f));
+		} else {
+			zassert_mem_equal(&t, &t0, sizeof(t), "%e", (double)bad[i]);
+		}
+		foc_temp_step(&t, &r, 0.0f, 0.25f, 1e-3f);
+		zassert_true(temp_ok(&t, &(struct foc_temp_params){.resist = t.resist.p}));
+	}
+
+	/* 10 K above t_ref: r0 = r_ref (1 + 10 alpha), sigma and rate in proportion. */
+	zassert_true(foc_temp_init(&t, &p));
+	zassert_true(foc_temp_reset(&t, p.thermal.t_ref + 10.0f));
+
+	float r0 = p.thermal.r_ref * (1.0f + 10.0f * p.thermal.alpha);
+	float k = r0 / p.resist.r0;
+
+	zassert_within(t.resist.r, r0, 1e-6f);
+	zassert_within(t.resist.p.r_sigma0, p.resist.r_sigma0 * k, 1e-7f);
+	zassert_within(t.resist.p.r_rate, p.resist.r_rate * k, 1e-9f);
+	zassert_within(t.resist.psi, p.resist.psi0, 1e-9f);
+	zassert_equal(t.resist.updates, 0U);
+	zassert_within(t.thermal.tamb, p.thermal.t_ref + 10.0f, 1e-5f);
+
+	/* The factor is limited; an estimator that did not initialise stays off. */
+	p.thermal.alpha = 0.01f;
+	zassert_true(foc_temp_init(&t, &p));
+	zassert_true(foc_temp_reset(&t, FOC_THERMAL_T_MAX));
+	zassert_within(t.resist.r, p.thermal.r_ref * FOC_TEMP_R_FACTOR_MAX, 1e-5f);
+	p.t_pcb = NAN;
+	zassert_false(foc_temp_init(&t, &p));
+	zassert_false(foc_temp_reset(&t, 25.0f));
+}
+
+ZTEST(foc_nonfinite, test_seq_derate)
+{
+	struct foc_seq s;
+
+	foc_seq_init(&s, &seq_cfg);
+	for (size_t i = 0; i < N_BAD; i++) {
+		foc_seq_derate(&s, bad[i]);
+		zassert_true(in_range(s.i_max, 0.0f, seq_cfg.i_max), "%e: %e", (double)bad[i],
+			     (double)s.i_max);
+	}
+	foc_seq_derate(&s, NAN);
+	zassert_equal(s.i_max, 0.0f);
+	foc_seq_derate(&s, 2.0f);
+	zassert_equal(s.i_max, seq_cfg.i_max);
+	foc_seq_derate(&s, 0.5f);
+	zassert_equal(s.i_max, 0.5f * seq_cfg.i_max);
+}
+
 ZTEST_SUITE(foc_nonfinite, NULL, NULL, NULL, NULL, NULL);

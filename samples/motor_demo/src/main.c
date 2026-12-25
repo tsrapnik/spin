@@ -1001,6 +1001,19 @@ static int cmd_show(const struct shell *sh, size_t argc, char **argv)
 		shell_print(sh, "detent %d, %s%d.%d deg off it", d.detent, (off < 0) ? "-" : "",
 			    (int)(abs32(off) / 10U), (int)(abs32(off) % 10U));
 	}
+#if defined(CONFIG_PMSM_MOTOR_TEMP)
+	struct motor_status ts;
+
+	(void)motor_get_status(motor, &ts);
+	if (ts.temp) {
+		/* 0.1 deg C, percent. */
+		int32_t tw = mv_to(ts.winding_temp, 10);
+
+		shell_print(sh, "winding %s%d.%d C, current limit %d %%", (tw < 0) ? "-" : "",
+			    (int)(abs32(tw) / 10U), (int)(abs32(tw) % 10U),
+			    (int)mv_to(ts.derate, 100));
+	}
+#endif
 	return 0;
 }
 

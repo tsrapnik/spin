@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/util.h>
@@ -329,7 +330,74 @@ int motor_cmd_status(const struct shell *sh, size_t argc, char **argv)
 			    (st.excite_faults & FOC_FAULT_UV) ? ", ended: under-voltage" : "",
 			    (st.excite_faults & FOC_FAULT_EXT) ? ", ended: break" : "");
 	}
+	if (st.temp) {
+		shell_print(sh, "  temp    winding %s C, R %s ohm, derate %s",
+			    fmt(b[0], sizeof(b[0]), st.winding_temp, SI, 1),
+			    fmt(b[1], sizeof(b[1]), st.winding_resistance, SI, 3),
+			    fmt(b[2], sizeof(b[2]), st.derate, SI, 2));
+	}
 	shell_print(sh, "  late    %u", st.late);
+	return 0;
+}
+
+/*
+ * temp [device] | temp reset <deg C> [device]: \p *reset is set and \p *c
+ * holds the temperature for the second form; returns the device or NULL.
+ */
+static const struct device *temp_args(const struct shell *sh, size_t argc, char **argv, bool *reset,
+				      long *c)
+{
+	*reset = argc > 1 && strcmp(argv[1], "reset") == 0;
+	if (!*reset) {
+		return motor_shell_dev(sh, argc > 1 ? argv[1] : NULL);
+	}
+	if (argc < 3) {
+		shell_error(sh, "temp reset <deg C> [device]");
+		return NULL;
+	}
+
+	int err = 0;
+
+	*c = shell_strtol(argv[2], 10, &err);
+	if (err != 0 || *c < -60 || *c > 250) {
+		shell_error(sh, "%s: not a temperature in deg C (-60..250)", argv[2]);
+		return NULL;
+	}
+	return motor_shell_dev(sh, argc > 3 ? argv[3] : NULL);
+}
+
+int motor_cmd_temp(const struct shell *sh, size_t argc, char **argv)
+{
+	struct motor_status st;
+	bool reset;
+	long c = 0;
+	char b[4][32];
+	const struct device *dev = temp_args(sh, argc, argv, &reset, &c);
+
+	if (dev == NULL) {
+		return -EINVAL;
+	}
+	if (reset) {
+		int ret = motor_temp_reset(dev, (motor_value)(c * 1000));
+
+		if (ret != 0) {
+			shell_error(sh, "temp reset failed (%d)", ret);
+		}
+		return ret;
+	}
+	(void)motor_get_status(dev, &st);
+	if (!st.temp) {
+		shell_error(sh, "%s: no temperature estimate (settings rejected)", dev->name);
+		return -ENOTSUP;
+	}
+	shell_print(sh, "%s: winding %s C (sigma %s K), ambient %s C", dev->name,
+		    fmt(b[0], sizeof(b[0]), st.winding_temp, SI, 1),
+		    fmt(b[1], sizeof(b[1]), st.winding_temp_sigma, SI, 1),
+		    fmt(b[2], sizeof(b[2]), st.ambient_temp, SI, 1));
+	shell_print(sh, "  R %s ohm, flux %s of nominal, derate %s, %u blocks",
+		    fmt(b[0], sizeof(b[0]), st.winding_resistance, SI, 4),
+		    fmt(b[1], sizeof(b[1]), st.flux_ratio, SI, 3),
+		    fmt(b[2], sizeof(b[2]), st.derate, SI, 2), st.temp_updates);
 	return 0;
 }
 

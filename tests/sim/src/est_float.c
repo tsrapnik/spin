@@ -4,9 +4,12 @@
  * est.h on the float core: SI in, SI out.
  */
 
+#include <stddef.h>
+
+#include "drive.h"
 #include "est.h"
 
-bool est_bridge_init(est_bridge_t *b, const struct est_bridge_si *p)
+static struct foc_bridge_params bridge_params(const struct est_bridge_si *p)
 {
 	struct foc_bridge_params m = {
 		.i_dead = p->i_dead,
@@ -24,6 +27,13 @@ bool est_bridge_init(est_bridge_t *b, const struct est_bridge_si *p)
 		m.r_ls[x] = p->r_ls[x];
 		m.r_shunt[x] = p->r_shunt[x];
 	}
+	return m;
+}
+
+bool est_bridge_init(est_bridge_t *b, const struct est_bridge_si *p)
+{
+	struct foc_bridge_params m = bridge_params(p);
+
 	return foc_bridge_init(b, &m);
 }
 
@@ -62,7 +72,7 @@ void est_bridge_drop(const est_bridge_t *b, const float i[2], const float d[3], 
 	v[1] = e.beta;
 }
 
-bool est_resist_init(est_resist_t *e, const struct est_resist_si *p, const est_bridge_t *b)
+static struct foc_resist_params resist_params(const struct est_resist_si *p)
 {
 	struct foc_resist_params m = {
 		.r0 = p->r0,
@@ -81,6 +91,13 @@ bool est_resist_init(est_resist_t *e, const struct est_resist_si *p, const est_b
 		.lq = p->lq,
 		.ts = p->ts,
 	};
+
+	return m;
+}
+
+bool est_resist_init(est_resist_t *e, const struct est_resist_si *p, const est_bridge_t *b)
+{
+	struct foc_resist_params m = resist_params(p);
 
 	return foc_resist_init(e, &m, b);
 }
@@ -133,7 +150,7 @@ uint32_t est_resist_updates(const est_resist_t *e)
 	return e->updates;
 }
 
-bool est_thermal_init(est_thermal_t *t, const struct est_thermal_si *p)
+static struct foc_thermal_params thermal_params(const struct est_thermal_si *p)
 {
 	struct foc_thermal_params m = {
 		.r_ref = p->r_ref,
@@ -148,6 +165,13 @@ bool est_thermal_init(est_thermal_t *t, const struct est_thermal_si *p)
 		.w_rate = p->w_rate,
 		.amb_rate = p->amb_rate,
 	};
+
+	return m;
+}
+
+bool est_thermal_init(est_thermal_t *t, const struct est_thermal_si *p)
+{
+	struct foc_thermal_params m = thermal_params(p);
 
 	return foc_thermal_init(t, &m);
 }
@@ -190,4 +214,52 @@ double est_loss(const est_thermal_t *t)
 uint32_t est_thermal_updates(const est_thermal_t *t)
 {
 	return t->updates;
+}
+
+bool est_temp_init(est_temp_t *t, const struct est_bridge_si *b, const struct est_resist_si *r,
+		   const struct est_thermal_si *th, float t_pcb, float t_limit, float t_band)
+{
+	struct foc_temp_params m = {
+		.bridge = bridge_params(b),
+		.resist = resist_params(r),
+		.thermal = thermal_params(th),
+		.t_pcb = t_pcb,
+		.t_limit = t_limit,
+		.t_band = t_band,
+	};
+
+	return foc_temp_init(t, &m);
+}
+
+bool est_temp_step(est_temp_t *t, struct drive *d, float dt)
+{
+	struct foc_rec *r = &d->c.rec;
+	bool ready = foc_rec_ready(r);
+	float i2 = d->st.i.d * d->st.i.d + d->st.i.q * d->st.i.q;
+
+	foc_temp_step(t, ready ? r : NULL, d->st.omega_f, i2, dt);
+	if (ready) {
+		foc_rec_request(r);
+	}
+	return ready;
+}
+
+double est_temp_derate(const est_temp_t *t)
+{
+	return (double)t->derate;
+}
+
+const est_resist_t *est_temp_resist(const est_temp_t *t)
+{
+	return &t->resist;
+}
+
+const est_thermal_t *est_temp_thermal(const est_temp_t *t)
+{
+	return &t->thermal;
+}
+
+uint32_t est_temp_recs(const est_temp_t *t)
+{
+	return t->recs;
 }

@@ -32,14 +32,16 @@ else()
   )
 endif()
 
-# v5 estimators through the SI adapter est.h (either core). Only in the unsplit scenarios (the split ones
-# run near the timeout, and the estimators do not depend on the split).
+# v5 estimators through the SI adapter est.h (either core). The estimator suites only in the unsplit
+# scenarios (the split ones run near the timeout, and the estimators do not depend on the split);
+# test_temp.c in all, for the split cycle's recorder.
+if(CONFIG_PMSM_FOC_FIXED)
+  target_sources(app PRIVATE src/est_fixed.c)
+else()
+  target_sources(app PRIVATE src/est_float.c)
+endif()
+target_sources(app PRIVATE src/test_temp.c)
 if(CONFIG_TEST_DRIVE_DIV EQUAL 1)
-  if(CONFIG_PMSM_FOC_FIXED)
-    target_sources(app PRIVATE src/est_fixed.c)
-  else()
-    target_sources(app PRIVATE src/est_float.c)
-  endif()
   target_sources(app PRIVATE src/test_bridge.c src/test_resist.c src/test_thermal.c)
 endif()
 

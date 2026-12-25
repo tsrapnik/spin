@@ -43,6 +43,22 @@
 	detent-feedforward = <FIT1036_DETENT_FF_UA>;                                               \
 	detent-feedforward-mech = <FIT1036_DETENT_FF_MECH_UA>
 
+/*
+ * Winding temperature estimate (CONFIG_PMSM_MOTOR_TEMP) for a pmsm,motor node
+ * with FIT1036_DT_MOTOR: the winding alone, the IHM16M1 bridge leg (on
+ * resistance and shunt lumped on both sides until W1.2 splits them) and the
+ * thermal node (estimates until W1.3).
+ */
+#define FIT1036_DT_TEMP                                                                            \
+	winding-resistance-micro-ohms = <FIT1036_WINDING_MICRO_OHMS>;                              \
+	winding-reference-millicelsius = <FIT1036_WINDING_REF_MILLICELSIUS>;                       \
+	winding-alpha-ppm-per-kelvin = <FIT1036_ALPHA_PPM_PER_K>;                                  \
+	bridge-dead-time-ns = <FIT1036_DEAD_TIME_NS>;                                              \
+	bridge-high-side-micro-ohms = <FIT1036_BRIDGE_MICRO_OHMS>;                                 \
+	bridge-low-side-micro-ohms = <FIT1036_BRIDGE_MICRO_OHMS>;                                  \
+	thermal-capacity-millijoules-per-kelvin = <FIT1036_THERMAL_CAPACITY_MJ_PER_K>;             \
+	thermal-resistance-millikelvin-per-watt = <FIT1036_THERMAL_RESISTANCE_MK_PER_W>
+
 /* IHM16M1 current sensing: 12-bit ADC LSB and the measured noise (Z1.2, Z2.2). */
 #define IHM16M1_DT_SENSE_NOISE                                                                     \
 	current-lsb-microamps = <IHM16M1_CURRENT_LSB_MICROAMPS>;                                   \

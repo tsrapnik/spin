@@ -25,6 +25,7 @@ void foc_seq_init(struct foc_seq *s, const struct foc_seq_cfg *cfg)
 	foc_pi_init(&s->speed, foc_gains_speed(cfg->j, kt, cfg->bw_speed_hz), s->ts);
 	s->pp = (float)cfg->pole_pairs;
 	s->i_max = nonneg(cfg->i_max);
+	s->i_max_cfg = s->i_max;
 	s->i_start = nonneg(cfg->i_start);
 	s->t_align = nonneg(cfg->t_align);
 	s->accel_start = nonneg(cfg->accel_start);
@@ -452,6 +453,14 @@ bool foc_seq_set_position(struct foc_seq *s, float pos, float w)
 	s->w_move = (w > 0.0f && w <= FLT_MAX) ? fminf(w, s->w_max) : s->w_max;
 	s->mode = FOC_SEQ_POSITION;
 	return true;
+}
+
+void foc_seq_derate(struct foc_seq *s, float k)
+{
+	/* NaN fails both comparisons: 0, the safe side for a limit. */
+	float f = (k >= 0.0f) ? fminf(k, 1.0f) : 0.0f;
+
+	s->i_max = s->i_max_cfg * f;
 }
 
 bool foc_seq_set_current(struct foc_seq *s, float iq)

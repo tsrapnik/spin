@@ -776,4 +776,39 @@ ZTEST(foc_fixed_seq, test_observer)
 	zassert_equal(s.obs_on, 0U);
 }
 
+/* Derating: the limit follows the factor, clamped to [0, 1], exact at 1; RUN's i_q obeys it. */
+ZTEST(foc_fixed_seq, test_derate)
+{
+	static const foc_q ks[] = {INT32_MIN, -1, 0, FOC_Q_ONE / 2, FOC_Q_ONE, INT32_MAX};
+	const struct foc_seq_cfg cfg = cfg_v1();
+	struct foc_seq s;
+	struct foc_status st = {0};
+
+	foc_seq_init(&s, &cfg);
+	for (size_t k = 0; k < ARRAY_SIZE(ks); k++) {
+		foc_seq_derate(&s, ks[k]);
+		zassert_true(s.i_max >= 0 && s.i_max <= cfg.i_max, "%d: %d", ks[k], s.i_max);
+	}
+	zassert_equal(s.i_max, cfg.i_max);
+	foc_seq_derate(&s, 0);
+	zassert_equal(s.i_max, 0);
+	foc_seq_derate(&s, FOC_Q_ONE / 2);
+	zassert_within(s.i_max, cfg.i_max / 2, 64);
+
+	/* Started, then far below the target speed: i_q at the derated limit. */
+	foc_seq_start(&s, st_w(60.0));
+	for (int k = 0; k < 2000 && s.state != FOC_STATE_RUN; k++) {
+		st = follow(foc_seq_step(&s, &st));
+	}
+	zassert_equal(s.state, FOC_STATE_RUN);
+	foc_seq_set_speed(&s, st_w(100.0));
+	for (int k = 0; k < 200; k++) {
+		const struct foc_cmd *c = foc_seq_step(&s, &st);
+
+		zassert_true(c->i_ref.q <= s.i_max && c->i_ref.q >= -s.i_max, "i_q %d", c->i_ref.q);
+		st.state = c->state;
+		st.omega_f = 0;
+	}
+}
+
 ZTEST_SUITE(foc_fixed_seq, NULL, setup, NULL, NULL, NULL);

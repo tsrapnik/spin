@@ -382,3 +382,106 @@ properties:
       degrees on the FIT1036), and the rotor moves less the shorter it acts
       (docs/LOG.md, Z5.1). 5 ms is 100 response samples per window.
 
+  # Winding resistance and temperature (CONFIG_PMSM_MOTOR_TEMP, v5). The
+  # winding alone: resistance-micro-ohms above is winding plus bridge.
+  winding-resistance-micro-ohms:
+    type: int
+    default: 0
+    description: |
+      Winding resistance per phase at winding-reference-millicelsius,
+      without the bridge (calibration R_0, e.g. a 4-wire measurement after a
+      long rest). Required with CONFIG_PMSM_MOTOR_TEMP; also the prior of
+      the estimator.
+
+  winding-reference-millicelsius:
+    type: int
+    default: 25000
+    description: Temperature at which winding-resistance-micro-ohms holds (T_0).
+
+  winding-alpha-ppm-per-kelvin:
+    type: int
+    default: 3930
+    description: Temperature coefficient of the winding (copper 3930 = 0.393 %/K).
+
+  bridge-dead-time-ns:
+    type: int
+    default: 0
+    description: |
+      Effective dead time per edge of each leg, for the bridge model the
+      resistance estimator corrects its voltage with (the duties are not
+      compensated). 0: none.
+
+  bridge-soft-current-microamps:
+    type: int
+    default: 20000
+    description: |
+      Leg current up to which the node follows the current only partly
+      during the dead time (node capacitance); 0: hard sign.
+
+  bridge-high-side-micro-ohms:
+    type: int
+    default: 0
+    description: High-side on-resistance per leg at bridge-reference-millicelsius.
+
+  bridge-low-side-micro-ohms:
+    type: int
+    default: 0
+    description: Low-side on-resistance per leg at bridge-reference-millicelsius.
+
+  bridge-shunt-micro-ohms:
+    type: int
+    default: 0
+    description: Low-side shunt per leg (no temperature coefficient).
+
+  bridge-alpha-ppm-per-kelvin:
+    type: int
+    default: 5000
+    description: Temperature coefficient of the on-resistances.
+
+  bridge-reference-millicelsius:
+    type: int
+    default: 25000
+    description: Board temperature at which the on-resistances hold.
+
+  board-temperature-millicelsius:
+    type: int
+    default: 25000
+    description: |
+      Board temperature for the bridge drop (a constant until a board
+      sensor is read), and the soaked start temperature of winding and
+      ambient at boot (motor_temp_reset() sets another one).
+
+  thermal-capacity-millijoules-per-kelvin:
+    type: int
+    default: 0
+    description: |
+      Heat capacity of the winding node of the thermal model. Required with
+      CONFIG_PMSM_MOTOR_TEMP.
+
+  thermal-resistance-millikelvin-per-watt:
+    type: int
+    default: 0
+    description: |
+      Thermal resistance from the winding node to ambient. Required with
+      CONFIG_PMSM_MOTOR_TEMP. Between estimates the model's time constant
+      (capacity times resistance) sets the error.
+
+  temp-min-current-milliamps:
+    type: int
+    default: 100
+    description: |
+      Smallest mean current of an estimator block; below it the block is
+      not used (no information on R).
+
+  temp-limit-millicelsius:
+    type: int
+    default: 0
+    description: |
+      Winding temperature limit of the derating: the current limit
+      (max-current-milliamps) falls linearly to 0 over temp-band-millikelvin
+      below it. 0: no derating.
+
+  temp-band-millikelvin:
+    type: int
+    default: 10000
+    description: Width of the derating ramp below temp-limit-millicelsius.

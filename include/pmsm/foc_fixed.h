@@ -1291,6 +1291,39 @@ FOC_INLINE struct foc_ab foc_hfi_inject(struct foc_hfi *h, foc_ang theta, struct
  * \{
  */
 
+/** \brief Consecutive PWM periods in one struct foc_rec. */
+#define FOC_REC_N 2U
+
+/**
+ * \brief Consecutive PWM periods recorded by the controller for the thread's
+ *        resistance estimator (as pmsm/foc.h).
+ */
+struct foc_rec {
+	struct foc_ab i[FOC_REC_N + 1U];     /**< Samples, alpha/beta. */
+	struct foc_duty_q16 duty[FOC_REC_N]; /**< Duty applied during period k. */
+	foc_ang theta[FOC_REC_N];            /**< Angle at sample i[k]. */
+	unsigned char use[FOC_REC_N];        /**< #FOC_RESIST_Q, #FOC_RESIST_D, or 0. */
+	foc_q vbus;                          /**< Bus voltage at the last sample. */
+	uint32_t req;                        /**< Requests (thread; store-release). */
+	uint32_t done;                       /**< Requests answered (controller; store-release). */
+	unsigned int k;                      /**< Samples taken of the record being filled. */
+};
+
+/** \brief Ask for a new record (thread). The previous one must not be read after this. */
+FOC_INLINE void foc_rec_request(struct foc_rec *r)
+{
+	uint32_t n = __atomic_load_n(&r->req, __ATOMIC_RELAXED);
+
+	__atomic_store_n(&r->req, n + 1U, __ATOMIC_RELEASE);
+}
+
+/** \brief The last request is answered: the record may be read (thread). */
+FOC_INLINE bool foc_rec_ready(const struct foc_rec *r)
+{
+	return __atomic_load_n(&r->done, __ATOMIC_ACQUIRE) ==
+	       __atomic_load_n(&r->req, __ATOMIC_RELAXED);
+}
+
 /**
  * \name Split cycle (foc_cycle_cfg.div > 1), as pmsm/foc.h
  * \{
@@ -1330,11 +1363,12 @@ struct foc_pair {
 
 /** \brief What the slow step remembers of a pair it published. */
 struct foc_pair_meta {
-	uint32_t seq;           /**< foc_pair.seq; matched against foc_tag.pair. */
-	struct foc_ab vf;       /**< Voltage without the injection (the current loop's output). */
-	foc_q u;                /**< Injection amplitude of set A (B: -u). */
-	foc_ang axis;           /**< Injection axis. */
-	struct foc_q_sincos sc; /**< sin/cos of axis. */
+	uint32_t seq;             /**< foc_pair.seq; matched against foc_tag.pair. */
+	struct foc_ab vf;         /**< Voltage without the injection (the current loop's output). */
+	foc_q u;                  /**< Injection amplitude of set A (B: -u). */
+	foc_ang axis;             /**< Injection axis. */
+	struct foc_q_sincos sc;   /**< sin/cos of axis. */
+	struct foc_duty_q16 d[2]; /**< Duties of sets A and B (struct foc_rec). */
 };
 
 /** \} */
@@ -1392,6 +1426,8 @@ struct foc_cycle {
 	struct foc_q_gain k_div;                /**< 1 / div. */
 	struct foc_pair_meta pm[FOC_PAIR_HIST]; /**< Split cycle: the last pairs published. */
 	struct foc_abc w_prev; /**< Window callback: the previous window's last sample. */
+	/** Periods for the thread's resistance estimator, see struct foc_rec. */
+	struct foc_rec rec;
 };
 
 /** \brief Compute gains and limits; start in STOP (as pmsm/foc.h). */
@@ -1627,6 +1663,7 @@ struct foc_seq {
 	uint32_t ts_us;
 	unsigned int pp;
 	foc_q i_max, i_start;
+	foc_q i_max_cfg; /**< foc_seq_cfg.i_max; i_max is it times the derating. */
 	uint32_t t_align;
 	foc_q accel_start, w_handover, accel, w_max;
 	unsigned char hfi;
@@ -1758,6 +1795,8 @@ void foc_seq_set_observer_feedback(struct foc_seq *s, foc_q bw);
 void foc_seq_set_gains(struct foc_seq *s, foc_q bw_speed, foc_q bw_pos);
 /** \brief Current mode: i_q = \p iq (clamped to +-i_max). Position loop only. */
 bool foc_seq_set_current(struct foc_seq *s, foc_q iq);
+/** \brief Scale the q-current limit by \p k, 0 .. #FOC_Q_ONE (clamped), as pmsm/foc.h. */
+void foc_seq_derate(struct foc_seq *s, foc_q k);
 
 /** \brief Whether foc_seq_set_position() is available. */
 FOC_INLINE bool foc_seq_has_position(const struct foc_seq *s)
@@ -2025,6 +2064,61 @@ void foc_thermal_predict(struct foc_thermal *t, uint32_t dt_us, foc_q i2, foc_q 
  * \return true if taken; false for r <= 0, r_var <= 0 or an uninitialised model.
  */
 bool foc_thermal_update(struct foc_thermal *t, foc_q r, int64_t r_var);
+
+/** \} */
+
+/**
+ * \name Winding temperature while the drive runs (v5, W4.2; thread only)
+ *
+ * As in pmsm/foc.h (struct foc_temp_params there documents it); board and
+ * winding temperatures in milli-degrees C, the derating factor per unit.
+ * \{
+ */
+
+/** \brief Parameters of foc_temp_init(). */
+struct foc_temp_params {
+	struct foc_bridge_params bridge;
+	struct foc_resist_params resist;
+	struct foc_thermal_params thermal;
+	int32_t t_pcb_mc;   /**< Board temperature, milli-deg C. */
+	int32_t t_limit_mc; /**< Winding limit of the derating, milli-deg C. */
+	int32_t t_band_mk;  /**< Width of the derating ramp below it, milli-K; 0: no derating. */
+};
+
+/** \brief State; read resist, thermal (tw_uc, tamb_uc), derate. */
+struct foc_temp {
+	struct foc_resist resist;
+	struct foc_thermal thermal;
+	int32_t t_pcb_mc;
+	int64_t t_limit_uc; /**< Limit, micro-deg C. */
+	int64_t t_band_uc;  /**< Band, micro-K; 0: no derating. */
+	foc_q derate;       /**< Current-limit factor, 0 .. #FOC_Q_ONE. */
+	uint32_t recs;      /**< Records taken. */
+	bool ok;            /**< Every part accepted its parameters. */
+};
+
+/** \brief Set the parts from their parameters (as pmsm/foc.h). */
+bool foc_temp_init(struct foc_temp *t, const struct foc_temp_params *p);
+
+/**
+ * \brief One thread step of \p dt_us microseconds (as pmsm/foc.h); \p i2
+ *        per unit squared, used without a record.
+ */
+void foc_temp_step(struct foc_temp *t, const struct foc_rec *r, foc_q omega, foc_q i2,
+		   uint32_t dt_us);
+
+/** \brief Range of the factor foc_temp_reset() applies to r0, per unit. */
+#define FOC_TEMP_R_FACTOR_MIN (FOC_Q_ONE / 2)
+/** \brief See #FOC_TEMP_R_FACTOR_MIN. */
+#define FOC_TEMP_R_FACTOR_MAX (2 * FOC_Q_ONE)
+
+/**
+ * \brief Start over soaked at \p ambient_mc milli-deg C (as pmsm/foc.h);
+ *        false and nothing changed outside #FOC_THERMAL_T_MIN_UC ..
+ *        #FOC_THERMAL_T_MAX_UC, if \p t did not initialise or the scaled
+ *        prior is out of range.
+ */
+bool foc_temp_reset(struct foc_temp *t, int32_t ambient_mc);
 
 /** \} */
 

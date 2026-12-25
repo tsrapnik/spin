@@ -67,7 +67,8 @@ codes are the same in both; the fixed build has no NaN, out-of-range values satu
 | `motor_set_speed(dev, speed)` | New target speed | `"align-if"`: direction fixed, ≥ handover speed. `"hfi"`: any sign, also 0 (holds position); leaves position/torque mode |
 | `motor_set_position(dev, pos, speed)` | Trapezoid move to `pos` (relative to where the closed loop began), then hold | hfi only; `-EAGAIN` when not running |
 | `motor_set_torque(dev, torque)` | Torque mode: fixed i_q = torque/K_t, no speed or position loop | hfi only; for haptics or app-side control |
-| `motor_get_status(dev, &st)` | Snapshot (state, faults, speeds, currents, voltages, HF level/weight, position, observer speed, excitation) | At most one thread period old |
+| `motor_get_status(dev, &st)` | Snapshot (state, faults, speeds, currents, voltages, HF level/weight, position, observer speed, excitation; with `CONFIG_PMSM_MOTOR_TEMP` winding resistance and temperature, ambient, flux ratio, derating factor) | At most one thread period old |
+| `motor_temp_reset(dev, ambient)` | Restart the temperature estimate soaked at `ambient` °C (after a long rest); R̂ restarts at its prior for that temperature, ψ̂ at nominal (`foc_temp_reset`) | `CONFIG_PMSM_MOTOR_TEMP`, else `-ENOTSUP` |
 | `motor_set_gains(dev, speed_hz, pos_hz)` | Loop bandwidths at run time (tuning) | Kept until reset |
 | `motor_set_speed_filter(dev, hz)` | Low-pass on the position loop's speed feedback | hfi only |
 | `motor_set_observer(dev, hz)` | Speed observer (haptics damping signal) | hfi only |
@@ -98,6 +99,7 @@ Speeds in mechanical rpm, positions in mechanical degrees; the device name is op
 | `motor gains <speed-hz> <position-hz> [dev]` | `motor_set_gains()` (0 = 0.8 × speed) |
 | `motor align [deg] [rpm] [dev]` | `motor_align_detent()`, default 90° at 3 rpm (hfi) |
 | `motor trace <n>\|dump [dev]` | Arm the trace every n controller steps / print it as CSV (`CONFIG_PMSM_MOTOR_TRACE`) |
+| `motor temp [dev]`, `motor temp reset <°C> [dev]` | Winding temperature, R̂, ambient, flux ratio, derating; `motor_temp_reset()` (`CONFIG_PMSM_MOTOR_TEMP`) |
 
 The samples add their own commands (`sim`, `sound`, `ps timing`, `demo`, `enc`, `hfi`, `zs`, `drive`): see each
 sample's README.rst.
@@ -122,6 +124,7 @@ with build-time range checks naming the property). The binding files are the ref
 | Position loop (hfi) | `position-bandwidth-hz`, `position-speed-filter-hz`, `speed-observer-hz`, `speed-loop-observer-hz`, `speed-mode-lag-degrees` |
 | Detent feedforward (hfi) | `detent-feedforward` (per electrical period), `detent-feedforward-mech` (per turn, placed by `motor_align_detent()`) |
 | Excitation | `excite-bandwidth-hz` |
+| Winding temperature (`CONFIG_PMSM_MOTOR_TEMP`) | `winding-resistance-micro-ohms` (R_0, required), `winding-reference-millicelsius`, `winding-alpha-ppm-per-kelvin`; bridge model `bridge-dead-time-ns`, `bridge-soft-current-microamps`, `bridge-high-side-micro-ohms`, `bridge-low-side-micro-ohms`, `bridge-shunt-micro-ohms`, `bridge-alpha-ppm-per-kelvin`, `bridge-reference-millicelsius`, `board-temperature-millicelsius`; thermal node `thermal-capacity-millijoules-per-kelvin`, `thermal-resistance-millikelvin-per-watt` (required); `temp-min-current-milliamps`; derating `temp-limit-millicelsius` (0 = off), `temp-band-millikelvin`. FIT1036 + IHM16M1: `FIT1036_DT_TEMP` |
 
 Build-time checks (`BUILD_ASSERT` in `motor_float.c` / `motor_fixed.c`; the fixed build adds the range checks of `scale.h`) reject inconsistent sets: trip below max/start current, vbus-max ≤
 vbus-min, handover ≥ max speed, missing or round inductances for `"hfi"`, injection voltage above vbus-min/4, blend
@@ -155,6 +158,7 @@ and optional `aux-adc-channels` for slow inputs such as a pot. The sim power sta
 | `CONFIG_PMSM_MOTOR_SHELL` | y with `SHELL` | `motor` shell commands |
 | `CONFIG_PMSM_MOTOR_TRACE`, `..._TRACE_SAMPLES` | n, 1024 | Per-step trace buffer (28 bytes per sample) |
 | `CONFIG_PMSM_MOTOR_EXCITE`, `..._STILL_RPM`, `..._SETTLE_MS` | n, 5, 3000 | Excitation with the motor stopped |
+| `CONFIG_PMSM_MOTOR_TEMP` | n | Winding resistance and temperature (v5): records in the controller, `foc_temp` in the motor thread, status, `motor temp`, derating |
 | `CONFIG_PMSM_POWER_STAGE` | selected | Driver class |
 | `CONFIG_PMSM_POWER_STAGE_SIM`, `CONFIG_PMSM_POWER_STAGE_STM32` | y from the devicetree | Drivers |
 | `CONFIG_PMSM_POWER_STAGE_STM32_ZLI` | y | ADC interrupt as zero-latency interrupt (needed above ≈ 25 kHz PWM) |
@@ -216,11 +220,13 @@ measurement (header comment, "Non-finite values").
 | Harmonics | `struct foc_harm`, `foc_harm_eval(_n)`, `struct foc_harm_fit` + `foc_harm_fit_init/add/get` | `harm.c` |
 | Resistance estimator (v5, both cores; thread) | `struct foc_resist`, `struct foc_resist_params`, `foc_resist_init`; `struct foc_resist_period` (bridge period + speed, board temperature, `FOC_RESIST_Q` / `FOC_RESIST_D`) + `foc_resist_period` (adds a period, closes a block every `n_block`, returns `enum foc_resist_gate`); read `r`, `psi`, `p_rr`, `p_pp`, `updates`, the block's own `r_meas` / `r_meas_var`; `FOC_RESIST_*` limits | `resist.c` |
 | Thermal model (v5, both cores; thread) | `struct foc_thermal`, `struct foc_thermal_params`, `foc_thermal_init` (soaked start); `foc_thermal_predict` (step: dt, mean \|i\|², ω), `foc_thermal_update` (R measurement + variance, e.g. `foc_resist.r_meas` / `r_meas_var`); read `tw`, `tamb`, `p_ww`, `p_aa`, `p_loss`, `updates`; `FOC_THERMAL_*` limits | `thermal.c` |
+| Winding temperature bundle (v5, both cores; thread) | `struct foc_temp`, `struct foc_temp_params` (bridge, resist, thermal params + board temperature, derating limit and band), `foc_temp_init`, `foc_temp_step` (record or NULL, ω, \|i\|² without a record, dt): thermal predict, the record's periods into the estimator, its blocks into the thermal model; `foc_temp_reset` (soaked at an ambient: thermal t0, R prior r_ref (1 + α ΔT), factor 0.5..2); read `resist`, `thermal`, `derate` (0..1) | `temp.c` |
+| Period records (v5; ISR → thread) | `struct foc_rec` in `struct foc_cycle` (`rec`): `FOC_REC_N` = 2 consecutive periods (3 samples αβ, 2 duties, angle at each period's start, `use` flags, V_bus); `foc_rec_request` (thread), `foc_rec_ready` (thread); filled by `foc_cycle_step` over the next three active samples, or by the split cycle's step from its window | `foc.h`, `cycle.c` |
 | Bridge model (v5, both cores; for the estimator, not the duties) | `struct foc_bridge`, `struct foc_bridge_params`, `foc_bridge_init`; `struct foc_bridge_period` + `foc_bridge_dead_time` (dead-time voltage of one period from its two samples, duties, rotor axis, V_bus); `foc_bridge_drop` (on-resistance and shunt drop, board temperature); `FOC_BRIDGE_*` limits | `bridge.c` |
 | Per-cycle controller (ISR) | `struct foc_cycle_cfg`, `foc_cycle_init`, `foc_cycle_step`, `foc_cycle_trip` | `cycle.c` |
 | Split cycle (`cfg.div` N > 1) | window callback: `foc_cycle_win` (one step on a window's samples); deferred scheme: fast path `struct foc_fast`, `foc_fast_init`, `foc_cycle_fast`, `foc_fast_trip`; slow path `foc_cycle_slow`; handoff `struct foc_win` (N + 1 samples with tags), `struct foc_pair` (duty sets A/B); `FOC_DIV_MAX`, `FOC_LATE_MAX`, `FOC_FAULT_LATE` | `cycle.c` |
 | Speed average (thread) | `struct foc_speed`, `foc_speed_init/step`: 60° average of the cycle's angle ring + low-pass, every sequencer step before `foc_seq_step()`; the result goes into `foc_status.omega_f` and the sequencer forwards it in `foc_cmd.omega_f`; `FOC_OMEGA_AVG_MAX` 240 cycles (controller periods when split) | `speed.c` |
-| Sequencer (thread) | `struct foc_seq_cfg`, `foc_seq_init/step/start/stop`, `foc_seq_set_speed/position/current`, `foc_seq_set_gains/speed_filter/observer/observer_feedback`, detent: `foc_seq_set_detent(_mech)`, `foc_seq_fit_start/stop(_mech)`, `foc_seq_mech_align_start/stop` | `seq.c` |
+| Sequencer (thread) | `struct foc_seq_cfg`, `foc_seq_init/step/start/stop`, `foc_seq_derate` (current-limit factor), `foc_seq_set_speed/position/current`, `foc_seq_set_gains/speed_filter/observer/observer_feedback`, detent: `foc_seq_set_detent(_mech)`, `foc_seq_fit_start/stop(_mech)`, `foc_seq_mech_align_start/stop` | `seq.c` |
 
 The drive is `foc_cycle_step()` every PWM period plus `foc_speed_step()` and `foc_seq_step()` every millisecond, connected by
 `struct foc_cmd` / `struct foc_status`. Split: `foc_cycle_fast()` every PWM period and `foc_cycle_slow()` when it
@@ -242,7 +248,7 @@ INT32_MIN/MAX, ± full scale and angle wraps.
 | Gains | `foc_q_gain_ratio` (from an integer ratio), `foc_q_gmul`, `foc_q_gmul_sh`, `foc_q_gmul_big`/`foc_q_gmul_sh_big` (same result, general path inline: per-cycle sites with gains ≥ 1/8) (`q.c`); `foc_q_gain_mul/mul3/ang`, `foc_q_exp_neg` (`gains.c`) | `foc_fixed.h` |
 | Angles | `foc_q_sincos` (quarter-wave table + interpolation), `foc_q_atan2`, `foc_ang_from_rad`, `foc_ang_to_rad`, `foc_ang_diff`, `foc_pos_make` | `foc_fixed.h`, `tables.c` |
 | 64-bit (thread) | `foc_i64_muldiv` (a·b/c, 128-bit intermediate, rounded, saturating), `foc_i64_add_sat`, `foc_i64_sqrt`; `FOC_VAR_FRAC` / `FOC_VAR_ONE` (estimator variances: int64, 56 fractional bits) | `foc_fixed.h`, `q.c` |
-| v5 estimators | Same names as the float core: `foc_bridge_*` (per-unit parameters, `alpha_ppm`, `t_ref_mc`; Q16 duties), `foc_resist_*` (states Q3.28, variances `FOC_VAR_FRAC`, `t_block_us`, `t_pcb_mc`), `foc_thermal_*` (temperatures int64 µ°C `tw_uc` / `tamb_uc`, variances µK², `tau_ms`, `r_th_mk` per unit of power, rates mK/√s, `foc_thermal_predict(dt_us, …)`) | `bridge.c`, `resist.c`, `thermal.c` |
+| v5 estimators | Same names as the float core: `foc_bridge_*` (per-unit parameters, `alpha_ppm`, `t_ref_mc`; Q16 duties), `foc_resist_*` (states Q3.28, variances `FOC_VAR_FRAC`, `t_block_us`, `t_pcb_mc`), `foc_thermal_*` (temperatures int64 µ°C `tw_uc` / `tamb_uc`, variances µK², `tau_ms`, `r_th_mk` per unit of power, rates mK/√s, `foc_thermal_predict(dt_us, …)`), `foc_temp_*` (`t_pcb_mc`, `t_limit_mc`, `t_band_mk`, `derate` per unit, `foc_temp_step(…, dt_us)`), `struct foc_rec` (Q16 duties, `foc_ang` angles), `foc_seq_derate(k)` (per unit) | `bridge.c`, `resist.c`, `thermal.c`, `temp.c` |
 | Scales | `PMSM_BASE_*` (SI integers), `PMSM_PU_*` (DT property → Q3.28), `PMSM_PU_FITS` (the build checks) | `scale.h` |
 
 The per-cycle configuration is per unit: times as t · ω_base, bandwidths as 2πf / ω_base, and `omega_avg_n_max`

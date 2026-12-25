@@ -42,6 +42,16 @@ void plant_detent_rest(double theta_e);
 /** \brief |i| of the simulated motor without the lock: for the excitation source (interrupt). */
 double plant_current_now(void);
 
+/**
+ * \brief Split the simulated phase resistance into winding \p rw (at
+ *        \p t_ref, coefficient \p alpha) and bridge \p r_bridge, and hold
+ *        the winding at \p tw (no heat flow). plant_reset() does not undo it.
+ */
+void plant_winding(double rw, double r_bridge, double alpha, double t_ref, double tw);
+
+/** \brief Winding resistance of the simulated motor now, ohm. */
+double plant_rw_now(void);
+
 /** \brief Hold the sim power stage's break input active or release it. */
 void sim_brk(bool active);
 

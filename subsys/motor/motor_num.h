@@ -49,6 +49,85 @@
 #define MOTOR_EX_DIV(div)                                                                          \
 	((MOTOR_SPLIT && !IS_ENABLED(CONFIG_PMSM_MOTOR_SPLIT_DEFERRED)) ? (unsigned int)(div) : 1U)
 
+/**
+ * \brief Winding-temperature settings of one motor from the devicetree, in
+ *        the binding's integer units (CONFIG_PMSM_MOTOR_TEMP); each numeric
+ *        part converts them at init.
+ */
+struct motor_temp_dt {
+	uint32_t r0_uohm;      /**< winding-resistance-micro-ohms */
+	int32_t t0_mc;         /**< winding-reference-millicelsius */
+	int32_t alpha_ppm;     /**< winding-alpha-ppm-per-kelvin */
+	uint32_t rs_uohm;      /**< resistance-micro-ohms (winding and bridge, for the ripple) */
+	uint32_t ld_nh, lq_nh; /**< d/q inductances, else the inductance */
+	uint32_t psi_uwb;      /**< flux-linkage-micro-webers */
+	uint32_t t_dead_ns;
+	uint32_t i_dead_ua;
+	uint32_t r_hs_uohm, r_ls_uohm, r_shunt_uohm;
+	int32_t br_alpha_ppm;
+	int32_t br_t_ref_mc;
+	int32_t t_pcb_mc;
+	uint32_t c_mj_k;    /**< thermal-capacity-millijoules-per-kelvin */
+	uint32_t r_th_mk_w; /**< thermal-resistance-millikelvin-per-watt */
+	uint32_t i_min_ma;
+	int32_t t_limit_mc; /**< 0: no derating */
+	uint32_t t_band_mk;
+};
+
+/** \brief Estimator block length, ms (two periods per thread step). */
+#define MOTOR_TEMP_BLOCK_MS 20U
+
+/** \brief motor_temp_dt of instance \p n (DT_DRV_COMPAT pmsm_motor). */
+#define MOTOR_TEMP_DT(n)                                                                           \
+	{                                                                                          \
+		.r0_uohm = DT_INST_PROP(n, winding_resistance_micro_ohms),                         \
+		.t0_mc = DT_INST_PROP(n, winding_reference_millicelsius),                          \
+		.alpha_ppm = DT_INST_PROP(n, winding_alpha_ppm_per_kelvin),                        \
+		.rs_uohm = DT_INST_PROP(n, resistance_micro_ohms),                                 \
+		.ld_nh = (DT_INST_PROP(n, d_inductance_nano_henries) > 0)                          \
+				 ? DT_INST_PROP(n, d_inductance_nano_henries)                      \
+				 : DT_INST_PROP(n, inductance_nano_henries),                       \
+		.lq_nh = (DT_INST_PROP(n, q_inductance_nano_henries) > 0)                          \
+				 ? DT_INST_PROP(n, q_inductance_nano_henries)                      \
+				 : DT_INST_PROP(n, inductance_nano_henries),                       \
+		.psi_uwb = DT_INST_PROP(n, flux_linkage_micro_webers),                             \
+		.t_dead_ns = DT_INST_PROP(n, bridge_dead_time_ns),                                 \
+		.i_dead_ua = DT_INST_PROP(n, bridge_soft_current_microamps),                       \
+		.r_hs_uohm = DT_INST_PROP(n, bridge_high_side_micro_ohms),                         \
+		.r_ls_uohm = DT_INST_PROP(n, bridge_low_side_micro_ohms),                          \
+		.r_shunt_uohm = DT_INST_PROP(n, bridge_shunt_micro_ohms),                          \
+		.br_alpha_ppm = DT_INST_PROP(n, bridge_alpha_ppm_per_kelvin),                      \
+		.br_t_ref_mc = DT_INST_PROP(n, bridge_reference_millicelsius),                     \
+		.t_pcb_mc = DT_INST_PROP(n, board_temperature_millicelsius),                       \
+		.c_mj_k = DT_INST_PROP(n, thermal_capacity_millijoules_per_kelvin),                \
+		.r_th_mk_w = DT_INST_PROP(n, thermal_resistance_millikelvin_per_watt),             \
+		.i_min_ma = DT_INST_PROP(n, temp_min_current_milliamps),                           \
+		.t_limit_mc = DT_INST_PROP(n, temp_limit_millicelsius),                            \
+		.t_band_mk = DT_INST_PROP(n, temp_band_millikelvin),                               \
+	}
+
+/** \brief Build-time checks of instance \p n's temperature settings (with CONFIG_PMSM_MOTOR_TEMP).
+ */
+#define MOTOR_TEMP_ASSERTS(n)                                                                      \
+	BUILD_ASSERT(!IS_ENABLED(CONFIG_PMSM_MOTOR_TEMP) ||                                        \
+			     (DT_INST_PROP(n, winding_resistance_micro_ohms) > 0 &&                \
+			      DT_INST_PROP(n, winding_resistance_micro_ohms) <=                    \
+				      DT_INST_PROP(n, resistance_micro_ohms)),                     \
+		     "CONFIG_PMSM_MOTOR_TEMP: winding-resistance-micro-ohms must be in "           \
+		     "(0, resistance-micro-ohms]");                                                \
+	BUILD_ASSERT(                                                                              \
+		!IS_ENABLED(CONFIG_PMSM_MOTOR_TEMP) ||                                             \
+			(DT_INST_PROP(n, thermal_capacity_millijoules_per_kelvin) > 0 &&           \
+			 DT_INST_PROP(n, thermal_resistance_millikelvin_per_watt) > 0),            \
+		"CONFIG_PMSM_MOTOR_TEMP: thermal-capacity and thermal-resistance must be > 0");    \
+	BUILD_ASSERT(!IS_ENABLED(CONFIG_PMSM_MOTOR_TEMP) ||                                        \
+			     (DT_INST_PROP(n, temp_band_millikelvin) > 0 &&                        \
+			      DT_INST_PROP(n, temp_band_millikelvin) <= 100000),                   \
+		     "temp-band-millikelvin must be in 1..100000");                                \
+	BUILD_ASSERT(!IS_ENABLED(CONFIG_PMSM_MOTOR_TEMP) ||                                        \
+			     MOTOR_TEMP_BLOCK_MS * 1000U % CONFIG_PMSM_MOTOR_PERIOD_US == 0U,      \
+		     "CONFIG_PMSM_MOTOR_TEMP: the motor-thread period must divide 20 ms")
+
 /** \brief Per-device numeric state and devicetree values; defined by the numeric part. */
 struct motor_num;
 struct motor_num_cfg;

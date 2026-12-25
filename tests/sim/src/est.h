@@ -87,4 +87,22 @@ double est_tamb_var(const est_thermal_t *t); /**< K^2 */
 double est_loss(const est_thermal_t *t);     /**< W */
 uint32_t est_thermal_updates(const est_thermal_t *t);
 
+typedef struct foc_temp est_temp_t;
+struct drive;
+
+/** \brief foc_temp_init() from the SI parameters of its parts. */
+bool est_temp_init(est_temp_t *t, const struct est_bridge_si *b, const struct est_resist_si *r,
+		   const struct est_thermal_si *th, float t_pcb, float t_limit, float t_band);
+/**
+ * \brief One thread step of \p dt on drive \p d, as the motor thread does it:
+ *        the record if the controller answered, then a new request; without
+ *        one the loss from the status current.
+ * \return true if a record was taken.
+ */
+bool est_temp_step(est_temp_t *t, struct drive *d, float dt);
+const est_resist_t *est_temp_resist(const est_temp_t *t);
+const est_thermal_t *est_temp_thermal(const est_temp_t *t);
+double est_temp_derate(const est_temp_t *t); /**< 0..1 */
+uint32_t est_temp_recs(const est_temp_t *t);
+
 #endif /* PMSM_SIM_EST_H_ */
